@@ -121,7 +121,7 @@ impl App {
         if t.show(&[s.plugins.platform_indicators, s.platform_in_list, s.platform_in_messages, s.plugins.user_voice_show, s.voice_in_profile, s.voice_in_member_list, s.voice_in_messages, s.show_mode == "eye"]) { let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).chain(&st.listed).cloned().collect(); st.changed.extend(all); let all: Vec<String> = st.voice.values().cloned().collect(); st.rooms.extend(all); }
         if s.plugins.user_voice_show { for c in std::mem::take(&mut st.rooms) { if let Ok(n) = c.parse() { t.text(n, &people::about_voice(&c, &st)) } } }
         for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { t.set(n, &if st.channel_guild.contains_key(&id) { channels::icons(&id, s, &st) } else { people::icons(&id, s, &st) }, st.voice.get(&id).and_then(|c| c.parse().ok())) } }
-        if let Some((ids, e)) = channels::typing(s, &mut st) { t.typing(&ids); events.extend(e) }
+        if let Some((who, e)) = channels::typing(s, &mut st, &self.cdn) { t.typing(&who); events.extend(e) }
     }
 
     /// Whether a message is a real one that can be replied to or edited.

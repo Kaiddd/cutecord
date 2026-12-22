@@ -1,6 +1,7 @@
 //! What the plugins need to remember about the account, kept only in memory.
+use crate::cave::Typing;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// The id cutecord's own commands, messages and the server-info channel author use.
 pub const APP_ID: &str = "1000000000000000001";
@@ -53,6 +54,8 @@ pub fn iso_from_secs(s: u64) -> String {
 }
 
 #[derive(Default, Clone)]
+pub struct Typer { pub id: String, pub until: u64, pub nick: Option<String>, pub avatar: Option<String> }
+#[derive(Clone, Default, Debug)]
 pub struct User { pub bot: bool, pub username: String, pub name: Option<String>, pub avatar: Option<String>, pub decoration: Option<String>, pub webhook: bool }
 
 #[derive(Default)]
@@ -173,10 +176,10 @@ pub struct State {
     pub edits: HashMap<String, Vec<String>>,
     /// Files that an edit took from a message.
     pub lost: HashMap<String, Vec<Value>>,
-    /// Who is typing where, and until when.
-    pub typing: HashMap<String, HashMap<String, u64>>,
-    /// The channels whose rows have typing dots now.
-    pub dots: BTreeSet<String>,
+    /// Who is typing where, in the order they started.
+    pub typing: HashMap<String, Vec<Typer>>,
+    /// The channels whose rows say now that somebody is typing, and what they show.
+    pub dots: BTreeMap<String, Typing>,
     /// The muted channels of each server.
     pub muted: HashMap<String, HashSet<String>>,
     pub unknown_users: HashSet<String>,

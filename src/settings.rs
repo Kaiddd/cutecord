@@ -85,6 +85,7 @@ const SIZES: Kind = Kind::Choice(&[("16", "16px"), ("32", "32px"), ("48", "48px"
 
 pub const OPTIONS: &[Opt] = &[
     opt("timer_format", "call_timer", "Format", Kind::Choice(&[("stopwatch", "30d 23:00:42"), ("human", "30d 23h 00m 42s")]), "The timer format."),
+    opt("typing_mode", "typing_indicator", "Indicator Mode", Kind::Choice(&[("both", "Avatars and animated dots"), ("dots", "Animated dots"), ("avatars", "Avatars")]), "How should the indicator be displayed?"),
     opt("typing_in_current_channel", "typing_indicator", "Include Current Channel", Kind::Switch, "Whether to show the typing indicator for the currently selected channel"),
     opt("typing_in_muted_channels", "typing_indicator", "Include Muted Channels", Kind::Switch, "Whether to show the typing indicator for muted channels."),
     opt("typing_by_ignored_users", "typing_indicator", "Include Ignored Users", Kind::Switch, "Whether to show the typing indicator for ignored users."),
@@ -191,6 +192,7 @@ pub struct Settings {
     pub voice_in_profile: bool,
     pub voice_in_member_list: bool,
     pub voice_in_messages: bool,
+    pub typing_mode: String,
     pub typing_in_current_channel: bool,
     pub typing_in_muted_channels: bool,
     pub typing_by_ignored_users: bool,
@@ -272,7 +274,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             plugins: Default::default(), name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, names_in_replies: false, timer_format: "stopwatch".into(), original_images_in_chat: false, count_in_list: true, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, role_messages: false, role_message_saturation: 30, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "note".into(), log_deletes: true, log_edits: true, log_attachments: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
-            channel_filter: "all".into(), show_mode: "lock".into(), platform_in_list: true, platform_in_messages: true, color_mobile_indicator: true, voice_in_profile: true, voice_in_member_list: true, voice_in_messages: true, typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
+            channel_filter: "all".into(), show_mode: "lock".into(), platform_in_list: true, platform_in_messages: true, color_mobile_indicator: true, voice_in_profile: true, voice_in_member_list: true, voice_in_messages: true, typing_mode: "both".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
             fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_stream_quality: true, fake_nitro_no_embed_check: false, request_dates: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),

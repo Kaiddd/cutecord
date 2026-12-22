@@ -16,12 +16,16 @@ use regex::bytes::Regex;
 use std::{collections::HashMap, ffi::c_void};
 
 const WHAT: &str = "icons next to names";
-/// The code is the first page, what it reads and writes comes after.
-const CODE: usize = 0x1000;
+/// The code is the first pages, what it reads and writes comes after.
+const CODE: usize = 0x2000;
 const TABLE: usize = CODE + 0x1000;
 /// The channels where somebody is typing: how many, then their ids.
 const TYPING: usize = CODE + 0x100;
 const MOST: usize = 256;
+/// For each of them, which text says who (`Table::people`), and what to show.
+const PEOPLE: usize = CODE + 0xb00;
+pub const TYPING_DOTS: u16 = 0x1000;
+pub const TYPING_AVATARS: u16 = 0x2000;
 const ROWS: usize = 1 << 14;
 /// An id, up to 14 icons, and an end.
 const ROW: usize = 128;
@@ -67,7 +71,8 @@ const VOICE: u32 = 6;
 // +40 where the dots' size is, +80 where the end of a list item is, +88 what this row gets, +90 their colour, +a0 a source location,
 // +c0 a name, +d0 the table's row of the channel being made, +d8 where a channel's id is in what its row is made from, +e0 its icon, +e8 whether it's muted,
 // +f0 icon to child(icon, source), +100 the channels with dots.
-// For the rows of text channels: +910 new typing dots(key, colour, size, opacity) -> box, +918 add box(box, box) -> box, +920 the channel if it gets dots.
+// For the rows of text channels: +910 new typing dots(key, colour, size, opacity) -> box, +918 add box(box, box) -> box. For all channels: +920 the one whose row is made if somebody is typing, +928 its entry in
+// +b00, for each channel with dots the text about them and what to show.
 // For messages: +930 where the message is in what the line after the name is made from, +938 where its author is, +940 their id,
 // +958 where what a direct message's row is made from is in its function,
 // For profiles, each taking a box and returning it: +960 new box, +968 flex, +970 items-center, +978 may shrink, +980 gap(box, pixels);
@@ -79,6 +84,9 @@ const VOICE: u32 = 6;
 // +9d8 before getting memory(), +9e0 memory(size, alignment), +9e8 where the address of PostThreadMessageW is,
 // +9f0 the thread to tell, +9f8 a number for the line being made, +a00 what a handler can do, +a30 what a child that
 // draws itself can do, +a68 new box of the other kind(), +a70 drops the rest of what tooltip makes.
+// For avatars: +a80 new avatar(result, Arc of its address), +a88 where its size is in there, +a90 avatar to child(result, avatar),
+// +a98 drop an Arc(where it is), +aa0 text with a style(result, start, length), +aa8 add text(result, box, text), +ab0 style of
+// text(result, box, which), +ab8 colour of text(result, box, colour).
 std::arch::global_asm!(r#"
 .globl cute_cave
 .globl cute_cave_end
@@ -87,8 +95,8 @@ std::arch::global_asm!(r#"
 .globl cute_cave_gone
 .p2align 4
 cute_cave:
-.set D, cute_cave + 0x1000
-.set T, cute_cave + 0x202000
+.set D, cute_cave + 0x2000
+.set T, cute_cave + 0x203000
 
 // Calls r11 with the caller's arguments, of which up to four are on the stack; keeps rcx in rbx.
 .macro forward
@@ -207,7 +215,7 @@ cute_cave_icons:
     push rdi
     push r12
     push r13
-    sub rsp, 0x1c0
+    sub rsp, 0x60
     mov r12, rcx
     mov edi, r8d
     mov r13, rdx
@@ -237,63 +245,90 @@ cute_cave_icons:
     mov [rsp + 0x3e], ax
     mov ax, [rbx]
     mov [rsp + 0x3c], ax
-4:  mov rcx, r12
+    mov rcx, r12
     lea rdx, [rsp + 0x20]
     call [rip + D]
 2:  add rbx, 8
     dec esi
     jnz 1b
-3:  add rsp, 0x1c0
+3:  add rsp, 0x60
     pop r13
     pop r12
     pop rdi
     pop rsi
     pop rbx
     ret
-6:  // One that shows something when it's pointed at: a child of the kind that says itself what's drawn, with what
-    // `cute_cave_tip` needs in memory that Discord frees.
+6:  // One that shows something when it's pointed at.
+    mov rcx, [r13]
+    mov rdx, rbx
+    mov r9d, edi
+    lea r8, [rsp + 0x40]
+    mov eax, [r13 + 124]
+    call cute_cave_what
+    mov rcx, r12
+    lea rdx, [rsp + 0x40]
+    call cute_cave_node
+    test eax, eax
+    jz 5b
+    jmp 2b
+
+// Puts a child of the kind that says itself what's drawn into the box at rcx, with the notes at rdx for `cute_cave_draw`,
+// in memory that Discord frees. Returns 0 without memory.
+cute_cave_node:
+    push rbx
+    push rsi
+    push rdi
+    sub rsp, 0x1b0
+    mov rsi, rcx
+    mov rdi, rdx
     call [rip + D + 0x9d8]
     mov ecx, 0x30
     mov edx, 8
     call [rip + D + 0x9e0]
     test rax, rax
-    jz 5b
-    mov qword ptr [rax], 1
-    mov qword ptr [rax + 8], 2 // one more than there is, see `cute_cave_gone`
-    mov rcx, [r13]
-    mov rdx, rbx
-    mov r9d, edi
-    lea r8, [rax + 0x10]
-    mov eax, [r13 + 124]
-    call cute_cave_what
+    jz 1f
+    mov rbx, rax
+    mov qword ptr [rbx], 1
+    mov qword ptr [rbx + 8], 2 // one more than there is, see `cute_cave_gone`
+    movups xmm0, [rdi]
+    movups [rbx + 0x10], xmm0
+    movups xmm0, [rdi + 0x10]
+    movups [rbx + 0x20], xmm0
     xorps xmm1, xmm1
-    lea rax, [rsp + 0x50]
-    lea rcx, [rsp + 0x1c0]
+    lea rax, [rsp + 0x40]
+    lea rcx, [rsp + 0x1b0]
 7:  movups [rax], xmm1
     add rax, 16
     cmp rax, rcx
     jne 7b
-    mov qword ptr [rsp + 0x50], 2
-    mov qword ptr [rsp + 0x78], 0x11
+    mov qword ptr [rsp + 0x40], 2
+    mov qword ptr [rsp + 0x68], 0x11
+    mov [rsp + 0x70], rbx
     lea rax, [rip + D + 0xa30]
-    mov [rsp + 0x88], rax
-    mov byte ptr [rsp + 0x178], 0x18
+    mov [rsp + 0x78], rax
+    mov byte ptr [rsp + 0x168], 0x18
     lea rax, [rip + D + 0xc0]
-    mov [rsp + 0x180], rax
+    mov [rsp + 0x170], rax
     mov rax, [rip + D + 0xa8]
-    mov [rsp + 0x188], rax
-    mov byte ptr [rsp + 0x190], 0xff
-    mov qword ptr [rsp + 0x1a8], 8
-    lea rax, [r8 - 0x10]
-    mov [rsp + 0x80], rax
-    lea rcx, [rsp + 0x50]
+    mov [rsp + 0x178], rax
+    mov byte ptr [rsp + 0x180], 0xff
+    mov qword ptr [rsp + 0x198], 8
+    lea rcx, [rsp + 0x40]
     call [rip + D + 0x9d0]
     xorps xmm1, xmm1
     movups [rsp + 0x20], xmm1
     movups [rsp + 0x30], xmm1
     mov dword ptr [rsp + 0x20], 10
     mov [rsp + 0x28], rax
-    jmp 4b
+    mov rcx, rsi
+    lea rdx, [rsp + 0x20]
+    call [rip + D]
+    mov eax, 1
+1:  add rsp, 0x1b0
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
 
 // Notes at r8 what `cute_cave_tip` needs: the icon at rdx, whose it is (rcx), the text about them (eax), and a number
 // that no other icon has, from rcx or r10 and the place in r9. Changes only rax, rcx and r9.
@@ -311,12 +346,16 @@ cute_cave_what_of:
     mov [r8 + 24], rcx
     ret
 
-// Draws an icon that isn't Discord's to draw: rcx is for the result, rdx what `cute_cave_what` noted.
+// Draws an icon that isn't Discord's to draw: rcx is for the result, rdx what `cute_cave_what` noted. Without an icon it's who is typing.
 cute_cave_draw:
     push rbx
     sub rsp, 0x20
     mov rbx, rcx
-    call cute_cave_tip
+    lea rax, [rip + cute_cave_tip]
+    lea r10, [rip + cute_cave_people]
+    cmp word ptr [rdx], 0
+    cmovz rax, r10
+    call rax
     mov byte ptr [rbx + 0x20], 0
     mov rax, rbx
     add rsp, 0x20
@@ -377,6 +416,48 @@ cute_cave_icon:
     pop rbx
     ret
 
+// Gives the box at rdx an id with the number r8, and puts that at rcx.
+cute_cave_id:
+    sub rsp, 0x58
+    mov byte ptr [rsp + 0x20], 5
+    mov [rsp + 0x28], r8
+    mov byte ptr [rsp + 0x30], 0x18
+    lea rax, [rip + D + 0xc0]
+    mov [rsp + 0x38], rax
+    mov rax, [rip + D + 0xa8]
+    mov [rsp + 0x40], rax
+    lea r8, [rsp + 0x20]
+    call [rip + D + 0x990]
+    add rsp, 0x58
+    ret
+
+// Lets the box at r12, which has an id, show the text at rdx, r8 long, when it's pointed at.
+cute_cave_says:
+    sub rsp, 0x118
+    lea rcx, [rsp + 0x20]
+    call [rip + D + 0x9a8]
+    lea rcx, [rsp + 0x40]
+    mov rdx, r12
+    lea r8, [rsp + 0x20]
+    mov eax, 0x41300000
+    movd xmm3, eax
+    call [rip + D + 0x998]
+    // Before the box there's what the text was made from.
+    mov rcx, [rip + D + 0x9c8]
+    lea rcx, [rsp + rcx + 0x40]
+    xor eax, eax
+4:  movups xmm0, [rcx + rax]
+    movups [r12 + rax], xmm0
+    add eax, 16
+    cmp eax, 0x80
+    jne 4b
+    mov rcx, [rcx + rax]
+    mov [r12 + rax], rcx
+    lea rcx, [rsp + 0x40]
+    call [rip + D + 0xa70]
+    add rsp, 0x118
+    ret
+
 // Makes an icon that shows its text when it's pointed at, as a child at rcx, from what `cute_cave_what` noted at rdx.
 // Somebody's voice channel can be clicked, too.
 cute_cave_tip:
@@ -384,7 +465,7 @@ cute_cave_tip:
     push rsi
     push rdi
     push r12
-    sub rsp, 0x308
+    sub rsp, 0x238
     mov rbx, rcx
     mov rsi, rdx
     movzx edi, byte ptr [rdx + 4]
@@ -400,19 +481,11 @@ cute_cave_tip:
     lea rcx, [rsp + 0x110]
     lea rdx, [rsp + 0x60]
     call [rip + D + 0x70]
-    mov byte ptr [rsp + 0x30], 5
-    mov rax, [rsi + 24]
-    mov [rsp + 0x38], rax
-    mov byte ptr [rsp + 0x40], 0x18
-    lea rax, [rip + D + 0xc0]
-    mov [rsp + 0x48], rax
-    mov rax, [rip + D + 0xa8]
-    mov [rsp + 0x50], rax
     lea r12, [rsp + 0x80]
     mov rcx, r12
     lea rdx, [rsp + 0x110]
-    lea r8, [rsp + 0x30]
-    call [rip + D + 0x990]
+    mov r8, [rsi + 24]
+    call cute_cave_id
     // The text: how long it is, and then the text itself.
     mov eax, edi
     cmp edi, 6
@@ -426,28 +499,7 @@ cute_cave_tip:
     add rdx, rax
     mov r8d, [rdx]
     add rdx, 4
-    lea rcx, [rsp + 0x30]
-    call [rip + D + 0x9a8]
-    lea rcx, [rsp + 0x1a0]
-    mov rdx, r12
-    lea r8, [rsp + 0x30]
-    mov eax, 0x41300000
-    movd xmm3, eax
-    call [rip + D + 0x998]
-    // Before the box there's what the text was made from.
-    lea r12, [rsp + 0x80]
-    mov rcx, [rip + D + 0x9c8]
-    lea rcx, [rsp + rcx + 0x1a0]
-    xor eax, eax
-4:  movups xmm0, [rcx + rax]
-    movups [r12 + rax], xmm0
-    add eax, 16
-    cmp eax, 0x80
-    jne 4b
-    mov rcx, [rcx + rax]
-    mov [r12 + rax], rcx
-    lea rcx, [rsp + 0x1a0]
-    call [rip + D + 0xa70]
+    call cute_cave_says
 2:  cmp edi, 6
     jne 3f
     mov rcx, r12
@@ -468,18 +520,183 @@ cute_cave_tip:
     lea rax, [rip + D + 0xa00]
     mov [rsp + 0x38], rax
     mov qword ptr [rsp + 0x40], 0
-    lea rcx, [rsp + 0x270]
+    lea rcx, [rsp + 0x1a0]
     mov rdx, r12
     lea r8, [rsp + 0x30]
     call [rip + D + 0x9a0]
-    lea r12, [rsp + 0x270]
+    lea r12, [rsp + 0x1a0]
 3:  mov rcx, rbx
     mov rdx, r12
     call [rip + D + 0x9b0]
-    add rsp, 0x308
+    add rsp, 0x238
     pop r12
     pop rdi
     pop rsi
+    pop rbx
+    ret
+
+// Makes who is typing in a channel, as a child at rcx: avatars, how many more there are, and dots. At rdx there's 0, the channel,
+// its entry in the list of texts and what to show, and a number for the id. Shows who they are when it's pointed at.
+// The text is made by `Table::people`: how long all is; how long the names are, and those; the same for how many more
+// there are, and for each avatar's address.
+cute_cave_people:
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    push r13
+    sub rsp, 0x400
+    mov rbx, rcx
+    mov rsi, rdx
+    lea rcx, [rsp + 0x40]
+    mov dl, 6
+    call cute_cave_line
+    mov eax, [rsi + 16]
+    and eax, 0xfff
+    lea rdi, [rip + T]
+    mov eax, [rdi + rax * 4]
+    add rdi, rax
+    test eax, eax
+    cmovz rdi, rax
+    jz 6f
+    test dword ptr [rsi + 16], 0x2000
+    jz 6f
+    // The avatars overlap by 4 pixels.
+    lea rcx, [rsp + 0xd0]
+    mov dl, -4
+    call cute_cave_line
+    mov eax, [rdi + 4]
+    lea r13, [rdi + rax + 8]
+    mov eax, [r13]
+    lea r12, [r13 + rax + 4]
+1:  mov eax, [rdi]
+    lea rax, [rdi + rax + 4]
+    cmp r12, rax
+    jae 4f
+    // The address as Discord keeps such texts: how many have it (we do), 1, and the text.
+    call [rip + D + 0x9d8]
+    mov ecx, [r12]
+    add rcx, 0x17
+    and rcx, -8
+    mov edx, 8
+    call [rip + D + 0x9e0]
+    test rax, rax
+    jz 4f
+    mov ecx, [r12]
+    lea rdx, [r12 + 4]
+    lea r12, [rdx + rcx]
+    mov [rsp + 0x2e0], rax
+    mov [rsp + 0x2e8], rcx
+    mov qword ptr [rax], 1
+    mov qword ptr [rax + 8], 1
+2:  dec rcx
+    js 3f
+    mov r8b, [rdx + rcx]
+    mov [rax + rcx + 0x10], r8b
+    jmp 2b
+3:  lea rcx, [rsp + 0x160]
+    lea rdx, [rsp + 0x2e0]
+    call [rip + D + 0xa80]
+    // The smallest size is 16 pixels.
+    mov rax, [rip + D + 0xa88]
+    mov byte ptr [rsp + rax + 0x160], 0
+    mov rax, [rsp + 0x2e0]
+    lock dec qword ptr [rax]
+    jnz 5f
+    lea rcx, [rsp + 0x2e0]
+    call [rip + D + 0xa98]
+5:  lea rcx, [rsp + 0x20]
+    lea rdx, [rsp + 0x160]
+    call [rip + D + 0xa90]
+    lea rcx, [rsp + 0xd0]
+    lea rdx, [rsp + 0x20]
+    call [rip + D + 0x70]
+    jmp 1b
+4:  lea rdx, [rsp + 0xd0]
+    call cute_cave_into
+    // How many more there are, in Discord's text style "body-xs/medium".
+    cmp dword ptr [r13], 0
+    je 6f
+    lea rcx, [rsp + 0x2f0]
+    lea rdx, [rip + D + 0xa0]
+    call [rip + D + 0x48]
+    lea rcx, [rsp + 0xd0]
+    lea rdx, [rsp + 0x2f0]
+    call [rip + D + 0x50]
+    lea rcx, [rsp + 0x2f0]
+    lea rdx, [rsp + 0xd0]
+    mov r8d, 13
+    call [rip + D + 0xab0]
+    lea rcx, [rsp + 0xd0]
+    lea rdx, [rsp + 0x2f0]
+    mov r8d, 0xa6a6a6ff
+    call [rip + D + 0xab8]
+    lea rcx, [rsp + 0x380]
+    lea rdx, [r13 + 4]
+    mov r8d, [r13]
+    call [rip + D + 0xaa0]
+    lea rcx, [rsp + 0x2f0]
+    lea rdx, [rsp + 0xd0]
+    lea r8, [rsp + 0x380]
+    call [rip + D + 0xaa8]
+    lea rdx, [rsp + 0x2f0]
+    call cute_cave_into
+6:  test dword ptr [rsi + 16], 0x1000
+    jz 7f
+    lea rcx, [rsp + 0x40]
+    call cute_cave_dots
+7:  lea r12, [rsp + 0x2f0]
+    mov rcx, r12
+    lea rdx, [rsp + 0x40]
+    mov r8, [rsi + 24]
+    call cute_cave_id
+    test rdi, rdi
+    jz 8f
+    lea rdx, [rdi + 8]
+    mov r8d, [rdi + 4]
+    call cute_cave_says
+8:  mov rcx, rbx
+    mov rdx, r12
+    call [rip + D + 0x9b0]
+    add rsp, 0x400
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+// Puts the box at rdx into the line that `cute_cave_people` has.
+cute_cave_into:
+    sub rsp, 0x28
+    lea rcx, [rsp + 0x50]
+    lea r8, [rip + D + 0xa0]
+    call [rip + D + 0x78]
+    lea rcx, [rsp + 0x70]
+    lea rdx, [rsp + 0x50]
+    call [rip + D + 0x70]
+    add rsp, 0x28
+    ret
+
+// Puts typing dots into the line at rcx.
+cute_cave_dots:
+    push rbx
+    sub rsp, 0x90
+    mov rbx, rcx
+    lea rcx, [rsp + 0x40]
+    lea rdx, [rip + D + 0xc0]
+    mov r8d, 15
+    lea r9, [rip + D + 0x90]
+    call [rip + D + 0x30]
+    mov rax, [rip + D + 0x40]
+    mov dword ptr [rsp + rax + 0x40], 0x40c00000
+    lea rcx, [rsp + 0x20]
+    lea rdx, [rsp + 0x40]
+    lea r8, [rip + D + 0xa0]
+    call [rip + D + 0x38]
+    mov rcx, rbx
+    lea rdx, [rsp + 0x20]
+    call [rip + D + 0x70]
+    add rsp, 0x90
     pop rbx
     ret
 
@@ -500,13 +717,13 @@ cute_cave_shown:
     xor eax, eax
     ret
 
-// Makes a line at rcx for things next to each other, dl pixels apart.
+// Makes a line at rcx for things next to each other, dl pixels apart, or overlapping by that if it's negative.
 cute_cave_line:
     push rbx
     push rsi
     sub rsp, 0xb8
     mov rbx, rcx
-    mov esi, edx
+    movsx esi, dl
     lea rcx, [rsp + 0x20]
     lea rdx, [rip + D + 0xa0]
     call [rip + D + 0x48]
@@ -517,8 +734,15 @@ cute_cave_line:
     mov rdx, rbx
     call [rip + D + 0x58]
     mov ecx, esi
+    neg ecx
+    cmovs ecx, esi
     call [rip + D + 0x60]
     movaps xmm2, xmm0
+    test esi, esi
+    jns 1f
+    xorps xmm2, xmm2
+    subss xmm2, xmm0
+1:
     mov rcx, rbx
     lea rdx, [rsp + 0x20]
     call [rip + D + 0x68]
@@ -726,7 +950,7 @@ cute_cave_profile:
     pop rbx
     ret
 
-// Whether somebody is typing in the channel r10. Changes only rax.
+// The entry about who is typing in the channel r10, or 0. Changes only rax.
 cute_cave_typing:
     push rdx
     lea rdx, [rip + D + 0x108]
@@ -735,8 +959,9 @@ cute_cave_typing:
     js 2f
     cmp r10, [rdx + rax * 8]
     jne 1b
+    lea rdx, [rip + D + 0xb00]
+    movzx eax, word ptr [rdx + rax * 2]
     pop rdx
-    mov eax, 1
     ret
 2:  pop rdx
     xor eax, eax
@@ -747,6 +972,7 @@ cute_cave_text_row:
     mov rax, [rip + D + 0xd8]
     mov r10, [rcx + rax]
     call cute_cave_typing
+    mov [rip + D + 0x928], rax
     test eax, eax
     cmovnz rax, r10
     // Only if what makes them was found.
@@ -780,7 +1006,7 @@ cute_cave_text_row:
 // Makes the line with its icon and name with the function in r11, and puts icons and typing dots at its end.
 cute_cave_text_line:
     push rbx
-    sub rsp, 0x20
+    sub rsp, 0x40
     call r11
     mov rbx, rax
     mov rdx, [rip + D + 0xd0]
@@ -792,7 +1018,21 @@ cute_cave_text_line:
 1:  mov rcx, [rip + D + 0x920]
     test rcx, rcx
     jz 2f
-    mov edx, 0xa6a6a6ff
+    // Who it is with dots of ours, or just Discord's dots.
+    cmp qword ptr [rip + D + 0xa80], 0
+    je 3f
+    mov qword ptr [rsp + 0x20], 0
+    mov [rsp + 0x28], rcx
+    mov rax, [rip + D + 0x928]
+    mov [rsp + 0x30], rax
+    mov [rsp + 0x38], rcx
+    lea rcx, [rbx + 0x10]
+    lea rdx, [rsp + 0x20]
+    call cute_cave_node
+    test eax, eax
+    jnz 2f
+    mov rcx, [rip + D + 0x920]
+3:  mov edx, 0xa6a6a6ff
     mov eax, 0x40c00000
     movd xmm2, eax
     mov eax, 0x3f800000
@@ -803,7 +1043,7 @@ cute_cave_text_line:
     call [rip + D + 0x918]
     mov rbx, rax
 2:  mov rax, rbx
-    add rsp, 0x20
+    add rsp, 0x40
     pop rbx
     ret
 
@@ -814,7 +1054,11 @@ cute_cave_row:
     mov rax, [rip + D + 0xd8]
     mov r10, [rdx + rax]
     call cute_cave_typing
-    mov ecx, eax
+    mov [rip + D + 0x928], rax
+    mov [rip + D + 0x920], r10
+    xor ecx, ecx
+    test eax, eax
+    setnz cl
     call cute_cave_find
     mov [rip + D + 0xd0], r10
     test r10, r10
@@ -834,6 +1078,7 @@ cute_cave_row:
     forward
     mov byte ptr [rip + D + 0x88], 0
     mov qword ptr [rip + D + 0xd0], 0
+    mov qword ptr [rip + D + 0x920], 0
     back
 
 // Finishes the row's list item at rcx with the function in r11, and puts icons and typing dots at its end,
@@ -868,17 +1113,20 @@ cute_cave_end_of_row:
     call cute_cave_fill
 5:  test byte ptr [rip + D + 0x88], 1
     jz 6f
-    lea rcx, [rsp + 0x30]
-    lea rdx, [rip + D + 0xc0]
-    mov r8d, 15
-    lea r9, [rip + D + 0x90]
-    call [rip + D + 0x30]
-    mov rax, [rip + D + 0x40]
-    mov dword ptr [rsp + rax + 0x30], 0x40c00000
+    cmp qword ptr [rip + D + 0xa80], 0
+    jne 7f
+    lea rcx, [rsp + 0x130]
+    call cute_cave_dots
+    jmp 6f
+7:  mov qword ptr [rsp + 0x30], 0
+    mov rax, [rip + D + 0x920]
+    mov [rsp + 0x38], rax
+    mov [rsp + 0x48], rax
+    mov rax, [rip + D + 0x928]
+    mov [rsp + 0x40], rax
     lea rcx, [rsp + 0x80]
     lea rdx, [rsp + 0x30]
-    lea r8, [rip + D + 0xa0]
-    call [rip + D + 0x38]
+    call cute_cave_people
     lea rcx, [rsp + 0x130]
     lea rdx, [rsp + 0x80]
     call [rip + D + 0x70]
@@ -1266,6 +1514,61 @@ impl Cave {
         self.values.extend([(0x9c0, look), (0x9c8, inside as u64)]);
         Ok(())
     }
+    /// Avatars of who is typing, and how many more there are.
+    pub fn avatars(&mut self, pe: &Pe) -> Result<()> {
+        let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1);
+        let (Some(text), Some(child), Some(ready), Some(memory), Some(_)) = (has(0x9a8), has(0x70), has(0x9d8), has(0x9e0), has(0x30)) else { bail!("{WHAT}: how to add texts not found") };
+        let body = |f: usize| -> Result<&[u8]> { let (a, b) = pe.function_range(f)?; pe.bytes(a, b - a).context("code") };
+        let one = |mut v: Vec<usize>, what: &str| -> Result<usize> { v.sort(); v.dedup(); let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) }; Ok(x) };
+        // new avatar(result, Arc): mov rbx, [rdx]; lock inc [rbx]; ..; mov dword [rsi + ..], 2020202h; mov word [rsi + ..], 3ffh: no status, and the size.
+        let set = Regex::new(r"(?s-u)\xc7\x86....\x02\x02\x02\x02\x66\xc7\x86(....)\xff\x03")?;
+        let takes = Regex::new(r"(?s-u)\x48\x8b\x1a\xf0\x48\xff\x03\x0f\x8e")?;
+        let new = one(pe.code_matches(&set)?.into_iter().filter_map(|m| pe.function_start(m).ok()).filter(|f| body(*f).is_ok_and(|b| takes.is_match(&b[..b.len().min(0x60)]))).collect(), "ways to make an avatar")?;
+        let size = u32::from_le_bytes(set.captures(body(new)?).context("code")?[1].try_into()?) as u64 + 1;
+        // lock dec [rbx]; jne; lea rcx, [..]; mov byte [..], 0; call: how it's given back.
+        let back = Regex::new(r"(?s-u)\xf0\x48\xff\x0b\x75.\x48\x8d\x4d.\xc6\x45.\x00\xe8")?;
+        let at = new + back.find(body(new)?).context("icons next to names: avatars look different")?.end() - 1;
+        let free = calls(pe, at, at + 5).first().context("icons next to names: avatars look different")?.1;
+        // The sizes, in pixels.
+        let sizes: Vec<u8> = [16f32, 20., 24., 32., 40., 44., 48.].iter().flat_map(|f| f.to_le_bytes()).collect();
+        if pe.lea_refs_any(pe.find_rdata(&sizes)?)?.is_empty() { bail!("{WHAT}: sizes of avatars not found") }
+        // avatar to child(result, avatar): lea rcx, ..; mov r8d, 180h; call to copy; ..
+        let copies = Regex::new(r"(?s-u)^.{8,20}\x48\x8d\x8c\x24....\x41\xb8(....)\xe8")?;
+        let whole = |b: &[u8]| copies.captures(b).is_some_and(|c| (size..size + 9).contains(&(u32::from_le_bytes(c[1].try_into().unwrap()) as u64)));
+        let add = one(pe.users_of(b"mana_gpui::components::avatar::Avatar")?.into_iter().filter(|f| body(*f).is_ok_and(|b| b.len() < 0xc0 && whole(b)) && pe.callers(*f).is_ok_and(|c| c.len() > 20)).collect(), "ways to add an avatar")?;
+        // text(result, start, length): lea rcx, ..; call text; .. mov ecx, 98h; mov edx, 8; call memory
+        let styled = Regex::new(r"(?s-u)\x48\x89\xce\x48\x8d\x4d.\xe8....(?:\x48\xc7\x45.\xff\xff\xff\xff){3}\xe8....\xb9.\x00\x00\x00\xba\x08\x00\x00\x00\xe8")?;
+        let made = one(pe.code_matches(&styled)?.into_iter().filter_map(|m| pe.function_start(m).ok()).filter(|f| pe.function_range(*f).is_ok_and(|(a, b)| calls(pe, a, b).iter().take(3).map(|c| c.1).eq([text, ready, memory]))).collect(), "ways to make a text")?;
+        // add text(result, box, text): takes 78h bytes from r8, and puts a child into the box.
+        let takes = Regex::new(r"(?s-u)\x49\x8b\x40\x70\x48\x89\x45.\x41\x0f\x10\x40\x60")?;
+        let put = one(pe.callers(child)?.into_iter().filter_map(|c| pe.function_start(c).ok()).filter(|f| body(*f).is_ok_and(|b| b.len() < 0x120 && takes.is_match(b))).collect(), "ways to add a text")?;
+        // The text styles: name, length, size, ..; whoever uses them is called by style(result, box, which).
+        let names: Vec<usize> = pe.find_rdata(b"heading-xs/medium")?.into_iter().flat_map(|n| pe.find_rdata(&[(pe.base + n).to_le_bytes(), 17usize.to_le_bytes()].concat()).unwrap_or_default()).collect();
+        let small = |t: &usize| { let n = pe.u64_at(t + 13 * 40)?; pe.bytes(n.checked_sub(pe.base)?, 14).filter(|n| *n == b"body-xs/medium" && pe.u64_at(t + 13 * 40 + 8) == Some(14) && pe.bytes(t + 13 * 40 + 16, 4) == Some(&12f32.to_le_bytes())) };
+        let names: Vec<usize> = names.into_iter().filter(|t| small(t).is_some()).collect();
+        // mov di, r8w; ..; mov r8d, 88h; ..; mov r8d, edi; mov r9d, eax; call
+        let style = Regex::new(r"(?s-u)\x66\x44\x89\xc7.*\x41\xb8\x88\x00\x00\x00.*\x41\x89\xf8\x41\x89\xc1(\xe8)")?;
+        let mut styles = vec![];
+        for (at, _) in pe.lea_refs_any(names)? {
+            let by = pe.function_start(at)?;
+            // It says so in the box's text style: call; nop; mov dword [rax + ..], 0; movss [rax + ..], xmm6
+            let says = Regex::new(r"(?s-u)(\xe8)....\x90\xc7\x40.\x00\x00\x00\x00\xf3\x0f\x11\x70")?;
+            let Some(says) = says.captures(body(by)?).map(|c| c.get(1).unwrap().start() + by).and_then(|at| Some(calls(pe, at, at + 5).first()?.1)) else { continue };
+            for c in pe.callers(by)? { let f = pe.function_start(c)?; if body(f)?.len() < 0x80 && style.captures(body(f)?).is_some_and(|m| f + m.get(1).unwrap().start() == c) && pe.callers(f)?.len() > 100 { styles.push((f, says)) } }
+        }
+        styles.sort(); styles.dedup();
+        let [(style, says)] = styles[..] else { bail!("{WHAT}: found {} text styles", styles.len()) };
+        // colour(result, box, rgba): mov edi, r8d; ..; mov r8d, 88h; ..; call the text's style; nop; mov dword [rax + ..], 1; movups xmm0, ..; movups [rax + ..], xmm0
+        let sets = Regex::new(r"(?s-u)^.{20,45}\x44\x89\xc7.*\x41\xb8\x88\x00\x00\x00.*(\xe8)....\x90\xc7\x80....\x01\x00\x00\x00\x0f\x10\x45.\x0f\x11\x80")?;
+        let mut colors: Vec<(usize, usize)> = vec![];
+        for c in pe.callers(says)? { let f = pe.function_start(c)?; let b = body(f)?; if b.len() < 0xa0 && sets.captures(b).is_some_and(|m| f + m.get(1).unwrap().start() == c) && !colors.iter().any(|x| x.1 == f) { colors.push((pe.callers(f)?.len(), f)) } }
+        // One for the text and one for what's behind it; the first is used by far the most.
+        colors.sort();
+        let color = colors.pop().filter(|c| c.0 > 100 && colors.last().is_none_or(|d| d.0 * 5 < c.0)).context("icons next to names: colours of texts not found")?.1;
+        self.functions.extend([(0xa80, new), (0xa90, add), (0xa98, free), (0xaa0, made), (0xaa8, put), (0xab0, style), (0xab8, color)]);
+        self.values.push((0xa88, size));
+        Ok(())
+    }
     /// Icons that Discord doesn't have.
     pub fn own_icons(&mut self, pe: &Pe) -> Result<()> {
         let mut names: Vec<_> = self.numbers.iter().filter(|n| shapes::PLATFORMS.iter().all(|p| p.0 != n.0)).collect();
@@ -1356,31 +1659,41 @@ fn look(x: &Icon) -> u32 {
     if x.color != PLAIN { x.color << 8 | does } else if x.places & (MEMBERS | DMS | MESSAGES | PROFILE) != 0 { VOICE } else { 0 }
 }
 
+/// Who is typing in a channel: the text that says so, the addresses of avatars, how many more there are, and what to show.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Typing { pub channel: u64, pub text: String, pub avatars: Vec<String>, pub more: usize, pub show: u16 }
+/// That as `cute_cave_people` reads it.
+fn people(t: &Typing) -> Vec<u8> {
+    let more = if t.more > 0 { format!("+{}", t.more) } else { String::new() };
+    [&t.text, &more].into_iter().chain(&t.avatars).flat_map(|t| [&(t.len() as u32).to_le_bytes(), t.as_bytes()].concat()).collect()
+}
+
 /// The table in Discord's memory.
 pub struct Table { process: *mut c_void, base: usize, at: usize, numbers: HashMap<String, u16>, rows: HashMap<u64, usize>, used: Vec<u64>, plugins: Vec<bool>, texts: Texts }
 /// The texts in Discord's memory, by what they are about: their places and what they say; and where the next one goes.
 #[derive(Default)]
-struct Texts { all: HashMap<u64, (usize, String)>, half: usize, used: usize }
+struct Texts { all: HashMap<u64, (usize, Vec<u8>)>, half: usize, used: usize }
 impl Texts {
     /// What to write where (from `SLOTS`) for a place to say something, if there's room: first the text, then where it is.
-    fn put(&mut self, place: usize, text: &str) -> Option<Vec<(usize, Vec<u8>)>> {
+    fn put(&mut self, place: usize, text: &[u8]) -> Option<Vec<(usize, Vec<u8>)>> {
         if text.is_empty() { return Some(vec![(place * 4, vec![0; 4])]) }
         let (at, n) = (TEXTS * 4 + self.half * HALF + self.used, (text.len() + 4).next_multiple_of(8));
         if self.used + n > HALF { return None }
         self.used += n;
-        Some(vec![(at, [&(text.len() as u32).to_le_bytes(), text.as_bytes()].concat()), (place * 4, (at as u32).to_le_bytes().into())])
+        Some(vec![(at, [&(text.len() as u32).to_le_bytes(), text].concat()), (place * 4, (at as u32).to_le_bytes().into())])
     }
-    fn set(&mut self, id: u64, text: &str) -> Vec<(usize, Vec<u8>)> {
+    fn set(&mut self, id: u64, text: &str) -> Vec<(usize, Vec<u8>)> { self.put_in(id, text.into()) }
+    fn put_in(&mut self, id: u64, text: Vec<u8>) -> Vec<(usize, Vec<u8>)> {
         let next = PLATFORMS.len() + 1 + self.all.len();
         if self.all.get(&id).map_or(text.is_empty() || next >= TEXTS, |x| x.1 == text) { return vec![] }
-        let x = self.all.entry(id).or_insert((next, String::new()));
-        x.1 = text.into();
+        let x = self.all.entry(id).or_insert((next, vec![]));
+        x.1 = text.clone();
         let place = x.0;
-        self.put(place, text).unwrap_or_else(|| { self.half ^= 1; self.used = 0; self.start() })
+        self.put(place, &text).unwrap_or_else(|| { self.half ^= 1; self.used = 0; self.start() })
     }
     /// Everything, into the half that's next.
     fn start(&mut self) -> Vec<(usize, Vec<u8>)> {
-        let all: Vec<_> = PLATFORMS.iter().enumerate().map(|(i, t)| (i + 1, t.to_string())).chain(self.all.values().cloned()).collect();
+        let all: Vec<_> = PLATFORMS.iter().enumerate().map(|(i, t)| (i + 1, t.as_bytes().to_vec())).chain(self.all.values().cloned()).collect();
         all.into_iter().flat_map(|(i, t)| self.put(i, &t).unwrap_or_else(|| vec![(i * 4, vec![0; 4])])).collect()
     }
 }
@@ -1405,10 +1718,19 @@ impl Table {
         Some(r)
     }
     fn write(&self, at: usize, b: &[u8]) { unsafe { windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory(self.process, at as _, b.as_ptr() as _, b.len(), std::ptr::null_mut()); } }
-    /// The channels that get typing dots.
-    pub fn typing(&self, ids: &[u64]) {
-        let ids = &ids[..ids.len().min(MOST)];
-        self.write(self.base + TYPING, &std::iter::once(ids.len() as u64).chain(ids.iter().copied()).flat_map(u64::to_le_bytes).collect::<Vec<_>>());
+    /// The channels where somebody is typing, and what their rows show.
+    pub fn typing(&mut self, all: &[Typing]) {
+        let all = &all[..all.len().min(MOST)];
+        let what: Vec<u8> = all.iter().flat_map(|t| {
+            let about = t.channel | 1 << 63; // the channel's own number is for who's in there
+            let w = self.texts.put_in(about, people(t));
+            self.say(w);
+            // Without room for a text there are always dots.
+            self.texts.all.get(&about).map_or(TYPING_DOTS, |x| x.0 as u16 | t.show).to_le_bytes()
+        }).collect();
+        self.write(self.base + PEOPLE, &what);
+        let ids: Vec<u64> = all.iter().map(|t| t.channel).collect();
+        self.write(self.base + TYPING, &std::iter::once(ids.len() as u64).chain(ids).flat_map(u64::to_le_bytes).collect::<Vec<_>>());
     }
     /// Notes which plugins want icons; whether that changed.
     pub fn show(&mut self, plugins: &[bool]) -> bool { let new = self.plugins != plugins; if new { self.plugins = plugins.into() } new }
@@ -1607,6 +1929,7 @@ mod tests {
         assert!(l[0][1..5] == a[..4] && l[0][6] == 5 && l[1][1..3] == [0x55, 0x66]);
         // Somebody is typing: the dots are made with the channel as their key and added to the finished line.
         h.put(0x100, &[2, other, id]);
+        h.put(0xb00, &[0x1007_1008]);
         let (_, l) = h.run(0, a);
         assert_eq!(who(&l), [100, 2, 5, 6, 100]);
         assert!(l[2][1..3] == [id, 0xa6a6_a6ff] && l[2][5] == DOT && l[3][1..3] == [2 << 12, 5 << 12]);
@@ -1754,7 +2077,7 @@ mod tests {
         }
         // Without a text there's no tooltip.
         say(&h, t.set(77, ""));
-        let notes = [6 << 32, id, 6, 1];
+        let notes = [290 | 6 << 32, id, 6, 1];
         let mut out = [0u64; 5];
         assert_eq!(who(&h.run(2, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0, 0, 0, 0, 0]).1), [1, 8, 1, 1, 7, 2, 10, 1, 10, 5, 6]);
         // A click tells the thread that listens, if there's one.
@@ -1769,6 +2092,53 @@ mod tests {
         let mut notes = [0u64, 2, 0];
         h.run(4, [&raw mut notes[2] as u64, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(unsafe { std::ptr::read_volatile(&notes[1]) }, 1);
+    }
+
+    #[test]
+    fn rows_show_who_is_typing() {
+        let _one = ONE.lock().unwrap();
+        let (id, own) = (600_000_000_000_000_009, |p: *const u8| addr(p) - addr(&raw const cute_cave));
+        // 1 makes a box or a style, 2 an avatar, 3 gives its address back, 4 an avatar as a child, 5 dots, 6 text, 7 adds something, 8 an id or a tooltip, 9 a child, 10 has memory.
+        let f: Vec<(usize, unsafe extern "C" fn())> = vec![(0, cave_test_7), (0x30, cave_test_5), (0x38, cave_test_5), (0x48, cave_test_1), (0x50, cave_test_1), (0x58, cave_test_1), (0x60, cave_test_1), (0x68, cave_test_1), (0x70, cave_test_7), (0x78, cave_test_1),
+            (0x990, cave_test_8), (0x998, cave_test_8), (0x9a8, cave_test_6), (0x9b0, cave_test_9), (0x9d0, cave_test_9), (0x9d8, cave_test_1), (0x9e0, cave_test_room), (0xa70, cave_test_1),
+            (0xa80, cave_test_2), (0xa90, cave_test_4), (0xa98, cave_test_3), (0xaa0, cave_test_6), (0xaa8, cave_test_7), (0xab0, cave_test_1), (0xab8, cave_test_1), (DOTS, cave_test_5), (0x918, cave_test_7)];
+        let mut h = Here::new(&f, &[(0xd8, 0xd8), (0x40, 0x10), (0x9c8, 0x10), (0xa88, 0x17b)], &[(With::TextRow, cave_test_row, 0), (With::TextLine, cave_test_2, 0)]);
+        unsafe { cave_test_line = h.entries[1] }
+        h.entries.push(h.at + own(&raw const cute_cave_draw));
+        let mut channel = [0u64; 0x24];
+        channel[0xd8 / 8] = id;
+        let who = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).filter(|c| *c != 1).collect::<Vec<_>>();
+        let said = |c: &[u64; 8]| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() };
+        let mut t = Texts::default();
+        let mut typing = Typing { channel: id, text: "Zo\u{eb} and B are typing...".into(), avatars: vec!["https://a".into(), "https://bb".into()], more: 0, show: TYPING_DOTS | TYPING_AVATARS };
+        for (more, show, calls) in [(0, TYPING_DOTS | TYPING_AVATARS, vec![10, 2, 3, 4, 7, 10, 2, 3, 4, 7, 7, 5, 5, 7, 8, 6, 8, 9]), (3, TYPING_AVATARS, vec![10, 2, 3, 4, 7, 10, 2, 3, 4, 7, 7, 6, 7, 7, 8, 6, 8, 9]), (3, TYPING_DOTS, vec![5, 5, 7, 8, 6, 8, 9])] {
+            (typing.more, typing.show) = (more, show);
+            let mut w = t.start();
+            w.extend(t.put_in(id | 1 << 63, people(&typing)));
+            for (at, b) in w { unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), (h.at + SLOTS + at) as *mut u8, b.len()) } }
+            let what = t.all[&(id | 1 << 63)].0 as u64 | show as u64;
+            h.put(0x100, &[2, 77, id]); h.put(0xb00, &[what << 16 | 0x1000]);
+            // The row of a text channel gets a child that draws itself, at its end.
+            let (_, l) = h.run(0, [channel.as_ptr() as u64, 2, 3, 4, 5, 6, 7, 8]);
+            assert_eq!(who(&l), [100, 2, 10, 9, 7, 100]);
+            assert!(l[5][1] == (2 << 12) + 0x10 && (h.read(0x920), h.read(0xd0)) == (0, 0));
+            let notes = unsafe { std::ptr::read_volatile(&raw const cave_test_bytes) };
+            assert_eq!(notes[..6], [1, 2, 0, id, what, id]);
+            // Drawn: who it is, and the whole text when it's pointed at.
+            let (notes, mut out) = (notes[2..6].to_vec(), [u64::MAX; 5]);
+            let (_, l) = h.run(2, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(who(&l), calls);
+            let texts: Vec<String> = l.iter().filter(|c| c[0] == 6).map(said).collect();
+            assert!(texts.last() == Some(&typing.text) && texts.contains(&"+3".to_string()) == (more > 0 && show & TYPING_AVATARS != 0) && unsafe { std::ptr::read_volatile(&out[4]) } as u8 == 0);
+            if show & TYPING_AVATARS != 0 {
+                // The last address, which nobody kept: how many have it, and the text.
+                let b = unsafe { std::ptr::read_volatile(&raw const cave_test_bytes) };
+                assert!(b[..2] == [0, 1] && b[2].to_le_bytes() == *b"https://" && b[3].to_le_bytes()[..2] == *b"bb" && l.iter().find(|c| c[0] == 10).unwrap()[1..3] == [32, 8]);
+            }
+        }
+        // Without what's needed for that, they're Discord's dots.
+        h.put(0xa80, &[0]);
+        assert_eq!(who(&h.run(0, [channel.as_ptr() as u64, 2, 3, 4, 5, 6, 7, 8]).1), [100, 2, 5, 7, 100]);
     }
 
     #[test]
@@ -1856,6 +2226,7 @@ mod tests {
         c.dms(&pe).unwrap();
         c.profiles(&pe).unwrap();
         c.tips(&pe).unwrap();
+        c.avatars(&pe).unwrap();
         println!("{:x?} {:x?}", c.functions, c.values);
         let (b, p) = c.place(pe.base, pe.base + 0x3000_0000).unwrap();
         if let Some(o) = std::env::var_os("CUTECORD_TEST_OUT") { let o = o.into_string().unwrap(); std::fs::write(&o, &b[..TABLE]).unwrap(); std::fs::write(o + ".txt", p.iter().map(|x| format!("{:x} {}\n", x.rva, x.new.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect::<String>()).unwrap(); }

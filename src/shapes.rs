@@ -135,7 +135,7 @@ impl Shapes {
             files.push((file.into_bytes(), list(&[f[0], f[1], entries.len() / ENTRY])));
             for n in [from, from.checked_add(s[1] as u32).context("icons of our own: too high in memory")?, s[1] as u32, 0] { entries.extend(n.to_le_bytes()) }
         }
-        let mut part = |b: &mut Vec<u8>, x: &[u8]| { b.resize(b.len().next_multiple_of(16), 0); let a = at + b.len(); b.extend(x); a };
+        let part = |b: &mut Vec<u8>, x: &[u8]| { b.resize(b.len().next_multiple_of(16), 0); let a = at + b.len(); b.extend(x); a };
         let layers = part(&mut b, &layers);
         for (i, (name, edges)) in ours.into_iter().enumerate() {
             // The looks of a usual icon's layer.

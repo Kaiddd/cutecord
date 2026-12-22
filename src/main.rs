@@ -72,7 +72,7 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
         if let Some((_, Err(e))) = report.last() { eprintln!("skipped: {e}") }
     }
     // Not seen working in a client yet.
-    for (what, find) in [("PlatformIndicators' icons", cave::Cave::own_icons as fn(&mut cave::Cave, &scan::Pe) -> Result<()>), ("Typing dots in text channels", cave::Cave::text_dots), ("Muted look of voice channels", cave::Cave::looks), ("Icons in messages", cave::Cave::messages), ("Icons in direct messages", cave::Cave::dms), ("Icons on profiles", cave::Cave::profiles), ("Texts of icons", cave::Cave::tips)] {
+    for (what, find) in [("PlatformIndicators' icons", cave::Cave::own_icons as fn(&mut cave::Cave, &scan::Pe) -> Result<()>), ("Typing dots in text channels", cave::Cave::text_dots), ("Muted look of voice channels", cave::Cave::looks), ("Icons in messages", cave::Cave::messages), ("Icons in direct messages", cave::Cave::dms), ("Icons on profiles", cave::Cave::profiles), ("Texts of icons", cave::Cave::tips), ("Avatars of who is typing", cave::Cave::avatars)] {
         let r = if !safe::allowed() { Err(safe::WHY.into()) } else { find(&mut cave, &pe).map(|_| 1).map_err(|e| format!("{e:#}")) };
         if let Err(e) = &r { eprintln!("skipped: {e}") }
         report.push((what.into(), r));
