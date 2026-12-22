@@ -1,4 +1,4 @@
-//! VolumeBooster: user volumes above 200%.
+//! VolumeBooster: user volumes above 200%, up to that times the multiplier.
 //!
 //! Discord syncs these volumes to the account. Boosted ones stay on this PC: Discord's servers are told
 //! 200%, the most its own slider allows, and what comes back is turned into the boosted value again.
@@ -8,7 +8,6 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub const NORMAL_MAX: f32 = 200.;
-pub const MAX: f32 = 400.;
 /// `PreloadedUserSettings.audio_context_settings`
 const AUDIO: u64 = 16;
 
@@ -58,8 +57,8 @@ fn edit(proto: &mut Value, mut f: impl FnMut(&str, f32) -> f32) -> bool {
 }
 
 /// Settings on their way to Discord. Returns whether they were changed; `boosts` is updated.
-pub fn outgoing(proto: &mut Value, boosts: &mut Boosts) -> bool {
-    edit(proto, |k, v| if v > NORMAL_MAX { boosts.insert(k.into(), v.min(MAX)); NORMAL_MAX } else { boosts.remove(k); v })
+pub fn outgoing(proto: &mut Value, boosts: &mut Boosts, multiplier: f32) -> bool {
+    edit(proto, |k, v| if v > NORMAL_MAX { boosts.insert(k.into(), v.min(NORMAL_MAX * multiplier)); NORMAL_MAX } else { boosts.remove(k); v })
 }
 /// Settings coming from Discord. A volume set lower on another device wins over the boost.
 pub fn incoming(proto: &mut Value, boosts: &Boosts) { edit(proto, |k, v| if v == NORMAL_MAX { boosts.get(k).copied().unwrap_or(v) } else { v }); }
@@ -76,17 +75,17 @@ mod tests {
     #[test]
     fn boosts_stay_here_and_come_back() {
         let (mut p, mut b) = (proto(350.), Boosts::new());
-        assert!(outgoing(&mut p, &mut b));
+        assert!(outgoing(&mut p, &mut b, 2.));
         assert_eq!((&p, b.get("user/77")), (&proto(200.), Some(&350.)));
         incoming(&mut p, &b);
         assert_eq!(p, proto(350.));
         let mut lower = proto(80.);
         incoming(&mut lower, &b);
         assert_eq!(lower, proto(80.));
-        assert!(!outgoing(&mut lower, &mut b) && b.is_empty());
+        assert!(!outgoing(&mut lower, &mut b, 2.) && b.is_empty());
     }
     #[test]
     fn anything_else_is_untouched() {
-        for s in ["", "AAAA", "//////8=", "not base64!"] { let mut v = Value::from(s); assert!(!outgoing(&mut v, &mut Boosts::new())); assert_eq!(v, s) }
+        for s in ["", "AAAA", "//////8=", "not base64!"] { let mut v = Value::from(s); assert!(!outgoing(&mut v, &mut Boosts::new(), 2.)); assert_eq!(v, s) }
     }
 }

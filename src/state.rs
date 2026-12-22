@@ -5,6 +5,9 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 /// The id cutecord's own commands, messages and the server-info channel author use.
 pub const APP_ID: &str = "1000000000000000001";
 pub const VIEW_CHANNEL: u64 = 1 << 10;
+pub const SEND_MESSAGES: u64 = 1 << 11;
+pub const EXTERNAL_EMOJIS: u64 = 1 << 18;
+pub const EXTERNAL_STICKERS: u64 = 1 << 37;
 const ADMINISTRATOR: u64 = 1 << 3;
 
 pub trait Json {
@@ -95,6 +98,10 @@ impl Guild {
     }
 }
 
+/// A server's sticker. `guild` is empty for Discord's own, which are free to use.
+#[derive(Clone, Default)]
+pub struct Sticker { pub guild: String, pub name: String, pub format: u64, pub available: bool }
+
 pub struct Cached { pub msg: Value }
 
 #[derive(Default)]
@@ -129,6 +136,9 @@ pub struct State {
     /// Whose icons may have to change.
     pub changed: HashSet<String>,
     pub emojis: HashMap<String, String>,
+    pub stickers: HashMap<String, Sticker>,
+    /// (server, user) -> roles, as far as seen.
+    pub member_roles: HashMap<(String, String), Vec<String>>,
     pub messages: HashMap<String, Cached>,
     pub order: VecDeque<String>,
     /// message id -> when it was deleted
@@ -152,6 +162,16 @@ pub struct State {
 const MAX_MESSAGES: usize = 20_000;
 
 impl State {
+    /// Whether the account has a permission in a channel. Yes where that isn't known, like in DMs and threads.
+    pub fn can(&self, ch: &str, bit: u64) -> bool {
+        let known = || { let id = self.channel_guild.get(ch)?; let g = self.guilds.get(id).filter(|g| g.roles.contains_key(id))?; Some(g.permissions(id, &self.me, g.channels.get(ch)?)) };
+        known().is_none_or(|p| p & bit != 0)
+    }
+    /// Remembers a sticker as Discord describes it.
+    pub fn note_sticker(&mut self, x: &Value, guild: &str) {
+        let Some(id) = x.s("id") else { return };
+        self.stickers.insert(id.into(), Sticker { guild: guild.into(), name: x.s("name").unwrap_or("").into(), format: x["format_type"].as_u64().unwrap_or(1), available: x["available"] != false });
+    }
     pub fn note_user(&mut self, u: &Value) {
         if let (Some(id), Some(name)) = (u.s("id"), u.s("username")) {
             let e = self.users.entry(id.into()).or_default();
@@ -219,7 +239,7 @@ impl State {
             e.emojis = g.list("emojis").len();
             for m in g.list("emojis") { if let Some(i) = m.s("id") { self.emojis.insert(i.into(), id.into()); } }
         }
-        if g.get("stickers").is_some() { e.stickers = g.list("stickers").len() }
+        if g.get("stickers").is_some() { e.stickers = g.list("stickers").len(); }
         for m in g.list("members") {
             if m.get("user").and_then(|u| u.s("id")).or(m.s("user_id")) == Some(&self.me) { e.my_roles = role_ids(m) }
         }
@@ -232,6 +252,7 @@ impl State {
                 }
             }
         }
+        for x in g.list("stickers") { self.note_sticker(x, id) }
         for v in g.list("voice_states") { self.note_voice(v) }
     }
 

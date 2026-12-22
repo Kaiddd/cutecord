@@ -92,7 +92,7 @@ impl App {
 
     /// Whether a message is a real one that can be replied to or edited.
     pub fn is_mine(&self, id: &str) -> bool { let st = self.st(); st.messages.get(id).and_then(|m| m.msg["author"].s("id")) == Some(&st.me) }
-    pub fn can_answer(&self, id: &str) -> bool { let st = self.st(); !st.local.contains_key(id) && !st.deleted.contains_key(id) }
+    pub fn can_answer(&self, ch: &str, id: &str) -> bool { let st = self.st(); st.can(ch, SEND_MESSAGES) && !st.local.contains_key(id) && !st.deleted.contains_key(id) }
 
     /// MessageClickActions: only messages you may delete, exactly like Discord's own button.
     pub fn delete_message(self: &Arc<Self>, ch: &str, id: &str) {
@@ -183,6 +183,14 @@ impl App {
         out
     }
 
+    /// Finds out about the stickers in a message that no server list had: Discord's own, usually.
+    async fn note_stickers(&self, b: &Value) {
+        for id in b.list("sticker_ids").iter().filter_map(Value::as_str) {
+            if self.st().stickers.contains_key(id) || !id.bytes().all(|c| c.is_ascii_digit()) { continue }
+            if let Some(x) = self.lookup_json(&format!("/stickers/{id}")).await { let g = x.s("guild_id").unwrap_or("").to_string(); self.st().note_sticker(&x, &g) }
+        }
+    }
+
     /// ValidUser: at most a few lookups per batch, and never the same id twice.
     async fn resolve_users(&self, ids: Vec<String>) -> Vec<Value> {
         let mut out = vec![];
@@ -222,6 +230,19 @@ fn is_tracking(parts: &[&str]) -> bool {
     matches!(parts, ["science"] | ["metrics", ..] | ["track"] | ["error-reporting-proxy", ..] | ["debug-logs", ..] | [.., "client-logs"])
 }
 
+/// What's left of a report with only the events Discord's badges count, if anything.
+fn badge_events(body: &[u8]) -> Option<Vec<u8>> {
+    let mut b: Value = serde_json::from_slice(body).ok()?;
+    let l = b.get_mut("events")?.as_array_mut()?;
+    l.retain(|e| match e.s("type") {
+        Some("launch_game" | "running_game_heartbeat") => true,
+        Some("media_session_joined" | "video_stream_started" | "video_stream_ended") => e["properties"].s("context") == Some("stream") && e["properties"].s("participant_type") != Some("receiver"),
+        _ => false,
+    });
+    if l.is_empty() { return None }
+    serde_json::to_vec(&b).ok()
+}
+
 fn copy_headers(h: &HeaderMap, body_changed: bool) -> HeaderMap {
     let mut o = h.clone();
     for k in ["host", "connection", "content-length", "transfer-encoding", "keep-alive", "upgrade", "te", "accept-encoding"] { o.remove(k); }
@@ -240,7 +261,8 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
     let segs: Vec<&str> = rest.split('/').filter(|x| !x.is_empty()).skip_while(|x| *x == "api").collect();
     let segs = match segs.split_first() { Some((v, r)) if v.starts_with('v') && v[1..].bytes().all(|b| b.is_ascii_digit()) => r, _ => &segs[..] };
     let method = parts.method.clone();
-    if s.plugins.no_track && is_tracking(segs) { return Ok(no_content()) }
+    let badges = s.plugins.no_track && s.allow_badge_tracking && segs == ["science"];
+    if s.plugins.no_track && is_tracking(segs) && !badges { return Ok(no_content()) }
 
     if parts.headers.contains_key(header::AUTHORIZATION) {
         app.st().auth = parts.headers.iter().filter(|(k, _)| matches!(k.as_str(), "authorization" | "user-agent" | "x-super-properties" | "x-discord-locale" | "x-discord-timezone" | "accept-language"))
@@ -267,21 +289,25 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
 
     let mut bytes = axum::body::to_bytes(body, 1 << 30).await?;
     let mut changed = false;
+    if badges { let Some(b) = badge_events(&bytes) else { return Ok(no_content()) }; bytes = b.into(); changed = true }
     if let (["users", "@me", "settings-proto", "2"], &Method::PATCH) = (segs, &method) { if let Ok(b) = serde_json::from_slice::<Value>(&bytes) { app.note_favorites(&b["settings"], false) } }
     match segs {
         ["channels", ch, "messages"] | ["channels", ch, "messages", _] if method == Method::POST || method == Method::PATCH => {
             if let Ok(mut b) = serde_json::from_slice::<Value>(&bytes) {
                 let before = b.clone();
                 outgoing::message(&mut b, ch, method == Method::PATCH, &s, &app.st());
-                if s.plugins.fake_nitro && s.fake_nitro_stickers && app.st().premium == 0 && method == Method::POST { outgoing::stickers(&mut b, |_| true) }
+                if s.plugins.fake_nitro && s.fake_nitro_stickers && method == Method::POST {
+                    app.note_stickers(&b).await;
+                    outgoing::stickers(&mut b, ch, &s, &app.st());
+                }
                 if b != before { bytes = serde_json::to_vec(&b)?.into(); changed = true }
             }
         }
         ["users", "@me", "settings-proto", _] if method == Method::PATCH && s.plugins.volume_booster => {
             if let Ok(mut b) = serde_json::from_slice::<Value>(&bytes) {
                 let mut now = app.settings.write().unwrap();
-                let before = now.boosted_volumes.clone();
-                if volume::outgoing(&mut b["settings"], &mut now.boosted_volumes) { bytes = serde_json::to_vec(&b)?.into(); changed = true }
+                let (before, by) = (now.boosted_volumes.clone(), now.volume_multiplier);
+                if volume::outgoing(&mut b["settings"], &mut now.boosted_volumes, by) { bytes = serde_json::to_vec(&b)?.into(); changed = true }
                 if now.boosted_volumes != before { now.save() }
             }
         }
@@ -323,6 +349,16 @@ async fn api_response(app: &App, s: &Settings, method: &Method, segs: &[String],
     let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
     if let (&Method::GET, ["channels", ch, "messages"]) = (method, &segs[..]) {
         if s.plugins.message_logger { messages::history(&mut v, ch, query, &app.st()) }
+        if s.plugins.valid_reply {
+            // Like below: a few, and not for long.
+            let missing = messages::unloaded(&v, &app.st());
+            let _ = tokio::time::timeout(Duration::from_millis(2500), async {
+                for (ch, id) in missing.iter().take(5) {
+                    let Some(r) = app.lookup_json(&format!("/channels/{ch}/messages?limit=1&around={id}")).await else { continue };
+                    messages::load(&mut v, id, r.get(0).filter(|m| m.s("id") == Some(id)).unwrap_or(&Value::Null));
+                }
+            }).await;
+        }
     }
     if s.plugins.valid_user {
         let ids: Vec<String> = { let st = app.st(); let one = [v.clone()]; let l: &[Value] = v.as_array().map_or(&one, |a| a); let mut ids: Vec<String> = l.iter().filter(|m| messages::is_message(m)).flat_map(|m| messages::unknown_mentions(m, &st)).collect(); ids.dedup(); ids };
@@ -504,6 +540,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "GUILD_MEMBER_UPDATE" if d["user"].s("id") == Some(&st.me) => if let Some(g) = &gid { if let Some(x) = st.guilds.get_mut(g) { x.my_roles = role_ids(d) } after = channels::refresh(g, s, st) },
             "GUILD_MEMBER_LIST_UPDATE" => channels::member_list(d, st),
             "GUILD_EMOJIS_UPDATE" => if let Some(g) = &gid { for e in d.list("emojis") { if let Some(i) = e.s("id") { st.emojis.insert(i.into(), g.clone()); } } },
+            "GUILD_STICKERS_UPDATE" => if let Some(g) = &gid { for x in d.list("stickers") { st.note_sticker(x, g) } },
             "USER_UPDATE" if d.s("id") == Some(&st.me) => {
                 if let Some(p) = d["premium_type"].as_u64() { st.premium = p }
                 if s.plugins.fake_nitro && st.premium == 0 { d["premium_type"] = 2.into() }
@@ -561,6 +598,15 @@ mod tests {
     fn tracking_is_recognised_under_any_version() {
         for p in ["science", "metrics/v2", "metrics", "debug-logs/x"] { assert!(is_tracking(&p.split('/').collect::<Vec<_>>()), "{p}") }
         for p in ["users/@me", "channels/1/messages", "channels/1/science"] { assert!(!is_tracking(&p.split('/').collect::<Vec<_>>()), "{p}") }
+    }
+    #[test]
+    fn only_badge_events_pass() {
+        let ev = |t: &str, p: Value| json!({ "type": t, "properties": p });
+        let (game, sent) = (ev("launch_game", json!({})), ev("video_stream_ended", json!({ "context": "stream", "participant_type": "streamer" })));
+        let b = json!({ "token": "t", "events": [ev("channel_opened", json!({})), game, sent, ev("video_stream_ended", json!({ "context": "stream", "participant_type": "receiver" })), ev("media_session_joined", json!({ "context": "default" }))] });
+        let out: Value = serde_json::from_slice(&badge_events(b.to_string().as_bytes()).unwrap()).unwrap();
+        assert_eq!(out, json!({ "token": "t", "events": [game, sent] }));
+        assert!(badge_events(br#"{"events":[{"type":"channel_opened"}]}"#).is_none() && badge_events(b"\x1f\x8b").is_none());
     }
     #[tokio::test]
     async fn ready_and_delete_flow() {
