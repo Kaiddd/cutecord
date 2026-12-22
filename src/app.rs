@@ -615,7 +615,7 @@ fn client_frame(app: &App, text: &str) -> Option<String> {
         2 => {
             if let Some(l) = app.link() { l.logs_in() }
             let before = v.clone();
-            app.servers.lock().unwrap().login(v.get_mut("d").filter(|d| d["client_state"].is_object())?, Some(&crate::settings::dir()));
+            crate::servers::lock(&app.servers).login(v.get_mut("d").filter(|d| d["client_state"].is_object())?, Some(&crate::settings::dir()));
             (v != before).then(|| v.to_string())
         }
         14 | 36 | 37 => {
@@ -655,7 +655,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let mine: Vec<Vec<String>> = d.list("merged_members").iter().map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).map(role_ids).unwrap_or_default()).collect();
     if let Some(gs) = d.get_mut("guilds").and_then(Value::as_array_mut) {
         for (i, g) in gs.iter_mut().enumerate() {
-            let mut old = app.servers.lock().unwrap().arrived(g);
+            let mut old = crate::servers::lock(&app.servers).arrived(g);
             let g = old.as_mut().unwrap_or(g);
             st.partly |= g["data_mode"] == "partial";
             st.note_guild(g);
@@ -663,7 +663,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
             channels::guild(g, s, st);
         }
     }
-    app.servers.lock().unwrap().ready(d);
+    crate::servers::lock(&app.servers).ready(d);
     if s.plugins.phoenix_access && access::grant(d, &st.me, &app.rollout.read().unwrap()) { eprintln!("this account isn't in the native client's rollout; added it locally") }
     if s.plugins.voice_messages { if let Some(n) = app.recorder.read().unwrap().as_ref() { access::grant(d, &st.me, std::slice::from_ref(n)); } }
     if s.plugins.volume_booster { volume::incoming(&mut d["user_settings_proto"], &s.boosted_volumes) }
@@ -687,7 +687,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
     let st = &mut *st;
     let mut after = vec![];
     let gid = v["d"].s("guild_id").map(str::to_string);
-    app.servers.lock().unwrap().event(&t, &v["d"]);
+    crate::servers::lock(&app.servers).event(&t, &v["d"]);
     if t == "USER_SETTINGS_PROTO_UPDATE" && v["d"]["settings"]["type"] == 2 { app.note_favorites(&v["d"]["settings"]["proto"], v["d"]["partial"] != true) }
     {
         let d = &mut v["d"];
@@ -701,7 +701,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             }
             "READY_SUPPLEMENTAL" => { for g in d.list("guilds") { for x in g.list("voice_states") { st.voice(x, false) } } if s.plugins.role_color_everywhere || s.plugins.show_hidden_channels { colors::merged(d, st) } }
             "USER_SETTINGS_PROTO_UPDATE" if s.plugins.volume_booster => volume::incoming(&mut d["settings"]["proto"], &s.boosted_volumes),
-            "GUILD_CREATE" => { let mut old = app.servers.lock().unwrap().arrived(d); let d = old.as_mut().unwrap_or(d); st.partly |= d["data_mode"] == "partial"; st.note_guild(d); channels::guild(d, s, st) }
+            "GUILD_CREATE" => { let mut old = crate::servers::lock(&app.servers).arrived(d); let d = old.as_mut().unwrap_or(d); st.partly |= d["data_mode"] == "partial"; st.note_guild(d); channels::guild(d, s, st) }
             "GUILD_UPDATE" => st.note_guild(d),
             "GUILD_DELETE" => { if d["unavailable"] != true { if let Some(id) = d.s("id") { st.guilds.remove(id); st.forget_emojis(id) } } }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" if gid.is_none() => if let Some(id) = d.s("id") { st.dms.insert(id.into()); st.with.extend(other(&d)); if d["type"] == 3 { st.groups.insert(id.into(), d.clone()); } },
@@ -715,16 +715,18 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 if was != st.listed.contains(&i) { after = channels::categories(&[i], s, st) }
             },
             "CHANNEL_DELETE" => if let (Some(g), Some(id)) = (&gid, d.s("id")) { if let Some(x) = st.guilds.get_mut(g) { x.channels.remove(id); } st.hidden.remove(id); },
-            "CHANNEL_SYNC" => if let Some(g) = &gid { if let Some(l) = d.get_mut("channels").and_then(Value::as_array_mut) { for c in l {
+            "CHANNEL_SYNC" if d["integrity_check"] != true => if let Some(g) = &gid { if let Some(l) = d.get_mut("channels").and_then(Value::as_array_mut) { for c in l {
                 let Some(id) = c.s("id").map(str::to_string) else { continue };
                 st.channel_guild.insert(id.clone(), g.clone());
                 if let Some(n) = c.s("name") { st.channel_names.insert(id.clone(), n.into()); }
                 if let Some(x) = st.guilds.get_mut(g) { x.channels.insert(id, c.clone()); }
                 *c = channels::view(c, g, s, st);
             } } },
+            // The ids of what still exists. A list that isn't there says nothing.
             "DELETED_ENTITY_IDS" => if let Some(x) = gid.as_ref().and_then(|g| st.guilds.get_mut(g)) {
-                for i in d.list("channels").iter().filter_map(Value::as_str) { x.channels.remove(i); st.hidden.remove(i); }
-                for i in d.list("roles").iter().filter_map(Value::as_str) { x.roles.remove(i); }
+                let here = |k: &str| d[k].as_array().map(|l| l.iter().filter_map(Value::as_str).collect::<std::collections::HashSet<_>>());
+                if let Some(l) = here("channels") { x.channels.retain(|i, _| l.contains(&**i) || { st.hidden.remove(i); false }) }
+                if let Some(l) = here("roles") { x.roles.retain(|i, _| l.contains(&**i)) }
             },
             "THREAD_CREATE" | "THREAD_UPDATE" => if let Some(g) = &gid { st.note_thread(d, g) },
             "THREAD_LIST_SYNC" => if let Some(g) = &gid { for x in d.list("threads") { st.note_thread(x, g) } },
@@ -977,9 +979,12 @@ mod tests {
         let r = dispatch(&app, &s, gone);
         assert!(r.len() == 1 && r[0]["t"] == "MESSAGE_UPDATE" && r[0]["s"] == 3 && r[0]["d"]["content"].as_str().unwrap().starts_with("hey\n-# deleted <t:"));
         // A server Discord sends only the changes of is whole again for the plugins and the client.
-        app.servers.lock().unwrap().arrived(&mut json!({ "id": "50", "version": 1, "data_mode": "full", "properties": { "name": "S" }, "roles": [{ "id": "50" }], "channels": [{ "id": "51", "name": "a", "type": 0 }], "threads": [] }));
+        crate::servers::lock(&app.servers).arrived(&mut json!({ "id": "50", "version": 1, "data_mode": "full", "properties": { "name": "S" }, "roles": [{ "id": "50" }], "channels": [{ "id": "51", "name": "a", "type": 0 }], "threads": [] }));
         let r = dispatch(&app, &s, json!({ "op": 0, "t": "GUILD_CREATE", "d": { "id": "50", "version": 2, "data_mode": "partial", "threads": [], "partial_updates": { "channels": [{ "id": "52", "name": "b", "type": 0 }] } } }));
         assert_eq!((&r[0]["d"]["data_mode"], r[0]["d"]["channels"].as_array().unwrap().len(), app.st().guilds["50"].channels.len()), (&json!("full"), 2, 2));
+        // Discord names what still exists in a server.
+        dispatch(&app, &s, json!({ "op": 0, "t": "DELETED_ENTITY_IDS", "d": { "guild_id": "50", "channels": ["52"], "roles": null } }));
+        assert!(app.st().guilds["50"].channels.keys().eq(["52"]) && app.st().guilds["50"].roles.contains_key("50"));
         // A new session keeps the log, and whether names are changed here.
         app.st().names_everywhere = true;
         dispatch(&app, &s, json!({ "op": 0, "s": 1, "t": "READY", "d": { "user": { "id": "1", "username": "me" } } }));

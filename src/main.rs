@@ -315,13 +315,13 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         let mut again = false;
         let code = loop {
             if let Some(c) = p.ended() { break c }
-            { let mut l = app.servers.lock().unwrap(); if l.due() { l.save(Some(&settings::dir())) } }
+            if servers::lock(&app.servers).due() { servers::Servers::save(&app.servers, &settings::dir()) }
             if app.restart.swap(false, Ordering::Relaxed) { p.kill(); again = true; break 0 }
             std::thread::sleep(Duration::from_millis(200));
         };
         app.pid.store(0, Ordering::Relaxed);
         app.connect(None);
-        app.servers.lock().unwrap().save(Some(&settings::dir()));
+        servers::Servers::save(&app.servers, &settings::dir());
         *app.icons.lock().unwrap() = None;
         install::settle(&root);
         eprintln!("Discord exited: {code}");
