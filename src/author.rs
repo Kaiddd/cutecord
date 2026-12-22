@@ -21,13 +21,15 @@ const HASH: u64 = 0x9E37_79B9_7F4A_7C15;
 const LONGEST: usize = 200;
 
 // The shared memory: +0 on, +1 mode, +2 which username, +3 friends' names; +0x10 author, +0x18 name, +0x20 message;
-// +0x28 length of the first name (0: as it is), +0x30 of the second (0: none), +0x100 the first, +0x300 the second.
-// The slots: the shared memory, Discord's functions as in `PARTS` and `HELPERS`, then `NUMBERS`.
+// +0x28 length of the first name (0: as it is), +0x30 of the second (0: none), +0x38 of both together (0: as it is);
+// +0x100 the first, +0x300 the second, +0x500 both.
+// The slots: the shared memory, Discord's functions as in `PARTS` and `HELPERS`, then `NUMBERS`, and `PROBE`.
 core::arch::global_asm!(r#"
 .globl cc_author
 .globl cc_author_name
 .globl cc_author_text
 .globl cc_author_child
+.globl cc_author_probe
 .globl cc_author_style1
 .globl cc_author_style2
 .globl cc_author_slots
@@ -140,6 +142,39 @@ cc_author_child:
     pop rsi
     pop rbx
     ret
+// (out, .., &text): makes a hidden copy of the name, which Discord measures to put what comes after the name (icons, the
+// time) at its end. The text is ours to drop.
+cc_author_probe:
+    mov r10, [rip+cc_author_slots]
+    cmp qword ptr [r10+0x38], 0
+    jne 2f
+    jmp [rip+cc_author_slots+136]
+2:  push rbx
+    push rsi
+    push rdi
+    sub rsp, 0x40
+    mov rbx, rcx
+    mov rdi, rdx
+    mov rsi, r8
+    lea rcx, [rsp+0x20]
+    lea rdx, [r10+0x500]
+    mov r8, [r10+0x38]
+    mov qword ptr [r10+0x38], 0
+    call [rip+cc_author_slots+80]
+// The caller has it too, so this is never the last one.
+    cmp byte ptr [rsi], 0x19
+    jne 3f
+    mov rax, [rsi+8]
+    lock dec qword ptr [rax]
+3:  mov rcx, rbx
+    mov rdx, rdi
+    lea r8, [rsp+0x20]
+    call [rip+cc_author_slots+136]
+    add rsp, 0x40
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
 // (.., .., name, its length, ..): a name in a style of its own; the name is ours to drop
 cc_author_style1:
     lea r10, [rip+cc_author_slots+40]
@@ -187,6 +222,7 @@ cc_author_style2:
     xor eax, eax
     mov [r10+0x28], rax
     mov [r10+0x30], rax
+    mov [r10+0x38], rax
     cmp byte ptr [r10], 0
     je 9f
     cmp rdx, [r10+0x18]
@@ -271,7 +307,7 @@ cc_author_style2:
     rep movsb
     mov [r10+0x28], r14
 3:  test r13, r13
-    je 8f
+    je 2f
 // A space that's never at the end of a line.
     mov dword ptr [r10+0x300], 0x28a0c2
     mov rsi, r12
@@ -281,6 +317,18 @@ cc_author_style2:
     mov byte ptr [rdi], 0x29
     add r13, 4
     mov [r10+0x30], r13
+2:  mov rcx, [r10+0x28]
+    or rcx, r13
+    je 8f
+    mov rsi, rbx
+    lea rdi, [r10+0x500]
+    mov rcx, r14
+    rep movsb
+    lea rsi, [r10+0x300]
+    mov rcx, r13
+    rep movsb
+    add r14, r13
+    mov [r10+0x38], r14
 8:  pop r14
     pop r13
     pop r12
@@ -323,15 +371,18 @@ cc_author_style2:
 5:  test esp, esp
     ret
 .p2align 3
-cc_author_slots: .fill 17, 8, 0
+cc_author_slots: .fill 18, 8, 0
 cc_author_end:
 "#);
 extern "C" {
-    fn cc_author(); fn cc_author_name(); fn cc_author_text(); fn cc_author_child(); fn cc_author_style1(); fn cc_author_style2();
+    fn cc_author(); fn cc_author_name(); fn cc_author_text(); fn cc_author_child(); fn cc_author_style1(); fn cc_author_style2(); fn cc_author_probe();
     static cc_author_slots: u8; static cc_author_end: u8;
 }
 /// Our code by the slot of the function of Discord's it stands in for.
-const PARTS: [unsafe extern "C" fn(); 6] = [cc_author, cc_author_name, cc_author_text, cc_author_child, cc_author_style1, cc_author_style2];
+const PARTS: [unsafe extern "C" fn(); 7] = [cc_author, cc_author_name, cc_author_text, cc_author_child, cc_author_style1, cc_author_style2, cc_author_probe];
+fn slot(part: usize) -> usize { if part == PROBE { NUMBERS + 3 } else { 1 + part } }
+/// The part for the copy that's measured, which has the last slot.
+const PROBE: usize = 6;
 /// The other functions: a new element, what kind it is, its colour, a new text, memory for a name, and what puts
 /// the things in an element next to each other, and in the middle of the line.
 const HELPERS: usize = 7;
@@ -363,7 +414,10 @@ impl<'a> Look<'a> {
         let pe = self.pe;
         // The author's name: the only user of the element that measures it.
         let probe = one(&pe.users_of(b"\x0bname-probe-\xc0")?, "measures of names")?;
-        let name = pe.function_start(one(&pe.callers(probe)?, "names")?)?;
+        let measured = one(&pe.callers(probe)?, "names")?;
+        let name = pe.function_start(measured)?;
+        // It keeps the text it's given (r8) for later: mov [rbp + ..], r8
+        if self.all(probe, r"\x4c\x89\x85....")?.is_empty() { bail!("another measure of names") }
         // mov edx, [rbx + normal text]; ..; lea r13, [..]; mov rcx, r13
         let strong = number(self.one(name, r"\x8b\x93(....)\xc6\x85....\x01\x4c\x8d\x6d.\x4c\x89\xe9\xe8", "colours of names")?[0].1);
         // A name in a style of its own: test r15, r15; je; ..; mov rcx, r14; mov rdx, r15; call
@@ -418,7 +472,7 @@ impl<'a> Look<'a> {
         // There can be copies of it, which do the same.
         let [_, flex, center, ..] = crate::cave::lines(pe)?.into_iter().map(|l| l.2).find(|l| through(l[0]) == through(new_one)).context("no lines with names")?;
 
-        let mut calls = vec![(2, text), (3, child), (3, styled), (4, first), (5, second)];
+        let mut calls = vec![(2, text), (3, child), (3, styled), (4, first), (5, second), (PROBE, measured)];
         calls.extend(by.into_iter().map(|c| (1, c)).chain(drawn.into_iter().map(|c| (0, c))));
         Ok(Header { calls, helpers: [self.target(new[0].0)?, self.target(new[1].0)?, color, smol, self.target(memory)?, flex, center], numbers: [offset, message, muted] })
     }
@@ -435,7 +489,7 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let mut functions: Vec<(usize, usize)> = h.helpers.iter().enumerate().map(|(i, f)| (slots + (HELPERS + i) * 8, *f)).collect();
     let mut calls = vec![];
     for (part, call) in h.calls {
-        functions.push((slots + 8 + part * 8, l.target(call)?));
+        functions.push((slots + slot(part) * 8, l.target(call)?));
         calls.push((Patch { what: "names of authors".into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("code")?.into(), new: vec![] }, at(PARTS[part] as *const () as _)));
     }
     Ok(Extension::hooks(code, slots, functions, calls))
@@ -512,7 +566,7 @@ mod tests {
     .globl cc_author_call
     .p2align 4
     cc_author_stands:
-    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13
+    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17
     .p2align 4
         mov [rsp+16], rdx
         mov eax, \n
@@ -635,6 +689,7 @@ mod tests {
         let (mut r, mut t) = (args[0], String::new());
         match which {
             3 => t = read(args[1] as _),
+            17 => t = read(args[2] as _),
             5 | 6 => t = text((args[2] + 16) as _, args[3]),
             7 => r = 900 + 10 * SEEN.with_borrow(|s| s.iter().filter(|s| s.0 == 7).count() as u64),
             8 => assert_eq!(args[1] as u8, 1),
@@ -653,7 +708,7 @@ mod tests {
             use windows_sys::Win32::System::Memory::*;
             let (mut c, slots) = code();
             let room = vec![0u64; ROOM / 8];
-            let mut n = [0u64; 17];
+            let mut n = [0u64; 18];
             for (i, n) in n.iter_mut().enumerate() { *n = (&raw const cc_author_stands) as u64 + i as u64 * 16 }
             (n[0], n[14], n[15], n[16]) = (room.as_ptr() as u64, 8, 32, 12);
             for (i, n) in n.iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&n.to_le_bytes()) }
@@ -719,6 +774,21 @@ mod tests {
                 assert_eq!([4, 10, 11].map(|i| [seen[i].1[0], seen[i].1[1]]), [[900, 500], [900, 910], [400, 900]]);
                 assert_eq!((seen[6].1[0], seen[7].1[0], seen[7].1[1] as u32, seen[9].1[0]), (910, 910, MUTED, 910));
                 out += &format!("|{}", seen[9].2);
+            }
+            if !styled {
+                // What's measured is everything that's drawn. The second time, nothing is left from the first.
+                for want in [out.replace('|', ""), name.into()] {
+                    let mut t = [0u64; 3];
+                    unsafe { small(t.as_mut_ptr() as _, name) }
+                    let long = (name.len() > 23).then_some(t[1] as *mut u64);
+                    if let Some(p) = long { unsafe { *p += 1 } }
+                    let mut b = a;
+                    (b[0], b[1], b[2]) = (600, 601, t.as_ptr() as u64);
+                    let (r, seen) = self.call(PROBE, b);
+                    let (which, got, t) = seen.last().unwrap();
+                    assert_eq!((r, *which, got[0], got[1], t), (600, 17, 600, 601, &want));
+                    if let Some(p) = long { assert_eq!(unsafe { *p }, 1 + (got[2] == b[2]) as u64) }
+                }
             }
             // Nothing is left for the next one.
             assert_eq!(self.call(3, a).1.len(), 1);
