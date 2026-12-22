@@ -139,6 +139,10 @@ pub struct State {
     pub stickers: HashMap<String, Sticker>,
     /// (server, user) -> roles, as far as seen.
     pub member_roles: HashMap<(String, String), Vec<String>>,
+    /// Whose colour may have changed: (server, user), or a whole server without a user.
+    pub recolor: HashSet<(String, String)>,
+    /// The server on screen, as far as known. Empty: none.
+    pub screen: String,
     pub messages: HashMap<String, Cached>,
     pub order: VecDeque<String>,
     /// message id -> when it was deleted
@@ -219,8 +223,14 @@ impl State {
         }
     }
 
+    pub fn note_roles(&mut self, g: &str, who: &str, m: &Value) {
+        if !m["roles"].is_array() { return }
+        let (k, r) = ((g.to_string(), who.to_string()), role_ids(m));
+        if self.member_roles.get(&k) != Some(&r) { self.member_roles.insert(k.clone(), r); self.recolor.insert(k); }
+    }
     pub fn note_guild(&mut self, g: &Value) {
         let Some(id) = g.s("id") else { return };
+        if g.get("roles").is_some() { self.recolor.insert((id.into(), String::new())); }
         let props = g.get("properties").unwrap_or(g);
         let e = self.guilds.entry(id.into()).or_default();
         let set = |t: &mut Option<String>, k: &str| if let Some(v) = props.get(k) { *t = v.as_str().map(Into::into) };

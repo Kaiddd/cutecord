@@ -183,6 +183,7 @@ impl Page {
         { let mut s = self.app.settings.write().unwrap(); f(&mut s); s.save(); }
         crate::reacted::refresh(&self.app);
         self.app.logged.lock().unwrap().style(&self.app.s());
+        self.app.colors.lock().unwrap().style(&self.app.s());
     }
     fn act(&mut self, a: Act, x: f32) {
         if a != Act::CopyReport { if let Act::Edit(k) = a { return self.focus(k, x) } }

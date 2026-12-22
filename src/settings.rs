@@ -44,6 +44,7 @@ plugins! {
     permission_free_will "PermissionFreeWill" ["Servers", "Roles"] true restart "Disables the client-side restrictions that prevent editing channel permissions.";
     phoenix_access "PhoenixAccess" ["Client"] true restart "Opens the native client on accounts outside its rollout. Changes nothing if yours is in it.";
     platform_indicators "PlatformIndicators" ["Appearance"] true "Adds platform indicators (Desktop, Mobile, Web...) to users";
+    role_color_everywhere "RoleColorEverywhere" ["Roles", "Appearance"] false restart "Adds the top role color anywhere possible";
     server_info "ServerInfo" ["Servers", "Utility"] true "Allows you to view info about a server";
     show_hidden_channels "ShowHiddenChannels" ["Servers", "Utility"] true "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings.";
     show_hidden_things "ShowHiddenThings" ["Servers", "Utility"] true restart "Displays various hidden & moderator-only things regardless of permissions.";
@@ -120,6 +121,11 @@ pub const OPTIONS: &[Opt] = &[
     opt("reply_ping_users", "no_reply_mention", "User List", Kind::Ids, "List of user ids to allow or exempt pings for (separated by commas or spaces)"),
     opt("reply_ping_roles", "no_reply_mention", "Role List", Kind::Ids, "List of role ids to allow or exempt pings for (separated by commas or spaces)"),
     opt("reply_ping_listed", "no_reply_mention", "Should Ping Listed", Kind::Choice(&[("false", "Do not ping the listed users / roles"), ("true", "Only ping the listed users / roles")]), "Behaviour"),
+    opt("role_chat_mentions", "role_color_everywhere", "Chat Mentions", Kind::Switch, "Show role colors in chat mentions"),
+    opt("role_member_list", "role_color_everywhere", "Member List", Kind::Switch, "Show role colors in member list role headers"),
+    opt("role_voice_users", "role_color_everywhere", "Voice Users", Kind::Switch, "Show role colors in the voice chat user list"),
+    opt("role_reactors_list", "role_color_everywhere", "Reactors List", Kind::Switch, "Show role colors in the reactors list"),
+    opt("role_poll_results", "role_color_everywhere", "Poll Results", Kind::Switch, "Show role colors in the poll results"),
     opt("name_format", "show_me_your_name", "Mode", Kind::Choice(&[("{nick} ({username})", "Nickname (Username)"), ("{username} ({nick})", "Username (Nickname)"), ("{username}", "Username only")]), "How to display usernames and nicks"),
     opt("channel_filter", "show_hidden_channels", "Channel Filter", Kind::Choice(&[("all", "All hidden channels"), ("voice", "Only voice and stage channels"), ("voice_with_users", "Only voice and stage channels with users connected")]), "Which hidden channels to show. Other hidden channels only show their name and topic if Discord didn't hide them, but in voice channels you can still see who's connected."),
     opt("show_mode", "show_hidden_channels", "Show Mode", Kind::Choice(&[("lock", "Plain style with Lock Icon instead"), ("eye", "Muted style with hidden eye icon on the right")]), "The mode used to display hidden channels."),
@@ -160,6 +166,11 @@ pub struct Settings {
     pub typing_by_blocked_users: bool,
     pub original_images_in_chat: bool,
     pub voice_activity: bool,
+    pub role_chat_mentions: bool,
+    pub role_member_list: bool,
+    pub role_voice_users: bool,
+    pub role_reactors_list: bool,
+    pub role_poll_results: bool,
     pub show_timeouts: bool,
     pub show_invites_paused: bool,
     pub show_mod_view: bool,
@@ -215,7 +226,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "text".into(), log_deletes: true, log_edits: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
+            plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "text".into(), log_deletes: true, log_edits: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
             channel_filter: "all".into(), show_mode: "lock".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
