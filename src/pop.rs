@@ -43,8 +43,8 @@ pub enum Show { Menu(Menu), NoMenu, Dialog(Dialog), Toast(String), /// A toast a
     /// A hidden channel's page over its chat, with holes where something of Discord's is on top. `bg` is the chat's colour.
     Lock(Lock), NoLock }
 #[derive(Clone, PartialEq)]
-pub struct Lock { pub at: RECT, pub page: crate::plugins::channels::Page, /// Who's connected, by name.
-    pub people: Vec<String>, pub holes: Vec<RECT>, pub bg: u32 }
+pub struct Lock { pub at: RECT, pub page: crate::plugins::channels::Page, /// Who's connected: name and picture, and how many of those are loaded.
+    pub people: Vec<(String, String)>, pub faces: usize, pub holes: Vec<RECT>, pub bg: u32 }
 
 /// Shows something from any thread.
 pub fn send(app: &App, s: Show) {
@@ -316,14 +316,18 @@ fn lock(app: &Arc<App>, owner: HWND, l: Lock) -> Result<()> {
     let mut d = drawing(app, owner)?;
     d.bg = [l.bg & 255, l.bg >> 8 & 255, l.bg >> 16 & 255].map(|c| c as f32 / 255.);
     let (w, h) = ((l.at.right - l.at.left) as f32 / d.scale, (l.at.bottom - l.at.top) as f32 / d.scale);
-    let (items, height) = lock_items(&d, &l, w, h)?;
+    let faces: Vec<_> = { let f = app.faces.lock().unwrap(); l.people.iter().map(|p| f.get(&p.1).cloned().flatten()).collect() };
+    let mut n = 0;
+    let places: Vec<_> = faces.iter().map(|f| f.as_ref().map(|_| { n += 1; n - 1 })).collect();
+    d.set_pictures(faces.into_iter().flatten().collect());
+    let (items, height) = lock_items(&d, &l, &places, w, h)?;
     let scroll = POPS.with(|p| p.borrow().iter().find(|p| p.kind == Kind::Lock && p.lock.as_ref().is_some_and(|o| o.page.title == l.page.title && o.page.details == l.page.details)).map_or(0., |p| p.body.scroll));
     let mut p = open(app, owner, Kind::Lock, l.at, d)?;
     p.body = Layer { items, height, scroll: scroll.min((height - h).max(0.)), x: 0., y: 0., w, view: h };
     p.lock = Some(l);
     present(p)
 }
-fn lock_items(d: &Draw, l: &Lock, w: f32, h: f32) -> Result<(Vec<Item>, f32)> {
+fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], w: f32, h: f32) -> Result<(Vec<Item>, f32)> {
     let p = &l.page;
     let cw = w.min(560.) - 32.;
     let x = (w - cw) / 2.;
@@ -367,9 +371,12 @@ fn lock_items(d: &Draw, l: &Lock, w: f32, h: f32) -> Result<(Vec<Item>, f32)> {
     if p.connected.is_some() {
         let none = l.people.is_empty();
         card(&mut items, &mut y, &if none { "Connected".into() } else { format!("Connected - {}", l.people.len()) }, l.people.len().max(1), 0., &|items, i, cx, cy, one| {
-            let Some(name) = l.people.get(i) else { let (l, tw, th) = d.text("Nobody is connected right now.", 14., 400, one, 0)?; items.push(item(Shape::Text(Ink::Muted), None, Some(l), cx, cy, tw, th)); return Ok(th) };
-            let (l, ..) = d.text(&name.chars().take(1).collect::<String>().to_uppercase(), 14., 600, 32., 1)?;
-            items.push(item(Shape::Initial, None, Some(l), cx + 8., cy + 4., 32., 32.));
+            let Some((name, _)) = l.people.get(i) else { let (l, tw, th) = d.text("Nobody is connected right now.", 14., 400, one, 0)?; items.push(item(Shape::Text(Ink::Muted), None, Some(l), cx, cy, tw, th)); return Ok(th) };
+            // Until the picture is there, a letter.
+            if let Some(n) = faces[i] { items.push(item(Shape::Image(n, 16.), None, None, cx + 8., cy + 4., 32., 32.)) } else {
+                let (l, ..) = d.text(&name.chars().take(1).collect::<String>().to_uppercase(), 14., 600, 32., 1)?;
+                items.push(item(Shape::Initial, None, Some(l), cx + 8., cy + 4., 32., 32.));
+            }
             let (l, _, th) = d.text(name, 16., 500, one - 60., 1)?;
             items.push(item(Shape::Text(Ink::Text), None, Some(l), cx + 48., cy + (40. - th) / 2., one - 60., th));
             Ok(40.)
@@ -811,9 +818,15 @@ mod tests {
         let voice = crate::plugins::channels::Page { title: "Staff".into(), topic: None, about: "You don't have access to this voice channel.".into(), tags: vec![], connected: Some(vec![]), details: details(&[("Category", "None"), ("Created", "January 31, 2017"), ("Bitrate", "64 kbps")]) };
         let owner = unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 1280, 800, None, None, None, None).unwrap() };
         let people = vec!["Alice".to_string(), "Bob".into(), "Eve".into()];
+        // One of them has a picture: a red one.
+        let mut red = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+        red.resize(54, 0);
+        red.extend([0, 0, 255, 0]);
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        app.faces.lock().unwrap().insert("Bob".into(), Some(Picture::decode(&red, 64).unwrap()));
         for (name, w, h, page, people, holes) in [("lock", 830, 710, &text, vec![], vec![]), ("lock_voice", 830, 710, &voice, people, vec![RECT { left: -8990, top: 110, right: -8800, bottom: 300 }]), ("lock_small", 360, 300, &voice, vec![], vec![])] {
             let clear = !holes.is_empty();
-            lock(&app, owner, Lock { at: RECT { left: -9000, top: 100, right: -9000 + w, bottom: 100 + h }, page: page.clone(), people, holes, bg: 0x1e1a1a }).unwrap();
+            lock(&app, owner, Lock { at: RECT { left: -9000, top: 100, right: -9000 + w, bottom: 100 + h }, page: page.clone(), faces: 0, people: people.into_iter().map(|n: String| (n.clone(), n)).collect(), holes, bg: 0x1e1a1a }).unwrap();
             POPS.with(|l| {
                 let mut l = l.borrow_mut();
                 let p = l.iter_mut().find(|p| p.kind == Kind::Lock).unwrap();
@@ -822,6 +835,7 @@ mod tests {
                 unsafe { GetDIBits(p.dc, p.bmp, 0, h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS); }
                 let alpha = |x: i32, y: i32| px[((y * w + x) * 4 + 3) as usize];
                 assert!(px.chunks(4).any(|c| c[0] > 200) && alpha(w / 2, 2) == 255, "{name} is blank");
+                assert_eq!(px.chunks(4).any(|c| c[2] > 250 && c[0] < 5 && c[1] < 5), clear, "{name}: the picture");
                 assert_eq!((alpha(100, 100) == 0, alpha(205, 100)), (clear, 255));
                 std::fs::write(std::path::Path::new(&out).join(format!("{name}_{w}x{h}.bgra")), px).unwrap();
                 // Only the small one has something to scroll to.

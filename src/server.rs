@@ -41,7 +41,7 @@ fn parts(secs: u64) -> (String, String) {
     }
 }
 
-fn avatar(app: &App, guild: &str, id: &str, member: Option<&Value>, hash: Option<&str>) -> String {
+pub fn avatar(app: &App, guild: &str, id: &str, member: Option<&Value>, hash: Option<&str>) -> String {
     match (member.and_then(|m| m.s("avatar")), hash) {
         (Some(h), _) => format!("{}/guilds/{guild}/users/{id}/avatars/{h}.png?size=64", app.cdn),
         (_, Some(h)) => format!("{}/avatars/{id}/{h}.png?size=64", app.cdn),

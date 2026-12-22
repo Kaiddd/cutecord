@@ -38,6 +38,8 @@ pub struct App {
     /// WhoReacted: what's in the memory shared with Discord.
     pub reacted: Mutex<reacted::Shown>,
     pub copied: Mutex<copyfile::Copied>,
+    /// Small pictures of people on the page of a hidden voice channel, by address. None: on its way, or there's none.
+    pub faces: Mutex<HashMap<String, Option<crate::draw::Picture>>>,
     /// Where the memory shared with clicks.rs' and rawbar.rs' code is (0: not there).
     pub clicks: AtomicUsize,
     pub raw_button: AtomicUsize,
@@ -103,7 +105,7 @@ impl App {
         Ok(Arc::new(Self {
             pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), clicks: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
@@ -269,6 +271,16 @@ impl App {
         self.show_message(ch, id);
     }
 
+    /// Whether a small picture is loaded. If it was never asked for, it is now.
+    pub fn face(self: &Arc<Self>, url: &str) -> bool {
+        let mut f = self.faces.lock().unwrap();
+        if let Some(p) = f.get(url) { return p.is_some() }
+        if f.len() > 500 { f.clear() }
+        f.insert(url.into(), None);
+        let (app, url) = (self.clone(), url.to_string());
+        self.rt.spawn(async move { if let Some(p) = crate::tools::picture(&app, &url, 64).await { app.faces.lock().unwrap().insert(url, Some(p)); } });
+        false
+    }
     /// Tells ViewRaw's button about the settings and our icon.
     pub fn raw_button(&self, s: &Settings, pid: u32) {
         let icon = self.icons.lock().unwrap().as_ref().and_then(|t| t.number("raw"));

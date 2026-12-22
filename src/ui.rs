@@ -329,7 +329,7 @@ impl Timer {
 #[derive(Default)]
 struct Locked { channel: String, found: Option<(IUIAutomationElement, IUIAutomationElement)>, sent: Option<pop::Lock>, ground: u32, next: Option<Instant>, look: Option<Instant> }
 impl Locked {
-    fn check(&mut self, app: &App, hwnd: HWND, tree: impl Fn() -> Option<Tree>, covered: bool, clicked: bool) {
+    fn check(&mut self, app: &Arc<App>, hwnd: HWND, tree: impl Fn() -> Option<Tree>, covered: bool, clicked: bool) {
         let on = !covered && app.s().plugins.show_hidden_channels && !app.st().listed.is_empty();
         if self.next.is_some_and(|n| Instant::now() < n) && (on || self.sent.is_none()) { return }
         self.next = Some(Instant::now() + Duration::from_millis(80));
@@ -338,7 +338,7 @@ impl Locked {
         pop::send(app, match &want { Some(l) => Show::Lock(l.clone()), None => Show::NoLock });
         self.sent = want;
     }
-    fn want(&mut self, app: &App, hwnd: HWND, tree: impl Fn() -> Option<Tree>, clicked: bool) -> Option<pop::Lock> {
+    fn want(&mut self, app: &Arc<App>, hwnd: HWND, tree: impl Fn() -> Option<Tree>, clicked: bool) -> Option<pop::Lock> {
         let rect = |e: &IUIAutomationElement| unsafe { e.CurrentBoundingRectangle() }.ok().filter(|r| r.right > r.left && r.bottom > r.top);
         let open = |f: &(IUIAutomationElement, IUIAutomationElement)| { rect(&f.0)?; rect(&f.1) };
         let mut at = self.found.as_ref().and_then(open);
@@ -359,7 +359,7 @@ impl Locked {
         let (page, people) = {
             let (s, st) = (app.s(), app.st());
             let page = crate::plugins::channels::page(&self.channel, &s, &st, crate::server::long_day)?;
-            let people = page.connected.iter().flatten().map(|u| st.users.get(u).map_or("Unknown User".into(), |u| u.name.clone().unwrap_or_else(|| u.username.clone()))).collect();
+            let people: Vec<_> = page.connected.iter().flatten().map(|i| { let u = st.users.get(i); (u.map_or("Unknown User".into(), |u| u.name.clone().unwrap_or_else(|| u.username.clone())), crate::server::avatar(app, "", i, None, u.and_then(|u| u.avatar.as_deref()))) }).collect();
             (page, people)
         };
         if !under_header(at, area, unsafe { GetDpiForWindow(hwnd) } as i32) { return None }
@@ -367,7 +367,9 @@ impl Locked {
             if !holes.is_empty() { return None }
             self.ground = pop::pixels(hwnd, [(at.left + 4, at.top + 4)])?[0];
         }
-        Some(pop::Lock { at: RECT { right: area.right, bottom: area.bottom, ..at }, page, people, holes, bg: self.ground })
+        // Enough to fill a few screens; the rest go without a picture.
+        let faces = people.iter().take(100).filter(|p| app.face(&p.1)).count();
+        Some(pop::Lock { faces, at: RECT { right: area.right, bottom: area.bottom, ..at }, page, people, holes, bg: self.ground })
     }
 }
 
