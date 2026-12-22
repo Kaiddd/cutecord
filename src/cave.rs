@@ -648,9 +648,9 @@ const SPACING: usize = 0x60;
 /// What makes typing dots for text channels.
 const DOTS: usize = 0x910;
 
-/// A name with a tag gets a line of its own on profiles: a new box, its id, flex (mov byte [rax + ..], 1), items-center (2),
+/// A name with a tag gets a line of its own on profiles: a new box, its id, flex (mov byte [rax + ..], 1), items-start (2),
 /// may shrink (mov qword [rax + ..], 0), .., gap (mov [rax + ..], rcx twice), .., and the name put into it.
-/// Where that is, what puts something into a box, and [new, flex, center, shrink, gap]; each takes a box and returns it.
+/// Where that is, what puts something into a box, and [new, flex, start, shrink, gap]; each takes a box and returns it.
 pub fn lines(pe: &Pe) -> Result<Vec<(usize, usize, [usize; 5])>> {
     let has = |f: usize, re: &str| -> Result<bool> { let (a, b) = pe.function_range(f)?; let re = Regex::new(re)?; Ok(b - a < 0x100 && pe.bytes(a, b - a).is_some_and(|b| re.is_match(b))) };
     let mut found = vec![];
@@ -662,6 +662,16 @@ pub fn lines(pe: &Pe) -> Result<Vec<(usize, usize, [usize; 5])>> {
         found.push((tagged, add, [new, flex, center, shrink, gap]));
     }
     Ok(found)
+}
+/// What centers the things in a line (mov byte [rax + ..], 4), for a box that `start` would put at the top (2): the same code otherwise.
+/// Discord's order is Start End FlexStart FlexEnd Center Baseline Stretch.
+pub fn centered(pe: &Pe, start: usize) -> Result<usize> {
+    let (a, b) = pe.function_range(start)?;
+    let d = pe.bytes(a, b - a).context("code")?;
+    let [(at, to)] = calls(pe, a, b)[..] else { bail!("{WHAT}: style looks different") };
+    let two = Regex::new(r"(?s-u)\xc6\x80..\x00\x00\x02")?.find(d).context("icons next to names: style looks different")?.end() - 1;
+    let re: String = d.iter().enumerate().map(|(i, x)| if (at - a + 1..at - a + 5).contains(&i) { ".".into() } else { format!(r"\x{:02x}", if i == two { 4 } else { *x }) }).collect();
+    pe.code_matches(&Regex::new(&format!("(?s-u){re}"))?)?.into_iter().find(|f| calls(pe, *f, f + b - a).first().is_some_and(|c| c.1 == to)).context("icons next to names: centered lines not found")
 }
 /// The only match in the code.
 fn only(pe: &Pe, re: &str, what: &str) -> Result<usize> {
@@ -920,7 +930,7 @@ impl Cave {
         let id = &id.captures(&d[..at - a]).context("icons next to names: whose profile it is not found")?[1];
         let text = [&[0x48, 0x8d, 0x86], id].concat();
         if memchr::memmem::find(&d[..0x80], &[0x48, 0x89, 0xce]).is_none() || memchr::memmem::find(&d[..at - a], &text).is_none() { bail!("{WHAT}: whose profile it is looks different") }
-        self.functions.extend([(0x960, new), (0x968, flex), (0x970, center), (0x978, shrink), (0x980, gap)]);
+        self.functions.extend([(0x960, new), (0x968, flex), (0x970, centered(pe, center)?), (0x978, shrink), (0x980, gap)]);
         self.values.push((0x988, u32::from_le_bytes(id.try_into()?) as u64));
         self.calls.push(call(pe, at, add, With::Profile, 0)?);
         Ok(())
