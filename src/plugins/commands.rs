@@ -1,6 +1,6 @@
 //! cutecord's own UI, built from Discord's: slash commands, context-menu entries and an ephemeral
 //! settings message. The client renders all of it natively; the interactions never leave this PC.
-use crate::{settings::{Rule, Settings, PLUGINS}, state::*};
+use crate::{settings::Settings, state::*};
 use serde_json::{json, Value};
 
 const VERSION: &str = "1000000000000000002";
@@ -11,14 +11,12 @@ fn all(s: &Settings) -> Vec<Value> {
         "id": (1_000_000_000_000_000_100 + n).to_string(), "application_id": APP_ID, "version": VERSION, "type": t, "name": name, "description": desc,
         "options": options, "integration_types": [0, 1], "contexts": [0, 1, 2], "dm_permission": true, "default_member_permissions": null, "nsfw": false, "global_popularity_rank": 1,
     });
-    let text = |n: &str, d: &str, req: bool| json!({ "type": 3, "name": n, "description": d, "required": req });
-    let mut v = vec![
-        c(1, 1, "cutecord", "Turn cutecord plugins on and off", json!([])),
-        c(2, 1, "textreplace", "Add or remove a TextReplace rule", json!([text("find", "Text to look for", true), text("replace", "What to send instead; leave out to remove the rule", false), { "type": 5, "name": "regex", "description": "Treat the text as a regular expression", "required": false }])),
-        c(3, 1, "serverinfo", "Details about this server", json!([])),
-    ];
-    if s.plugins.user_tools { v.extend([c(10, 2, "Copy User URL", "", json!([])), c(11, 2, "View Icons", "", json!([])), c(12, 2, "View Raw User", "", json!([]))]) }
-    if s.plugins.message_tools { v.extend([c(20, 3, "View Raw", "", json!([])), c(21, 3, "Copy File Contents", "", json!([])), c(22, 3, "Who Reacted", "", json!([])), c(23, 3, "Download Voice Message", "", json!([]))]) }
+    let p = &s.plugins;
+    let mut v = vec![];
+    for (on, n, t, name) in [(p.copy_user_urls, 10, 2, "Copy User URL"), (p.view_icons, 11, 2, "View Icons"), (p.view_raw, 12, 2, "View Raw User"), (p.view_raw, 20, 3, "View Raw"), (p.copy_file_contents, 21, 3, "Copy File Contents"), (p.who_reacted, 22, 3, "Who Reacted"), (p.voice_download, 23, 3, "Download Voice Message")] {
+        if on { v.push(c(n, t, name, "", json!([]))) }
+    }
+    if p.server_info { v.push(c(3, 1, "serverinfo", "Details about this server", json!([]))) }
     v
 }
 
@@ -32,45 +30,6 @@ pub fn index(v: &mut Value, s: &Settings) {
     }
     if !v["application_commands"].is_array() { v["application_commands"] = json!([]) }
     v["application_commands"].as_array_mut().unwrap().extend(all(s));
-}
-
-pub fn settings_message(channel: &str, s: &Settings) -> Value {
-    let mut groups: Vec<&str> = vec![];
-    for p in PLUGINS { if !groups.contains(&p.2) { groups.push(p.2) } }
-    let rows: Vec<Value> = groups.iter().map(|g| {
-        let opts: Vec<Value> = PLUGINS.iter().filter(|p| p.2 == *g).map(|p| json!({ "label": p.1, "value": p.0, "description": p.3, "default": s.plugins.get(p.0) })).collect();
-        json!({ "type": 1, "components": [{ "type": 3, "custom_id": format!("cc:{g}"), "placeholder": format!("{g}: all off"), "min_values": 0, "max_values": opts.len(), "options": opts }] })
-    }).collect();
-    let on = PLUGINS.iter().filter(|p| s.plugins.get(p.0) == Some(true)).count();
-    local_message(channel, "", json!({
-        "embeds": [{ "type": "rich", "title": "cutecord", "color": 0xf5a9b8,
-            "description": format!("{on} of {} plugins are on. Pick the ones you want in each menu; changes apply right away unless a plugin says it needs a restart.\nMore options: `{}`", PLUGINS.len(), crate::settings::dir().join("settings.toml").display()) }],
-        "components": rows,
-    }))
-}
-
-/// A select menu was changed. Returns whether it was one of ours.
-pub fn select(custom_id: &str, values: &[Value], s: &mut Settings) -> bool {
-    let Some(g) = custom_id.strip_prefix("cc:") else { return false };
-    for p in PLUGINS.iter().filter(|p| p.2 == g) { s.plugins.set(p.0, values.iter().any(|v| v == p.0)) }
-    s.save();
-    true
-}
-
-pub fn text_replace(opts: &[Value], s: &mut Settings) -> String {
-    let opt = |n: &str| opts.iter().find(|o| o.s("name") == Some(n)).map(|o| &o["value"]);
-    let Some(find) = opt("find").and_then(Value::as_str) else { return "Nothing to look for.".into() };
-    let regex = opt("regex").and_then(Value::as_bool).unwrap_or(false);
-    if regex { if let Err(e) = regex::Regex::new(find) { return format!("That regular expression doesn't work:\n```\n{e}\n```") } }
-    let had = s.text_replace.len();
-    s.text_replace.retain(|r| r.find != find);
-    let r = match opt("replace").and_then(Value::as_str) {
-        Some(to) => { s.text_replace.push(Rule { find: find.into(), replace: to.into(), regex, only_if_includes: String::new() }); format!("`{find}` now becomes `{to}` when you send a message.") }
-        None if s.text_replace.len() < had => format!("Removed the rule for `{find}`."),
-        None => format!("There's no rule for `{find}`."),
-    };
-    s.save();
-    r
 }
 
 pub fn raw(v: &Value) -> String {
@@ -131,6 +90,5 @@ mod tests {
             assert!(v["applications"].to_string().contains(APP_ID));
             for t in [2, 3] { assert!(v["application_commands"].as_array().unwrap().iter().filter(|c| c["type"] == t).count() <= 5) }
         }
-        assert!(settings_message("1", &Settings::default())["components"].as_array().unwrap().len() <= 5);
     }
 }

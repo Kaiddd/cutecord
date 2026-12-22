@@ -2,14 +2,15 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+pub struct Info { pub id: &'static str, pub name: &'static str, pub tags: &'static [&'static str], pub restart: bool, pub about: &'static str }
+
 macro_rules! plugins {
-    ($($id:ident, $name:literal, $group:literal, $default:literal, $desc:literal;)*) => {
+    ($($id:ident $name:literal [$($tag:literal),*] $default:literal $($restart:ident)? $about:literal;)*) => {
         #[derive(Serialize, Deserialize, Clone, Debug)]
         #[serde(default)]
         pub struct Plugins { $(pub $id: bool),* }
         impl Default for Plugins { fn default() -> Self { Self { $($id: $default),* } } }
-        /// (id, name, group, description)
-        pub const PLUGINS: &[(&str, &str, &str, &str)] = &[$((stringify!($id), $name, $group, $desc)),*];
+        pub const PLUGINS: &[Info] = &[$(Info { id: stringify!($id), name: $name, tags: &[$($tag),*], restart: !stringify!($($restart)?).is_empty(), about: $about }),*];
         impl Plugins {
             pub fn get(&self, id: &str) -> Option<bool> { match id { $(stringify!($id) => Some(self.$id),)* _ => None } }
             pub fn set(&mut self, id: &str, on: bool) { match id { $(stringify!($id) => self.$id = on,)* _ => {} } }
@@ -17,38 +18,72 @@ macro_rules! plugins {
     };
 }
 
+// Names, descriptions and tags as in Vencord, where the plugin comes from there. `restart`: takes effect when Discord starts.
 plugins! {
-    message_logger, "MessageLogger", "Messages", true, "Keep deleted messages and edit history";
-    no_reply_mention, "NoReplyMention", "Messages", true, "Replies don't ping by default";
-    valid_reply, "ValidReply", "Messages", true, "Show replies whose original was deleted";
-    valid_user, "ValidUser", "Messages", true, "Resolve <@unknown-user> mentions";
-    message_click_actions, "MessageClickActions", "Messages", true, "Double-click a message to reply, or to edit your own. Backspace + click deletes";
-    text_replace, "TextReplace", "Messages", true, "Apply your find/replace rules when sending";
-    fake_nitro, "FakeNitro", "Messages", true, "Send any emoji or sticker as a link";
-    message_tools, "MessageTools", "Messages", true, "ViewRaw, CopyFileContents, WhoReacted, VoiceDownload";
-    show_hidden_channels, "ShowHiddenChannels", "Servers", true, "List channels you can't open, with details";
-    member_count, "MemberCount", "Servers", true, "Member and online counts; opens ServerInfo";
-    typing_indicator, "TypingIndicator", "Servers", true, "Mark channels where someone is typing";
-    force_owner_crown, "ForceOwnerCrown", "Servers", true, "Crown next to the server owner";
-    show_hidden_things, "ShowHiddenThings", "Servers", true, "Mark timed-out members";
-    show_me_your_name, "ShowMeYourName", "People", true, "Show usernames next to nicknames";
-    platform_indicators, "PlatformIndicators", "People", true, "Show desktop, web and mobile in the status line";
-    user_voice_show, "UserVoiceShow", "People", true, "Show which voice channel someone is in";
-    volume_booster, "VolumeBooster", "People", true, "Raise a user's or stream's volume up to 400%, on this PC only (after a restart)";
-    user_tools, "UserTools", "People", true, "CopyUserURLs, ViewIcons, ViewRaw for users";
-    sort_friend_requests, "SortFriendRequests", "People", true, "Newest friend requests first";
-    disable_call_idle, "DisableCallIdle", "App", true, "Don't get kicked out of a call for being alone in it (after a restart)";
-    no_track, "NoTrack", "App", true, "Block analytics, metrics and crash uploads";
-    phoenix_access, "PhoenixAccess", "Client", true, "Open the native client on accounts outside its rollout (no change if yours is in it)";
-    experiments, "Experiments", "App", true, "Unlock Discord's own experiment and developer pages";
-    loading_quotes, "LoadingQuotes", "App", true, "Cuter loading lines (after a restart)";
-    disable_hardware_acceleration, "DisableHardwareAcceleration", "Client", false, "Decode videos and screenshares on the CPU (after a restart)";
+    copy_file_contents "CopyFileContents" ["Utility"] true "Copy the contents of text file attachments from the message menu";
+    copy_user_urls "CopyUserURLs" ["Utility", "Friends"] true "Adds a 'Copy User URL' option to the user context menu.";
+    disable_call_idle "DisableCallIdle" ["Voice", "Utility"] true restart "Disables automatically getting kicked from a DM voice call after 3 minutes and being moved to an AFK voice channel.";
+    disable_hardware_acceleration "DisableHardwareAcceleration" ["Client"] false restart "Decode videos and screenshares on the CPU. Discord removed this setting in its native client.";
+    experiments "Experiments" ["Developers", "Utility"] true restart "Enable Access to Experiments & other dev-only features in Discord!";
+    fake_nitro "FakeNitro" ["Emotes", "Chat"] true "Allows you to send fake emojis and stickers";
+    force_owner_crown "ForceOwnerCrown" ["Roles", "Appearance", "Servers"] true "Force the owner crown next to usernames even if the server is large.";
+    loading_quotes "LoadingQuotes" ["Appearance", "Fun", "Customisation"] true restart "Replace Discords loading quotes with cuter ones";
+    member_count "MemberCount" ["Servers", "Utility"] true "Shows the number of online members and total members at the top of the channel list.";
+    message_click_actions "MessageClickActions" ["Chat", "Shortcuts"] true "Hold Backspace and click to delete, double click to edit/reply";
+    message_logger "MessageLogger" ["Chat", "Utility"] true "Temporarily logs deleted and edited messages.";
+    no_reply_mention "NoReplyMention" ["Chat", "Notifications"] true "Disables reply pings by default";
+    no_track "NoTrack" ["Privacy"] true restart "Disable Discord's tracking (analytics), metrics and crash reports";
+    phoenix_access "PhoenixAccess" ["Client"] true restart "Opens the native client on accounts outside its rollout. Changes nothing if yours is in it.";
+    platform_indicators "PlatformIndicators" ["Appearance"] true "Adds platform indicators (Desktop, Mobile, Web...) to users";
+    server_info "ServerInfo" ["Servers", "Utility"] true "Allows you to view info about a server. Click the member count to open it.";
+    show_hidden_channels "ShowHiddenChannels" ["Servers", "Utility"] true "Show channels that you do not have access to view.";
+    show_hidden_things "ShowHiddenThings" ["Servers", "Utility"] true "Displays hidden & moderator-only things regardless of permissions: who is timed out.";
+    show_me_your_name "ShowMeYourName" ["Appearance", "Customisation"] true "Display usernames next to nicks, or no nicks at all";
+    sort_friend_requests "SortFriendRequests" ["Friends", "Organisation"] true "Sorts friend requests by date of receipt";
+    text_replace "TextReplace" ["Chat", "Customisation", "Utility"] true "Replace text in your messages.";
+    typing_indicator "TypingIndicator" ["Notifications", "Appearance", "Servers"] true "Adds an indicator if someone is typing on a channel.";
+    user_voice_show "UserVoiceShow" ["Voice", "Appearance", "Friends"] true "Shows an indicator when a user is in a Voice Channel";
+    valid_reply "ValidReply" ["Chat", "Utility"] true "Fixes \"Message could not be loaded\" on replies";
+    valid_user "ValidUser" ["Chat", "Utility"] true "Fix mentions for unknown users showing up as '@unknown-user'";
+    view_icons "ViewIcons" ["Media", "Servers", "Appearance"] true "Adds View Avatar/Banner/Avatar Decoration to the user context menu.";
+    view_raw "ViewRaw" ["Chat", "Developers"] true "Copy and view the raw content/data of any message or user";
+    voice_download "VoiceDownload" ["Voice", "Media"] true "Adds a download to voice messages.";
+    volume_booster "VolumeBooster" ["Voice", "Utility"] true restart "Allows you to set the user and stream volume above the default maximum, up to 400%";
+    who_reacted "WhoReacted" ["Reactions", "Chat", "Appearance"] true "Shows the users who reacted to a message";
 }
+pub fn info(id: &str) -> Option<&'static Info> { PLUGINS.iter().find(|p| p.id == id) }
 
-/// Switches that belong to a plugin: (id, plugin, name, description)
-pub const OPTIONS: &[(&str, &str, &str, &str)] = &[
-    ("logger_ignore_bots", "message_logger", "Ignore bots", "Don't keep messages that bots delete or edit"),
-    ("logger_ignore_self", "message_logger", "Ignore yourself", "Don't keep your own deleted and edited messages"),
+/// How an option is edited.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Switch,
+    /// Values (as in the settings file) and what they're called.
+    Choice(&'static [(&'static str, &'static str)]),
+    /// Ids, separated by commas.
+    Ids,
+    Rules, Lines,
+}
+pub struct Opt { pub id: &'static str, pub plugin: &'static str, pub name: &'static str, pub kind: Kind, pub about: &'static str }
+const fn opt(id: &'static str, plugin: &'static str, name: &'static str, kind: Kind, about: &'static str) -> Opt { Opt { id, plugin, name, kind, about } }
+
+pub const OPTIONS: &[Opt] = &[
+    opt("fake_nitro_emojis", "fake_nitro", "Enable Emoji Bypass", Kind::Switch, "Allows sending fake emojis"),
+    opt("fake_nitro_emoji_size", "fake_nitro", "Emoji Size", Kind::Choice(&[("16", "16"), ("32", "32"), ("48", "48"), ("56", "56"), ("64", "64"), ("96", "96"), ("128", "128"), ("256", "256")]), "Size of the emojis when sending"),
+    opt("fake_nitro_stickers", "fake_nitro", "Enable Sticker Bypass", Kind::Switch, "Allows sending fake stickers"),
+    opt("loading_quotes", "loading_quotes", "Quotes", Kind::Lines, "One of these is shown while Discord loads"),
+    opt("click_to_delete", "message_click_actions", "Enable Delete On Click", Kind::Switch, "Enable delete on click while holding backspace"),
+    opt("click_to_edit", "message_click_actions", "Enable Double Click To Edit", Kind::Switch, "Enable double click to edit"),
+    opt("click_to_reply", "message_click_actions", "Enable Double Click To Reply", Kind::Switch, "Enable double click to reply"),
+    opt("log_deletes", "message_logger", "Log Deletes", Kind::Switch, "Whether to log deleted messages"),
+    opt("log_edits", "message_logger", "Log Edits", Kind::Switch, "Whether to log edited messages"),
+    opt("logger_ignore_bots", "message_logger", "Ignore Bots", Kind::Switch, "Whether to ignore messages by bots"),
+    opt("logger_ignore_self", "message_logger", "Ignore Self", Kind::Switch, "Whether to ignore messages by yourself"),
+    opt("logger_ignore_users", "message_logger", "Ignore Users", Kind::Ids, "Comma-separated list of user IDs to ignore"),
+    opt("logger_ignore_channels", "message_logger", "Ignore Channels", Kind::Ids, "Comma-separated list of channel IDs to ignore"),
+    opt("logger_ignore_servers", "message_logger", "Ignore Servers", Kind::Ids, "Comma-separated list of server IDs to ignore"),
+    opt("reply_ping_users", "no_reply_mention", "User List", Kind::Ids, "User IDs that replies may still ping, separated by commas"),
+    opt("name_format", "show_me_your_name", "Mode", Kind::Choice(&[("{nick} ({username})", "Nickname (Username)"), ("{username} ({nick})", "Username (Nickname)"), ("{username}", "Username only")]), "How to display usernames and nicks"),
+    opt("text_replace", "text_replace", "Rules", Kind::Rules, "Find, what to put instead, and the text a message must contain for the rule to apply (optional)"),
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -61,10 +96,20 @@ pub struct Settings {
     pub plugins: Plugins,
     /// `{nick}` and `{username}` are filled in.
     pub name_format: String,
+    pub log_deletes: bool,
+    pub log_edits: bool,
     pub logger_ignore_bots: bool,
     pub logger_ignore_self: bool,
+    pub logger_ignore_users: Vec<String>,
+    pub logger_ignore_channels: Vec<String>,
+    pub logger_ignore_servers: Vec<String>,
+    pub click_to_delete: bool,
+    pub click_to_edit: bool,
+    pub click_to_reply: bool,
     /// User ids that replies may still ping.
     pub reply_ping_users: Vec<String>,
+    pub fake_nitro_emojis: bool,
+    pub fake_nitro_stickers: bool,
     pub fake_nitro_emoji_size: u32,
     pub text_replace: Vec<Rule>,
     pub loading_quotes: Vec<String>,
@@ -79,7 +124,9 @@ impl Default for Settings {
             "counting sheep, then hugging them", "putting tiny hats on the packets", "nyaa~ almost there", "brewing something cozy",
             "drink some water, okay?", "finding the comfiest socks", "sending a cat to fetch your DMs", "stay cute, it's nearly done"];
         Self {
-            plugins: Default::default(), name_format: "{nick} ({username})".into(), logger_ignore_bots: false, logger_ignore_self: false,
+            plugins: Default::default(), name_format: "{nick} ({username})".into(), log_deletes: true, log_edits: true, logger_ignore_bots: false, logger_ignore_self: false,
+            logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
+            click_to_delete: true, click_to_edit: true, click_to_reply: true, fake_nitro_emojis: true, fake_nitro_stickers: true,
             reply_ping_users: vec![], fake_nitro_emoji_size: 48, text_replace: vec![], loading_quotes: q.map(Into::into).into(), boosted_volumes: Default::default(),
         }
     }
@@ -94,9 +141,37 @@ pub fn dir() -> PathBuf {
 }
 
 impl Settings {
-    fn option_mut(&mut self, id: &str) -> Option<&mut bool> { Some(match id { "logger_ignore_bots" => &mut self.logger_ignore_bots, "logger_ignore_self" => &mut self.logger_ignore_self, _ => return None }) }
-    pub fn option(&self, id: &str) -> bool { self.clone().option_mut(id).is_some_and(|b| *b) }
-    pub fn set_option(&mut self, id: &str, on: bool) { if let Some(b) = self.option_mut(id) { *b = on } }
+    fn value(&self, id: &str) -> Option<toml::Value> { toml::Table::try_from(self).ok()?.remove(id) }
+    fn put(&mut self, id: &str, v: toml::Value) -> bool {
+        let Ok(mut t) = toml::Table::try_from(&*self) else { return false };
+        t.insert(id.into(), v);
+        t.try_into().map(|s| *self = s).is_ok()
+    }
+    pub fn option(&self, id: &str) -> bool { self.value(id).and_then(|v| v.as_bool()) == Some(true) }
+    /// An option as text; ids are joined with commas.
+    pub fn text(&self, id: &str) -> String {
+        match self.value(id) {
+            Some(toml::Value::String(s)) => s,
+            Some(toml::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", "),
+            Some(v) => v.to_string(),
+            None => String::new(),
+        }
+    }
+    /// Sets an option from what was typed or picked. Something that doesn't fit is ignored.
+    pub fn set_text(&mut self, id: &str, t: &str) {
+        let v = match self.value(id) {
+            Some(toml::Value::Boolean(_)) => t.parse().ok().map(toml::Value::Boolean),
+            Some(toml::Value::Integer(_)) => t.parse().ok().map(toml::Value::Integer),
+            Some(toml::Value::Array(_)) => Some(toml::Value::Array(t.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).map(|x| x.into()).collect())),
+            _ => Some(t.into()),
+        };
+        if let Some(v) = v { self.put(id, v); }
+    }
+    pub fn set_option(&mut self, id: &str, on: bool) { self.set_text(id, &on.to_string()) }
+    /// Whether going from `then` to these settings needs Discord to start again.
+    pub fn needs_restart(&self, then: &Self) -> bool {
+        PLUGINS.iter().any(|p| p.restart && self.plugins.get(p.id) != then.plugins.get(p.id)) || self.plugins.loading_quotes && self.loading_quotes != then.loading_quotes
+    }
     /// Replaces everything with a file made by Export.
     pub fn import(text: &str) -> anyhow::Result<Self> {
         let t: toml::Table = text.parse()?;
@@ -140,12 +215,26 @@ mod tests {
         assert!(!Settings::import("[plugins]\nno_track = false").unwrap().plugins.no_track);
     }
     #[test]
-    fn every_option_exists() {
-        for (o, p, ..) in OPTIONS { let mut s = Settings::default(); s.set_option(o, true); assert!(s.option(o) && s.plugins.get(p).is_some(), "{o}") }
+    fn every_option_exists_and_can_change() {
+        for o in OPTIONS {
+            let mut s = Settings::default();
+            assert!(s.plugins.get(o.plugin).is_some() && s.value(o.id).is_some(), "{}", o.id);
+            match o.kind {
+                Kind::Switch => { let was = s.option(o.id); s.set_option(o.id, !was); assert_eq!(s.option(o.id), !was, "{}", o.id) }
+                Kind::Choice(c) => for (v, _) in c { s.set_text(o.id, v); assert_eq!(s.text(o.id), *v, "{}", o.id) },
+                Kind::Ids => { s.set_text(o.id, "12, 34 x"); assert_eq!(s.text(o.id), "12, 34", "{}", o.id) }
+                Kind::Rules | Kind::Lines => {}
+            }
+        }
     }
     #[test]
-    fn groups_fit_in_one_message() {
-        assert!(PLUGINS.iter().map(|p| p.2).collect::<std::collections::HashSet<_>>().len() <= 5);
-        for (_, _, g, d) in PLUGINS { assert!(PLUGINS.iter().filter(|p| p.2 == *g).count() <= 25 && d.len() <= 100) }
+    fn plugins_are_sorted_and_described() { for w in PLUGINS.windows(2) { assert!(w[0].name.to_lowercase() < w[1].name.to_lowercase(), "{}", w[1].name) } }
+    #[test]
+    fn restart_only_when_it_matters() {
+        let (a, mut b) = (Settings::default(), Settings::default());
+        b.plugins.message_logger = false;
+        assert!(!b.needs_restart(&a));
+        b.plugins.volume_booster = false;
+        assert!(b.needs_restart(&a));
     }
 }

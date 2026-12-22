@@ -45,6 +45,28 @@ impl Pe {
         Ok((s, d))
     }
 
+    /// The font files of a family that are in the program: where, and how long.
+    pub fn fonts(&self, family: &str) -> Vec<(usize, usize)> {
+        let Ok((s, d)) = self.section(".rdata") else { return vec![] };
+        let be = |o: usize, n: usize| d.get(o..o + n).map(|b| b.iter().fold(0usize, |a, b| a << 8 | *b as usize));
+        let name: Vec<u8> = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let mut out = std::collections::BTreeMap::new();
+        for at in memchr::memmem::find_iter(d, b"GDEF") {
+            // One of the first entries of the table list, 12 bytes into the file.
+            for i in 0..4 {
+                let Some(o) = at.checked_sub(12 + 16 * i) else { break };
+                if be(o, 4) != Some(0x10000) { continue }
+                let n = be(o + 4, 2).unwrap_or(0);
+                if !(8..=40).contains(&n) { continue }
+                let tables: Vec<(&[u8], usize, usize)> = (0..n).filter_map(|t| { let e = o + 12 + 16 * t; Some((d.get(e..e + 4)?, be(e + 8, 4)?, be(e + 12, 4)?)) }).collect();
+                let len = tables.iter().map(|t| t.1 + t.2).max().unwrap_or(0);
+                let named = tables.iter().find(|t| t.0 == b"name").and_then(|t| d.get(o + t.1..o + t.1 + t.2)).is_some_and(|b| memchr::memmem::find(b, &name).is_some());
+                if named && len < 1 << 20 && o + len <= d.len() { out.insert(d[o..o + len].to_vec(), (s.rva + o, len)); }
+            }
+        }
+        out.into_values().collect()
+    }
+
     /// Where the address of an imported function is kept.
     pub fn import(&self, name: &str) -> Option<usize> {
         let u = |rva: usize| Some(u32::from_le_bytes(self.bytes(rva, 4)?.try_into().ok()?) as usize);

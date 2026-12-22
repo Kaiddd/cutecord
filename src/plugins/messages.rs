@@ -12,6 +12,8 @@ fn logged(m: &Value, s: &Settings, st: &State) -> bool {
     s.plugins.message_logger
         && !(s.logger_ignore_self && author(m) == st.me)
         && !(s.logger_ignore_bots && m["author"]["bot"] == true)
+        && !s.logger_ignore_users.iter().any(|u| u == author(m))
+        && !m.s("channel_id").is_some_and(|c| s.logger_ignore_channels.iter().any(|x| x == c) || st.channel_guild.get(c).is_some_and(|g| s.logger_ignore_servers.contains(g)))
 }
 
 /// Every message that reaches the client, live or from history.
@@ -22,7 +24,7 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
     if let Some(old) = old {
         let changed = Some(old.as_str()) != m.s("content") && m.get("edited_timestamp").is_some_and(|t| !t.is_null());
         // The edit box opens with the shown text, so the account's own messages stay as they are.
-        if changed && !old.is_empty() && logged(m, s, st) && author(m) != st.me {
+        if changed && s.log_edits && !old.is_empty() && logged(m, s, st) && author(m) != st.me {
             let e = st.edits.entry(id.clone()).or_default();
             if e.last() != Some(&old) { e.push(old) }
         }
@@ -53,7 +55,7 @@ pub fn deleted(d: &Value, s: &Settings, st: &mut State) -> (Vec<Value>, Vec<Stri
     let ids: Vec<String> = d.s("id").map(|i| vec![i.to_string()]).unwrap_or_else(|| d.list("ids").iter().filter_map(|i| i.as_str().map(Into::into)).collect());
     let (mut keep, mut gone) = (vec![], vec![]);
     for id in ids {
-        let Some(m) = st.messages.get(&id).map(|c| c.msg.clone()).filter(|m| logged(m, s, st) && !st.local.contains_key(&id)) else { gone.push(id); continue };
+        let Some(m) = st.messages.get(&id).map(|c| c.msg.clone()).filter(|m| s.log_deletes && logged(m, s, st) && !st.local.contains_key(&id)) else { gone.push(id); continue };
         st.deleted.insert(id.clone(), now_secs());
         st.deleted_by_channel.entry(m.s("channel_id").unwrap_or("").into()).or_default().push(id);
         let mut m = m;

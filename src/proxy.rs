@@ -26,6 +26,10 @@ pub struct App {
     pub rollout: RwLock<Vec<String>>,
     /// Discord's version, and what was found in it.
     pub report: RwLock<(String, crate::Report)>,
+    /// The settings Discord was started with.
+    pub started: RwLock<Option<Settings>>,
+    /// Discord's own font files, from the installed client.
+    pub fonts: RwLock<Vec<Vec<u8>>>,
     api: String,
     gateway: String,
 }
@@ -38,7 +42,7 @@ impl App {
         Ok(Arc::new(Self {
             settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(),
+            report: Default::default(), started: Default::default(), fonts: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.
@@ -51,6 +55,7 @@ impl App {
     fn emit_all(&self, v: impl IntoIterator<Item = Value>) { v.into_iter().for_each(|x| self.emit(x)) }
 
     /// Whether a message is a real one that can be replied to or edited.
+    pub fn is_mine(&self, id: &str) -> bool { let st = self.st(); st.messages.get(id).and_then(|m| m.msg["author"].s("id")) == Some(&st.me) }
     pub fn can_answer(&self, id: &str) -> bool { let st = self.st(); !st.local.contains_key(id) && !st.deleted.contains_key(id) }
 
     /// MessageClickActions: only messages you may delete, exactly like Discord's own button.
@@ -183,7 +188,7 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
             if let Ok(mut b) = serde_json::from_slice::<Value>(&bytes) {
                 let before = b.clone();
                 outgoing::message(&mut b, ch, method == Method::PATCH, &s, &app.st());
-                if s.plugins.fake_nitro && app.st().premium == 0 && method == Method::POST { outgoing::stickers(&mut b, |_| true) }
+                if s.plugins.fake_nitro && s.fake_nitro_stickers && app.st().premium == 0 && method == Method::POST { outgoing::stickers(&mut b, |_| true) }
                 if b != before { bytes = serde_json::to_vec(&b)?.into(); changed = true }
             }
         }
@@ -462,21 +467,10 @@ async fn interaction(app: Shared, i: Value) {
     let guild = i.s("guild_id").map(str::to_string);
     let nonce = i["nonce"].clone();
     let d = &i["data"];
-    if i["type"] == 3 {
-        let id = new_snowflake();
-        let (msg_id, custom) = (i.s("message_id").unwrap_or(""), d.s("custom_id").unwrap_or(""));
-        let mut m = { let mut s = app.settings.write().unwrap(); if !commands::select(custom, d.list("values"), &mut s) { return } commands::settings_message(&ch, &s) };
-        m["id"] = msg_id.into();
-        app.emit(json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }));
-        app.emit(json!({ "op": 0, "t": "INTERACTION_SUCCESS", "d": { "id": id, "nonce": nonce } }));
-        return;
-    }
     let target = d.s("target_id").unwrap_or("").to_string();
     let say = |t: String| local_message(&ch, &t, json!({}));
     let msg = app.st().messages.get(&target).map(|c| c.msg.clone());
     let reply = match (d.s("name").unwrap_or(""), msg) {
-        ("cutecord", _) => commands::settings_message(&ch, &app.s()),
-        ("textreplace", _) => { let r = commands::text_replace(d.list("options"), &mut app.settings.write().unwrap()); say(r) }
         ("serverinfo", _) => guild.as_deref().and_then(|g| channels::server_info(g, &ch, &mut app.st())).unwrap_or_else(|| say("Use this in a server.".into())),
         ("Copy User URL", _) => { let u = format!("https://discord.com/users/{target}"); crate::win::copy(&u); say(format!("Copied <{u}>")) }
         ("View Raw User", _) => {

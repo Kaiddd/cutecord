@@ -43,7 +43,7 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
         Err(e) => { eprintln!("skipped: {e:#}"); report.push(("Settings section".into(), Err(format!("{e:#}")))); None }
     };
     let mut add = |id: &str, r: &dyn Fn() -> Result<Vec<scan::Patch>>| if s.plugins.get(id) == Some(true) {
-        let name = settings::PLUGINS.iter().find(|p| p.0 == id).map_or(id, |p| p.1).to_string();
+        let name = settings::info(id).map_or(id, |p| p.name).to_string();
         match r() { Ok(x) => { report.push((name, Ok(x.len()))); p.extend(x) } Err(e) => { eprintln!("skipped: {e:#}"); report.push((name, Err(format!("{e:#}")))) } }
     };
     add("volume_booster", &|| pe.volume_patches());
@@ -66,7 +66,8 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, report: Report, rollout: Vec<String>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
+struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, report: Report, rollout: Vec<String>, /// Where Discord's font files are in the program, and how long.
+    fonts: Vec<(usize, usize)>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
@@ -76,8 +77,9 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let (patches, section, mut report) = patches(exe, s, sandbox)?;
     let video = s.plugins.disable_hardware_acceleration.then(|| video_module(exe).map_err(|e| format!("{e:#}")));
     if let Some(v) = &video { report.push(("DisableHardwareAcceleration".into(), v.as_ref().map(|v| v.1.len()).map_err(Clone::clone))) }
-    let rollout = scan::Pe::open(exe)?.rollout_experiments().unwrap_or_default();
-    let f = Found { key, patches, section, report, rollout, video };
+    let pe = scan::Pe::open(exe)?;
+    let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
+    let f = Found { key, patches, section, report, rollout, fonts, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -106,6 +108,8 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         let f = match found(&exe, &s, sandbox).and_then(|f| { launch::begin(&p, &f.patches, f.section.as_ref())?; Ok(f) }) { Ok(f) => f, Err(e) => { p.kill(); return Err(e) } };
         eprintln!("Discord started (pid {}), {} patches in {:?}", p.pid, f.patches.len(), t.elapsed());
         app.pid.store(p.pid, Ordering::Relaxed);
+        *app.started.write().unwrap() = Some(s);
+        if let Ok(pe) = scan::Pe::open(&exe) { *app.fonts.write().unwrap() = f.fonts.iter().filter_map(|(at, n)| Some(pe.bytes(*at, *n)?.to_vec())).collect() }
         if !f.rollout.is_empty() { *app.rollout.write().unwrap() = f.rollout }
         *app.report.write().unwrap() = (exe.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().replace("phoenix-", "")).unwrap_or_default(), f.report);
         match f.video { Some(Ok((dll, x))) => launch::patch_module(p.pid, dll, x), Some(Err(e)) => eprintln!("skipped: {e}"), None => {} }

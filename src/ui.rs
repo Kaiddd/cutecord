@@ -184,7 +184,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                     if app.s().plugins.message_click_actions && shown.is_none() {
                         let double = last.as_ref().is_some_and(|l| c.when - l.when < Duration::from_millis(GetDoubleClickTime() as u64) && (c.at.x - l.at.x).abs() < 5 && (c.at.y - l.at.y).abs() < 5);
                         if double || c.backspace {
-                            if let Some((e, ch, id)) = t.message(c.at) { if c.backspace { app.delete_message(&ch, &id) } else if app.can_answer(&id) { t.press_main_action(&e); } }
+                            if let Some((e, ch, id)) = t.message(c.at) { let s = app.s(); if c.backspace { if s.click_to_delete { app.delete_message(&ch, &id) } } else if app.can_answer(&id) && if app.is_mine(&id) { s.click_to_edit } else { s.click_to_reply } { t.press_main_action(&e); } }
                         }
                         last = (!double).then_some(c);
                     }

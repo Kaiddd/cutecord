@@ -23,8 +23,27 @@ pub fn copy(text: &str) {
     }
 }
 
-pub fn open(p: &Path) {
-    unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(&p.display().to_string()).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL); }
+/// What the clipboard holds, if it's text.
+pub fn paste() -> Option<String> {
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 { return None }
+        let h = GetClipboardData(CF_UNICODETEXT as u32);
+        let p = if h.is_null() { std::ptr::null() } else { GlobalLock(h) as *const u16 };
+        let t = (!p.is_null()).then(|| {
+            let max = GlobalSize(h) / 2;
+            let all = std::slice::from_raw_parts(p, max);
+            let t = String::from_utf16_lossy(&all[..all.iter().position(|c| *c == 0).unwrap_or(max)]);
+            GlobalUnlock(h);
+            t
+        });
+        CloseClipboard();
+        t
+    }
+}
+
+/// Opens a file, folder or web page.
+pub fn open(p: &str) {
+    unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(p).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL); }
 }
 
 /// Where the mouse is, and whether Backspace is held. Tests can say so without touching the real ones.
