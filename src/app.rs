@@ -146,7 +146,7 @@ impl App {
         t.clickable(s.plugins.view_icons);
         t.joined(st.joined.filter(|_| s.plugins.call_timer));
         // Switching a plugin changes everyone's.
-        if t.show(&[s.plugins.platform_indicators, s.platform_in_list, s.platform_in_messages, s.platform_as_badges, s.plugins.user_voice_show, s.voice_in_profile, s.voice_in_member_list, s.voice_in_messages, s.show_mode == "eye", s.colored_phones(), times, s.timer_format == "human"]) { t.letters(s.timer_format == "human"); let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).chain(&st.listed).cloned().collect(); st.changed.extend(all); let all: Vec<String> = st.voice.values().cloned().collect(); st.rooms.extend(all); }
+        if t.show(&[s.plugins.platform_indicators, s.platform_in_list, s.platform_in_messages, s.platform_as_badges, s.plugins.user_voice_show, s.voice_in_profile, s.voice_in_member_list, s.voice_in_messages, s.plugins.show_hidden_channels, s.show_mode == "eye", s.colored_phones(), times, s.timer_format == "human"]) { t.letters(s.timer_format == "human"); let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).chain(&st.listed).chain(&st.closed).cloned().collect(); st.changed.extend(all); let all: Vec<String> = st.voice.values().cloned().collect(); st.rooms.extend(all); }
         if s.plugins.user_voice_show { for c in std::mem::take(&mut st.rooms) { if let Ok(n) = c.parse() { t.text(n, &people::about_voice(&c, &st)) } } }
         for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { if id == st.me { t.set(crate::cave::OWN, &people::icons(&id, s, &st), None, 0) } t.set(n, &if st.channel_guild.contains_key(&id) { channels::icons(&id, s, &st) } else { people::icons(&id, s, &st) }, st.voice.get(&id).and_then(|c| c.parse().ok()), st.since.get(&id).filter(|_| times).map_or(0, |t| *t as u32)) } }
         let on = s.plugins.member_count && s.count_in_tooltip;
@@ -640,9 +640,9 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 ready(app, s, d, st);
                 // Discord goes home after it switched.
                 if s.plugins.keep_current_channel { if let Some((g, ch)) = kept(&was, d, st) { app.go_to(&g, &ch, Duration::from_millis(1500)) } }
-                if s.plugins.role_color_everywhere { colors::merged(d, st) }
+                if s.plugins.role_color_everywhere || s.plugins.show_hidden_channels { colors::merged(d, st) }
             }
-            "READY_SUPPLEMENTAL" => { for g in d.list("guilds") { for x in g.list("voice_states") { st.voice(x, false) } } if s.plugins.role_color_everywhere { colors::merged(d, st) } }
+            "READY_SUPPLEMENTAL" => { for g in d.list("guilds") { for x in g.list("voice_states") { st.voice(x, false) } } if s.plugins.role_color_everywhere || s.plugins.show_hidden_channels { colors::merged(d, st) } }
             "USER_SETTINGS_PROTO_UPDATE" if s.plugins.volume_booster => volume::incoming(&mut d["settings"]["proto"], &s.boosted_volumes),
             "GUILD_CREATE" => { st.note_guild(d); channels::guild(d, s, st) }
             "GUILD_UPDATE" => st.note_guild(d),

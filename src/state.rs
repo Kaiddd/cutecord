@@ -143,6 +143,8 @@ pub struct State {
     /// The hidden ones that are in the list anyway, what the settings were then, and whether somebody moved between voice channels since.
     pub listed: HashSet<String>,
     pub listed_by: (bool, String),
+    /// Voice channels that can't be joined.
+    pub closed: HashSet<String>,
     pub moved: bool,
     pub voice: HashMap<String, String>,
     /// The voice channels where somebody came or went.
@@ -167,6 +169,8 @@ pub struct State {
     pub member_roles: HashMap<(String, String), Vec<String>>,
     /// (server, user) -> their avatar in that server, as far as seen.
     pub member_avatars: HashMap<(String, String), String>,
+    /// Names people have only in a server, by server and user.
+    pub member_nicks: HashMap<(String, String), String>,
     /// Whose colour may have changed: (server, user), or a whole server without a user.
     pub recolor: HashSet<(String, String)>,
     /// The server on screen, as far as known. Empty: none.
@@ -303,9 +307,13 @@ impl State {
         let (k, r) = ((g.to_string(), who.to_string()), role_ids(m));
         if self.member_roles.get(&k) != Some(&r) { self.member_roles.insert(k.clone(), r); self.recolor.insert(k); }
     }
-    pub fn note_member_avatar(&mut self, g: &str, who: &str, m: &Value) {
-        let k = (g.to_string(), who.to_string());
-        match m.get("avatar").filter(|_| m["roles"].is_array()) { Some(Value::String(h)) => { self.member_avatars.insert(k, h.clone()); } Some(Value::Null) => { self.member_avatars.remove(&k); } _ => {} }
+    /// How somebody looks in a server.
+    pub fn note_member(&mut self, g: &str, who: &str, m: &Value) {
+        if !m["roles"].is_array() { return }
+        for (key, all) in [("avatar", &mut self.member_avatars), ("nick", &mut self.member_nicks)] {
+            let k = (g.to_string(), who.to_string());
+            match m.get(key) { Some(Value::String(h)) if !h.is_empty() => { all.insert(k, h.clone()); } Some(_) => { all.remove(&k); } None => {} }
+        }
     }
     /// The avatar somebody has only in the server on screen, and the server.
     pub fn server_avatar(&self, who: &str) -> Option<(String, String)> { Some((self.screen.clone(), self.member_avatars.get(&(self.screen.clone(), who.to_string()))?.clone())) }
@@ -378,6 +386,8 @@ impl State {
         if v.s("channel_id").is_none() || moved { self.since.remove(u); }
         if let Some(t) = at.or((now && moved).then(now_secs)).filter(|_| v.s("channel_id").is_some()) { self.since.insert(u.into(), t); }
         if u == self.me && moved {
+            // Which page a voice channel has depends on whether this account is in it.
+            self.changed.extend(v.s("channel_id").map(Into::into).into_iter().chain(self.voice.get(u).cloned()));
             self.joined = v.s("channel_id").map(|_| at.unwrap_or_else(now_secs));
         }
         self.changed.insert(u.into());

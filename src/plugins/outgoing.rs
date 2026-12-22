@@ -76,12 +76,12 @@ pub fn hold_on(to: &Asker) -> Dialog {
     }
 }
 
-/// NoReplyMention's role list and RoleColorEverywhere need to know who has which roles.
+/// NoReplyMention's role list and RoleColorEverywhere need to know who has which roles, ViewIcons and ShowHiddenChannels how people look in a server.
 pub fn note_roles(v: &Value, guild: Option<&str>, st: &mut State) {
     let Some(g) = guild else { return };
     let (m, who) = if let (Some(m), Some(u)) = (v.get("member"), v["author"].s("id")) { (m, u) } else if let Some(u) = v["user"].s("id") { (v, u) } else if let (Some(m), Some(u)) = (v.get("member"), v.s("id")) { (m, u) } else { return };
     st.note_roles(g, who, m);
-    st.note_member_avatar(g, who, m);
+    st.note_member(g, who, m);
 }
 
 /// A link the way FakeNitro writes it, set apart from the text around it.

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 const HISTORY: u64 = 1 << 16;
 /// Discord withholds the name of a channel with this flag, and may make up the rest.
 const OBFUSCATED: u64 = 1 << 17;
-/// Everything that writes or connects. The client greys these out itself when they're denied.
-const WRITE: u64 = 1 << 11 | 1 << 6 | 1 << 20 | 1 << 21 | 1 << 35 | 1 << 36 | 1 << 38 | 1 << 13 | 1 << 14 | 1 << 15 | 1 << 31 | 1 << 46 | 1 << 49;
+/// Everything that writes or connects, and what Vencord hides: inviting to it and editing it. The client greys these out itself, or leaves them out, when they're denied.
+const WRITE: u64 = 1 | 1 << 4 | 1 << 11 | 1 << 6 | 1 << 20 | 1 << 21 | 1 << 35 | 1 << 36 | 1 << 38 | 1 << 13 | 1 << 14 | 1 << 15 | 1 << 31 | 1 << 46 | 1 << 49;
 pub const TYPING_SECS: u64 = 10;
 
 fn hideable(ch: &Value) -> bool { matches!(ch["type"].as_u64(), Some(0 | 2 | 5 | 13 | 14 | 15 | 16)) }
@@ -39,9 +39,17 @@ pub fn recheck_hidden(s: &Settings, st: &mut State) -> Vec<Value> {
 
 /// How a hidden channel's row looks: Vencord's two ways. A voice channel's gets its lock from Discord itself.
 pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
-    if !st.listed.contains(id) { return vec![] }
-    vec![if s.show_mode == "eye" { Icon { name: "EyeSlash", places: cave::END | cave::MUTED, size: 20, color: cave::PLAIN } }
-        else { Icon { name: "Lock", places: cave::CHANNEL, size: 20, color: cave::PLAIN } }]
+    let closed = (s.plugins.show_hidden_channels && closed(id, st)).then_some(cave::CLOSED_VOICE);
+    if !st.listed.contains(id) { return closed.into_iter().collect() }
+    let icon = if s.show_mode == "eye" { Icon { name: "EyeSlash", places: cave::END | cave::MUTED, size: 20, color: cave::PLAIN } }
+        else { Icon { name: "Lock", places: cave::CHANNEL, size: 20, color: cave::PLAIN } };
+    std::iter::once(icon).chain(closed).collect()
+}
+
+/// Whether it's a voice channel that shows a page instead of being joined: a hidden one, or one that can be seen but not joined, unless this account is in it.
+fn closed(channel: &str, st: &State) -> bool {
+    let kind = st.channel_guild.get(channel).and_then(|g| st.guilds.get(g)?.channels.get(channel)?["type"].as_u64());
+    matches!(kind, Some(2 | 13)) && st.voice.get(&st.me).map(String::as_str) != Some(channel) && (st.hidden.contains(channel) || super::people::locked(channel, st))
 }
 
 fn obfuscated(ch: &Value) -> bool { ch["flags"].as_u64().unwrap_or(0) & OBFUSCATED != 0 }
@@ -64,7 +72,8 @@ pub fn view(ch: &Value, guild_id: &str, s: &Settings, st: &mut State) -> Value {
     let hidden = hidden && hideable(&c);
     if hidden { st.hidden.insert(id.clone()); } else { st.hidden.remove(&id); }
     let listed = hidden && wanted(&c, s, st);
-    if if listed { st.listed.insert(id.clone()) } else { st.listed.remove(&id) } { st.changed.insert(id); }
+    if if listed { st.listed.insert(id.clone()) } else { st.listed.remove(&id) } { st.changed.insert(id.clone()); }
+    if if closed(&id, st) { st.closed.insert(id.clone()) } else { st.closed.remove(&id) } { st.changed.insert(id); }
     if listed || holds {
         if !c["permission_overwrites"].is_array() { c["permission_overwrites"] = json!([]) }
         let ow = c["permission_overwrites"].as_array_mut().unwrap();
@@ -213,9 +222,11 @@ pub struct Page { pub title: String, pub topic: Option<String>, pub about: Strin
 
 /// What the lock screen says about a hidden channel, from what Discord sent on its own. `day` writes a date.
 pub fn page(channel: &str, s: &Settings, st: &State, day: impl Fn(u64) -> String) -> Option<Page> {
-    if !s.plugins.show_hidden_channels || !st.hidden.contains(channel) { return None }
+    if !s.plugins.show_hidden_channels { return None }
     let g = st.guilds.get(st.channel_guild.get(channel)?)?;
     let c = g.channels.get(channel)?;
+    let hidden = st.hidden.contains(channel);
+    if !hidden && !closed(channel, st) { return None }
     let n = |k: &str| c[k].as_u64().unwrap_or(0);
     let flag = |c: &Value, f: u64| c["flags"].as_u64().unwrap_or(0) & f != 0;
     let (kind, secret) = (n("type"), obfuscated(c));
@@ -242,12 +253,20 @@ pub fn page(channel: &str, s: &Settings, st: &State, day: impl Fn(u64) -> String
     Some(Page {
         title: if secret { format!("Hidden {name} channel") } else { c.s("name").unwrap_or("").into() },
         topic: c.s("topic").filter(|t| !secret && !t.is_empty()).map(|t| t.chars().take(1024).collect()),
-        about: if secret { "You don't have access, so Discord hides its name and contents.".into() } else { format!("You don't have access to this {name} channel.") },
+        about: if secret { "You don't have access, so Discord hides its name and contents.".into() } else { format!("You don't have {} this {name} channel.", if hidden { "access to" } else { "permission to connect to" }) },
         tags, connected, details: f,
     })
 }
 
-/// The messages of a hidden channel: one with everything on the lock screen, and what else Discord told about it.
+/// What somebody in a voice channel is called there, and the address of their picture.
+pub fn member(id: &str, channel: &str, st: &State, cdn: &str) -> (String, String) {
+    let (u, g) = (st.users.get(id), st.channel_guild.get(channel).map_or("", String::as_str));
+    let k = (g.to_string(), id.to_string());
+    let name = st.member_nicks.get(&k).or(u.and_then(|u| u.name.as_ref().or(Some(&u.username)))).cloned();
+    (name.unwrap_or_else(|| "Unknown user".into()), crate::server::avatar(cdn, g, id, st.member_avatars.get(&k).map(String::as_str), u.and_then(|u| u.avatar.as_deref())))
+}
+
+/// The messages of a channel with a lock screen: one with everything on the lock screen, and what else Discord told about it.
 /// `ui.rs` puts the lock screen itself over it.
 pub fn local_history(channel: &str, s: &Settings, st: &mut State) -> Option<Value> {
     let p = page(channel, s, st, |secs| format!("<t:{secs}:D>"))?;
@@ -369,6 +388,45 @@ mod tests {
         let (t, d, f) = show(json!({ "type": 0, "name": "___", "flags": 1 << 17, "topic": "x" }));
         assert!(t.ends_with("Hidden text channel") && d.starts_with("You don't have access, so") && f.lines().count() == 2);
         assert_eq!(lasting(8 * 86400 + 61), "1 week, 1 day, 1 minute and 1 second");
+    }
+    #[test]
+    fn a_voice_channel_that_can_be_seen_but_not_joined_is_locked() {
+        let (mut s, mut st, _) = setup();
+        let v = "175928847299117201";
+        st.channel_guild.insert(v.into(), G.into());
+        let with = |st: &mut State, kind: u64, deny: u64| st.guilds.get_mut(G).unwrap().channels.insert(v.into(), json!({ "id": v, "type": kind, "name": "v", "permission_overwrites": [{ "id": G, "type": 0, "allow": "1048576", "deny": "0" }, { "id": "5", "type": 1, "allow": "0", "deny": deny.to_string() }] }));
+        let about = |s: &Settings, st: &State| page(v, s, st, |_| String::new()).map(|p| p.about);
+        with(&mut st, 2, 0);
+        assert_eq!(about(&s, &st), None);
+        with(&mut st, 2, 1 << 20);
+        assert_eq!(about(&s, &st).unwrap(), "You don't have permission to connect to this voice channel.");
+        assert_eq!(icons(v, &s, &st), [cave::CLOSED_VOICE]);
+        // Discord isn't asked for messages it wouldn't give.
+        assert!(local_history(v, &s, &mut st).unwrap()[0]["embeds"][0]["description"].as_str().unwrap().starts_with("You don't have permission to connect"));
+        with(&mut st, 13, 1 << 20);
+        assert_eq!(about(&s, &st).unwrap(), "You don't have permission to connect to this stage channel.");
+        // Somebody moved this account into it.
+        st.note_voice(&json!({ "user_id": "5", "channel_id": v }));
+        assert!(about(&s, &st).is_none() && icons(v, &s, &st).is_empty() && st.changed.contains(v));
+        st.changed.clear();
+        st.note_voice(&json!({ "user_id": "5", "channel_id": null }));
+        assert!(st.changed.contains(v));
+        with(&mut st, 0, 1 << 20);
+        assert_eq!(about(&s, &st), None);
+        with(&mut st, 2, 1 << 20);
+        s.plugins.show_hidden_channels = false;
+        assert!(about(&s, &st).is_none() && icons(v, &s, &st).is_empty());
+    }
+    #[test]
+    fn people_in_a_channel_look_like_in_its_server() {
+        let (s, mut st, _) = setup();
+        let c = "175928847299117200";
+        let state = |nick: Value, avatar: Value| json!({ "guild_id": G, "channel_id": c, "user_id": "8", "member": { "user": { "id": "8", "username": "bob", "global_name": "Bob", "avatar": "aa" }, "roles": [], "nick": nick, "avatar": avatar } });
+        assert_eq!(member("8", c, &st, "x").0, "Unknown user");
+        for (nick, avatar, name, at) in [(json!("Boss"), json!("bb"), "Boss", format!("x/guilds/{G}/users/8/avatars/bb.png?size=64")), (Value::Null, Value::Null, "Bob", "x/avatars/8/aa.png?size=64".into())] {
+            super::super::rewrite(&mut state(nick, avatar), &s, &mut st, None);
+            assert_eq!(member("8", c, &st, "x"), (name.to_string(), at));
+        }
     }
     #[test]
     fn the_filter_decides_which_hidden_channels_are_listed() {

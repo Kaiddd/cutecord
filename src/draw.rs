@@ -3,6 +3,15 @@ use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *
 use windows_numerics::{Matrix3x2, Vector2};
 use std::cell::RefCell;
 
+/// Vencord's picture for hidden channels, in a box of 120 x 90.
+mod lock {
+    pub const BOW: &str = "M83.7 65.31L36.3 65.31L36.3 23.71C36.3 10.621 46.911 0.01 60 0.01C73.089 0.01 83.7 10.621 83.7 23.71ZM49.21 52.41L70.79 52.41L70.79 23.71C70.79 17.751 65.959 12.92 60 12.92C54.041 12.92 49.21 17.751 49.21 23.71Z";
+    pub const STAR: &str = "M9.13 17.87L12.52 16.68C12.877 16.555 13.116 16.218 13.116 15.84C13.116 15.462 12.877 15.125 12.52 15L9.13 13.82C8.871 13.732 8.668 13.529 8.58 13.27L7.4 9.88C7.275 9.523 6.938 9.284 6.56 9.284C6.182 9.284 5.845 9.523 5.72 9.88L4.53 13.27C4.443 13.526 4.244 13.728 3.99 13.82L0.59 15C0.233 15.125 -0.006 15.462 -0.006 15.84C-0.006 16.218 0.233 16.555 0.59 16.68L4 17.87C4.251 17.961 4.449 18.159 4.54 18.41L5.72 21.8C5.845 22.157 6.182 22.396 6.56 22.396C6.938 22.396 7.275 22.157 7.4 21.8L8.58 18.41C8.672 18.156 8.874 17.957 9.13 17.87Z";
+    pub const SHINE: &str = "M43.24 15.61C45.366 11.236 49.11 7.862 53.68 6.2";
+    pub const HOLE: &str = "M50.91 56L45.55 67.83C45.265 68.464 45.321 69.2 45.699 69.784C46.077 70.367 46.725 70.72 47.42 70.72L54.42 70.72C55.115 70.72 55.763 70.367 56.141 69.784C56.519 69.2 56.575 68.464 56.29 67.83Z";
+    pub const CROSS: &str = "M108.454 19.083L108.454 19.083C109.012 18.524 109.918 18.524 110.476 19.083L111.487 20.094C112.046 20.652 112.046 21.558 111.487 22.116L111.487 22.116C110.929 22.675 110.023 22.675 109.465 22.116L108.454 21.105C107.895 20.547 107.895 19.641 108.454 19.083ZM116.545 27.183L116.545 27.183C117.103 26.624 118.009 26.624 118.567 27.183L119.578 28.194C120.137 28.752 120.137 29.658 119.578 30.216L119.578 30.216C119.02 30.775 118.114 30.775 117.556 30.216L116.545 29.205C115.986 28.647 115.986 27.741 116.545 27.183ZM119.578 19.084L119.578 19.084C120.136 19.643 120.136 20.548 119.578 21.107L118.567 22.118C118.008 22.676 117.103 22.676 116.544 22.118L116.544 22.118C115.986 21.559 115.986 20.654 116.544 20.095L117.556 19.084C118.114 18.526 119.019 18.526 119.578 19.084ZM111.487 27.184L111.487 27.184C112.045 27.743 112.045 28.648 111.487 29.207L110.476 30.218C109.917 30.776 109.012 30.776 108.453 30.218L108.453 30.218C107.895 29.659 107.895 28.754 108.453 28.195L109.465 27.184C110.023 26.626 110.928 26.626 111.487 27.184Z";
+}
+
 /// Glyphs of Windows' icon font.
 pub const COG: &str = "\u{E713}";
 pub const INFO: &str = "\u{E946}";
@@ -207,7 +216,7 @@ impl Draw {
                     ('H', 1) => { at.X = n[0]; s.AddLine(at) }
                     ('V', 1) => { at.Y = n[0]; s.AddLine(at) }
                     ('C', 6) => { at = p(4); s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(0), point2: p(2), point3: at }) }
-                    ('Z', _) if std::mem::take(&mut open) => s.EndFigure(D2D1_FIGURE_END_CLOSED),
+                    ('Z', _) if std::mem::take(&mut open) => s.EndFigure(if path.ends_with('Z') { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN }),
                     _ => {}
                 }
             }
@@ -281,16 +290,33 @@ impl Draw {
                         rt.SetTransform(&old);
                     }
                     Shape::Lock => {
-                        // Drawn in a box of 120 x 90.
+                        let mut old = Matrix3x2::default();
+                        rt.GetTransform(&mut old);
                         let k = i.w / 120.;
-                        let b = |a: f32, b: f32, w: f32, h: f32, r: f32| round(x + a * k, y + b * k, w * k, h * k, r * k);
-                        let dot = |a: f32, b: f32, r: f32| D2D1_ELLIPSE { point: Vector2 { X: x + a * k, Y: y + b * k }, radiusX: r * k, radiusY: r * k };
-                        rt.DrawRoundedRectangle(&b(42., 8., 36., 60., 18.), &brush([0.27, 0.46, 0.97], 1.)?, 10. * k, None);
-                        rt.FillRoundedRectangle(&b(27., 38., 66., 48., 9.), &brush([1., 0.74, 0.07], 1.)?);
-                        rt.FillRoundedRectangle(&b(27., 74., 66., 12., 9.), &brush([0.95, 0.62, 0.], 1.)?);
-                        rt.FillEllipse(&dot(60., 57., 6.5), &brush([0.24, 0.17, 0.05], 1.)?);
-                        rt.FillRoundedRectangle(&b(57., 58., 6., 16., 3.), &brush([0.24, 0.17, 0.05], 1.)?);
-                        for (a, b, r, c) in [(10., 22., 3.5, [0.47, 0.42, 1.]), (109., 30., 4., [0.27, 0.46, 0.97]), (100., 11., 2.5, [1., 0.74, 0.07]), (15., 58., 2.5, [1., 0.74, 0.07]), (107., 66., 3., [0.47, 0.42, 1.])] { rt.FillEllipse(&dot(a, b, r), &brush(c, 1.)?) }
+                        // Bézier curves and lines straight from the picture.
+                        rt.SetTransform(&Matrix3x2 { M11: k * old.M11, M12: 0., M21: 0., M22: k * old.M22, M31: x * old.M11 + old.M31, M32: y * old.M22 + old.M32 });
+                        let hex = |c: u32| [c >> 16 & 255, c >> 8 & 255, c & 255].map(|c| c as f32 / 255.);
+                        let flat = |c: u32| brush(hex(c), 1.);
+                        let blend = |from: (f32, f32, u32), to: (f32, f32, u32)| {
+                            let stops = [(0., from.2), (1., to.2)].map(|(position, c)| D2D1_GRADIENT_STOP { position, color: col(hex(c), 1.) });
+                            let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: from.0, Y: from.1 }, endPoint: Vector2 { X: to.0, Y: to.1 } };
+                            rt.CreateLinearGradientBrush(&p, None, &rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?)
+                        };
+                        rt.FillGeometry(&self.outline(lock::BOW)?, &blend((35.37, 10.71, 0x4788ff), (52.77, 31.55, 0x365dec))?, None);
+                        rt.FillGeometry(&self.outline(lock::STAR)?, &flat(0x776bff)?, None);
+                        rt.FillGeometry(&self.outline(lock::CROSS)?, &flat(0x00e0a7)?, None);
+                        rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: 110.16, Y: 71.6 }, radiusX: 2.22, radiusY: 2.22 }, &flat(0xff87ff)?);
+                        rt.FillRoundedRectangle(&round(17.43, 33.33, 85.13, 56.67, 3.23), &blend((48.13, 55.69, 0xffd01a), (106.86, 85.26, 0xffa600))?);
+                        rt.FillRoundedRectangle(&round(17.43, 33.33, 66.95, 56.67, 3.23), &flat(0xffd01a)?);
+                        let lines = flat(0xffa600)?;
+                        for (at, long, high) in [(17.43, 85.14, 81.75), (17.43, 66.95, 41.58), (84.38, 18.19, 75.05), (84.38, 18.19, 68.36), (84.38, 18.19, 61.66), (84.38, 18.19, 54.97), (84.38, 18.19, 48.28), (84.38, 18.19, 41.58)] {
+                            rt.DrawLine(Vector2 { X: at, Y: high }, Vector2 { X: at + long, Y: high }, &lines, 2.262054, None);
+                        }
+                        let ends = self.d2.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, miterLimit: 10., ..Default::default() }, None)?;
+                        rt.DrawGeometry(&self.outline(lock::SHINE)?, &flat(0x9ecdff)?, 4.095565, &ends);
+                        rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: 50.91, Y: 55.98 }, radiusX: 5.96, radiusY: 5.96 }, &flat(0x270813)?);
+                        rt.FillGeometry(&self.outline(lock::HOLE)?, &flat(0x270813)?, None);
+                        rt.SetTransform(&old);
                     }
                     Shape::Initial | Shape::Pill => {
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.h / 2.), &brush(ink, 0.12)?);

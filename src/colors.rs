@@ -360,7 +360,7 @@ fn top(roles: &HashMap<String, serde_json::Value>, of: &[String]) -> u32 {
 pub fn merged(d: &serde_json::Value, st: &mut State) {
     for (g, m) in d.list("guilds").iter().zip(d.list("merged_members")) {
         let Some(g) = g.s("id") else { continue };
-        for m in m.as_array().into_iter().flatten() { if let Some(u) = m.s("user_id") { st.note_roles(g, u, m) } }
+        for m in m.as_array().into_iter().flatten() { if let Some(u) = m.s("user_id") { st.note_roles(g, u, m); st.note_member(g, u, m) } }
     }
 }
 

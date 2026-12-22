@@ -41,11 +41,12 @@ fn parts(secs: u64) -> (String, String) {
     }
 }
 
-pub fn avatar(app: &App, guild: &str, id: &str, member: Option<&Value>, hash: Option<&str>) -> String {
-    match (member.and_then(|m| m.s("avatar")), hash) {
-        (Some(h), _) => format!("{}/guilds/{guild}/users/{id}/avatars/{h}.png?size=64", app.cdn),
-        (_, Some(h)) => format!("{}/avatars/{id}/{h}.png?size=64", app.cdn),
-        _ => format!("{}/embed/avatars/{}.png", app.cdn, (id.parse::<u64>().unwrap_or(0) >> 22) % 6),
+/// `own`: their picture in this server.
+pub fn avatar(cdn: &str, guild: &str, id: &str, own: Option<&str>, hash: Option<&str>) -> String {
+    match (own, hash) {
+        (Some(h), _) => format!("{cdn}/guilds/{guild}/users/{id}/avatars/{h}.png?size=64"),
+        (_, Some(h)) => format!("{cdn}/avatars/{id}/{h}.png?size=64"),
+        _ => format!("{cdn}/embed/avatars/{}.png", (id.parse::<u64>().unwrap_or(0) >> 22) % 6),
     }
 }
 
@@ -83,7 +84,7 @@ pub async fn info(app: &App, id: &str) -> Show {
         let user = m.and_then(|m| m["user"].s("username")).or(u.map(|u| u.username.as_str())).unwrap_or(i).to_string();
         let name = m.and_then(|m| m.s("nick").or(m["user"].s("global_name"))).or(u.and_then(|u| u.name.as_deref())).unwrap_or(&user).to_string();
         let hash = m.and_then(|m| m["user"].s("avatar")).or(u.and_then(|u| u.avatar.as_deref()));
-        (name, user, avatar(app, id, i, m, hash))
+        (name, user, avatar(&app.cdn, id, i, m.and_then(|m| m.s("avatar")), hash))
     };
     let mut pics = vec![];
     let badge = icon.is_some();

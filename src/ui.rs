@@ -327,13 +327,13 @@ impl Timer {
     }
 }
 
-/// ShowHiddenChannels: Vencord's lock screen, over the chat of a channel this account can't open, its message box and the member list.
+/// ShowHiddenChannels: Vencord's lock screen, over the chat of a channel this account can't open or join, its message box and the member list.
 /// Whatever isn't found where it should be leaves the message with the same text that's underneath.
 #[derive(Default)]
 struct Locked { channel: String, found: Option<(IUIAutomationElement, IUIAutomationElement)>, sent: Option<pop::Lock>, ground: u32, next: Option<Instant>, look: Option<Instant> }
 impl Locked {
     fn check(&mut self, app: &Arc<App>, hwnd: HWND, tree: impl Fn() -> Option<Tree>, covered: bool, clicked: bool) {
-        let on = !covered && app.s().plugins.show_hidden_channels && !app.st().listed.is_empty();
+        let on = !covered && app.s().plugins.show_hidden_channels && { let st = app.st(); !st.listed.is_empty() || !st.closed.is_empty() };
         if self.next.is_some_and(|n| Instant::now() < n) && (on || self.sent.is_none()) { return }
         self.next = Some(Instant::now() + Duration::from_millis(80));
         let want = if on { self.want(app, hwnd, tree, clicked) } else { None };
@@ -362,7 +362,7 @@ impl Locked {
         let (page, people) = {
             let (s, st) = (app.s(), app.st());
             let page = crate::plugins::channels::page(&self.channel, &s, &st, crate::server::long_day)?;
-            let people: Vec<_> = page.connected.iter().flatten().map(|i| { let u = st.users.get(i); (u.map_or("Unknown User".into(), |u| u.name.clone().unwrap_or_else(|| u.username.clone())), crate::server::avatar(app, "", i, None, u.and_then(|u| u.avatar.as_deref()))) }).collect();
+            let people: Vec<_> = page.connected.iter().flatten().map(|i| crate::plugins::channels::member(i, &self.channel, &st, &app.cdn)).collect();
             (page, people)
         };
         if !under_header(at, area, unsafe { GetDpiForWindow(hwnd) } as i32) { return None }
