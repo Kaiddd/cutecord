@@ -1,25 +1,19 @@
 //! CopyFileContents: a copy button on the preview of a text file, after the button that opens the whole file.
 //!
 //! Made like that button, with the same functions of Discord's. A click on it is one of Discord's own message
-//! actions with a mark of ours; it's caught before Discord sees it and told to cutecord, which copies the file and
-//! then has the button show a check mark for two seconds.
-use crate::{launch, app::App, scan::{Patch, Pe}, sidebar::Extension, state::*, tools};
+//! actions with a mark of ours; clicks.rs tells cutecord about it, which copies the file and then has the button show
+//! a check mark for two seconds.
+use crate::{clicks, launch, app::App, scan::{Patch, Pe}, sidebar::Extension, state::*, tools};
 use anyhow::{bail, Context, Result};
 use std::{sync::{atomic::Ordering, Arc}, time::Duration};
 
-/// Shared memory: the thread to tell, then the message and file that were just copied.
+/// Shared memory, after 8 bytes: the message and file that were just copied.
 pub const ROOM: usize = 0x1000;
-/// The thread message a click sends, with the message and the file.
-pub const CLICK: u32 = 0x8000 + 62;
 
-// The first replaces the call that adds the "whole file" button (rcx: where to, rdx: three pointers, to whether
+// It replaces the call that adds the "whole file" button (rcx: where to, rdx: three pointers, to whether
 // there's one, whether it's invisible, and what it's made of; rbp: the caller's variables).
-// The others replace the calls that deliver a message action (r8: the action; or r9: an Rc of it).
 core::arch::global_asm!(r#"
 .globl cc_copy
-.globl cc_copy_view
-.globl cc_copy_one
-.globl cc_copy_two
 .globl cc_copy_slots
 .globl cc_copy_end
 .p2align 4
@@ -64,23 +58,23 @@ cc_copy:
     xor ebx, ebx
     lea rax, [rip+22f]
     mov r8d, 18
-    movzx r9d, word ptr [rip+cc_copy_slots+144]
-    mov r10, [rip+cc_copy_slots+120]
+    movzx r9d, word ptr [rip+cc_copy_slots+112]
+    mov r10, [rip+cc_copy_slots+88]
     cmp [r10+8], rcx
     jne 3f
     cmp [r10+16], rdx
     jne 3f
     lea rax, [rip+23f]
     mov r8d, 7
-    movzx r9d, word ptr [rip+cc_copy_slots+146]
-3:  mov r10, [rip+cc_copy_slots+128]
+    movzx r9d, word ptr [rip+cc_copy_slots+114]
+3:  mov r10, [rip+cc_copy_slots+96]
     mov r10, [rbp+r10]
     cmp dword ptr [r10], 1
     jne 4f
     mov ebx, 1
     lea rax, [rip+24f]
     mov r8d, 22
-    movzx r9d, word ptr [rip+cc_copy_slots+148]
+    movzx r9d, word ptr [rip+cc_copy_slots+116]
 4:  mov byte ptr [rsp+0x30], 0x18
     mov [rsp+0x38], rax
     mov [rsp+0x40], r8
@@ -92,7 +86,7 @@ cc_copy:
     call [rip+cc_copy_slots+48]
     mov dword ptr [rsp+0xe0+0xf8], 0x41a00000
     mov rax, [rdi+8]
-    mov rcx, [rip+cc_copy_slots+136]
+    mov rcx, [rip+cc_copy_slots+104]
     mov rax, [rax+rcx]
     mov dword ptr [rsp+0xe0+0xe8], 1
     mov [rsp+0xe0+0xec], rax
@@ -100,7 +94,7 @@ cc_copy:
     lea rcx, [rsp+0xe0]
     test ebx, ebx
     jne 5f
-    mov rax, [rip+cc_copy_slots+152]
+    mov rax, [rip+cc_copy_slots+120]
     mov [rsp+0x50], rax
     mov rax, [rip+25f]
     mov [rsp+0x68], rax
@@ -137,63 +131,23 @@ cc_copy:
 24: .ascii "File too large to copy"
 .p2align 3
 25: .ascii "cutecopy"
-.p2align 4
-cc_copy_view:
-    mov r10, r8
-    mov rax, [rip+cc_copy_slots+88]
-    jmp 6f
-.p2align 4
-cc_copy_one:
-    mov r10, [r9]
-    add r10, 0x10
-    mov rax, [rip+cc_copy_slots+96]
-    jmp 6f
-.p2align 4
-cc_copy_two:
-    mov r10, [r9]
-    add r10, 0x10
-    mov rax, [rip+cc_copy_slots+104]
-6:  mov r11, [rip+cc_copy_slots+152]
-    cmp [r10], r11
-    jne 7f
-    mov r11, [rip+25b]
-    cmp [r10+0x18], r11
-    jne 7f
-    cmp [r10+0x20], r11
-    jne 7f
-    sub rsp, 0x28
-    mov rax, [rip+cc_copy_slots+120]
-    mov ecx, [rax]
-    mov edx, 0x803e
-    mov r8, [r10+8]
-    mov r9, [r10+0x10]
-    mov rax, [rip+cc_copy_slots+112]
-    call [rax]
-    xor eax, eax
-    add rsp, 0x28
-    ret
-7:  jmp rax
 .p2align 3
-cc_copy_slots: .fill 20, 8, 0
+cc_copy_slots: .fill 16, 8, 0
 cc_copy_end:
 "#);
-extern "C" { fn cc_copy(); fn cc_copy_view(); fn cc_copy_one(); fn cc_copy_two(); static cc_copy_slots: u8; static cc_copy_end: u8; }
+extern "C" { fn cc_copy(); static cc_copy_slots: u8; static cc_copy_end: u8; }
 
 /// What the instructions read, in this order: functions (box, size, set size, id, flex, invisible, button, action,
-/// finish, add, "whole file" button, the three deliveries), where the address of PostThreadMessageW is, the shared
-/// memory, and numbers (where the caller keeps what's in the preview, where the colour is, the icons, the action).
-struct Slots { functions: [usize; 15], numbers: [usize; 4] }
+/// finish, add, "whole file" button), the shared memory, and numbers (where the caller keeps what's in the preview, where the colour is, the icons, the action).
+struct Slots { functions: [usize; 11], numbers: [usize; 4] }
 
 fn at(p: *const u8) -> usize { p as usize - cc_copy as *const () as usize }
-/// Where the second, third and fourth part start.
-fn parts() -> [usize; 3] { [cc_copy_view as *const () as _, cc_copy_one as *const () as _, cc_copy_two as *const () as _].map(at) }
-
 impl Slots {
     fn fill(&self, calls: Vec<(Patch, usize)>) -> Extension {
         let (n, slots) = (at(&raw const cc_copy_end), at(&raw const cc_copy_slots));
         let mut code = unsafe { std::slice::from_raw_parts(cc_copy as *const () as *const u8, n) }.to_vec();
-        for (i, n) in self.numbers.iter().enumerate() { code[slots + 128 + i * 8..][..8].copy_from_slice(&n.to_le_bytes()) }
-        Extension::hooks(code, slots + 120, self.functions.iter().enumerate().map(|(i, f)| (slots + i * 8, *f)).collect(), calls)
+        for (i, n) in self.numbers.iter().enumerate() { code[slots + 96 + i * 8..][..8].copy_from_slice(&n.to_le_bytes()) }
+        Extension::hooks(code, slots + 88, self.functions.iter().enumerate().map(|(i, f)| (slots + i * 8, *f)).collect(), calls)
     }
 }
 
@@ -201,7 +155,7 @@ fn int(b: &[u8]) -> usize { i32::from_le_bytes(b.try_into().unwrap()) as isize a
 fn regex(s: &str) -> Result<regex::bytes::Regex> { Ok(regex::bytes::RegexBuilder::new(&format!("(?s-u){s}")).size_limit(1 << 24).build()?) }
 fn code(pe: &Pe, f: usize) -> Result<(usize, &[u8])> { let (a, z) = pe.function_range(f)?; Ok((a, pe.bytes(a, z - a).context("file previews: no code")?)) }
 
-/// The functions the "whole file" button is made with, the call that adds it, and those that deliver a click.
+/// The functions the "whole file" button is made with, and the call that adds it.
 pub fn find(pe: &Pe) -> Result<Extension> {
     let [whole] = pe.users_of(b"text-whole-box")?[..] else { bail!("file previews: no button for the whole file") };
     let (a, d) = code(pe, whole)?;
@@ -227,45 +181,9 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let shown = regex(r"\x48\x8b\x8d(....)\x48\x83\x39\xff\x0f\x95\xc1\x41\x20\xce\x44\x88\xb5.{20,80}\x48\x89\xc1\xe8$")?.captures(&d[..call + 1 - from]).context("file previews: another place")?;
     let patch = |call: usize| Ok::<_, anyhow::Error>(Patch { what: "file previews".into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("file previews: no call")?.into(), new: vec![] });
 
-    // The button's action is copied into memory of its size: 88h bytes, with a function that drops it first.
-    let (a, d) = code(pe, to(10))?;
-    let c2 = regex(r"\x41\xb8\x88\x00\x00\x00.*\xba\x08\x00\x00\x00.*\x48\x8d\x15(....)\x48\x89\xf9.*\x48\x89\x82\xc8\x00\x00\x00")?.captures(d).context("file previews: another action")?;
-    let m = c2.get(1).unwrap();
-    let table = (a + m.end()).wrapping_add(int(m.as_bytes()));
-    if pe.u64_at(table + 8) != Some(0x88) || pe.u64_at(table + 16) != Some(8) { bail!("file previews: another action") }
-    let drop = pe.u64_at(table).and_then(|f| pe.bytes(f.checked_sub(pe.base)?, 24)).context("file previews: another action")?;
-
-    // Who takes an action for a message: they all check its type with the same function.
-    let [cast] = pe.users_of(b"discord_desktop_app_api::ui::message_row::MessagesMsg")?[..] else { bail!("file previews: no message actions") };
-    let view = regex(r"\x48\x89\xd1\xe8(....).{5,9}\x48\x89\xc2\xe8(....).{20,50}?\xe8(....)\x90?(?:\x49\x89\x06|\x48\x89\x45.)\x48\x85\xc0")?;
-    let pass = regex(r"^\x55\x48\x83\xec\x40\x48\x8d\x6c\x24\x40.{8}\x4d\x89\xc2\x48\x89\xd0\x48\x8b\x11\x48\x8b\x49\x08\x4c\x8d\x45\xe0\x48\x89\x55\xf0\x49\x89\x10\x49\x89\x48\x08\x4c\x89\xd1\x4c\x89\xca\x49\x89\xc1\xe8(....)\x90\x48\x8b\x45\xf0\x48\xff\x08")?;
-    let (mut views, mut passes) = (vec![], vec![]);
-    for u in pe.callers(cast)? {
-        let (a, d) = code(pe, u)?;
-        if let Some(c) = view.captures(d) {
-            let to = |i: usize| { let m = c.get(i).unwrap(); (a + m.end()).wrapping_add(int(m.as_bytes())) };
-            if to(1) == cast { views.push((a + c.get(3).unwrap().start() - 1, to(2), to(3))) }
-        }
-        for u in pe.callers(a)? {
-            let (b, d) = code(pe, u)?;
-            if pass.captures(d).is_some_and(|c| b + c.get(1).unwrap().start() == u + 1) { passes.push((u, a)) }
-        }
-    }
-    let ([(v1, copy, view), (v2, copy2, view2)], [(p1, f1), (p2, f2)]) = (&views[..], &passes[..]) else { bail!("file previews: {} and {} places take clicks", views.len(), passes.len()) };
-    if copy != copy2 || view != view2 { bail!("file previews: clicks are taken differently") }
-    // The first kind of action is four plain numbers: nothing to share when it's copied, nothing to drop.
-    let c3 = regex(r"^.{15}\x48\x8b\x02\x48\x2d(....)\xba....\x48\x0f\x43\xd0\x48\x89\xcb\x48\x8d\x05(....)\x48\x63\x0c\x90\x48\x01\xc1\xff\xe1(\x0f\x10\x46\x08\x0f\x10\x4e\x18\x0f\x11\x4b\x18\x0f\x11\x43\x08\x48\xc7\x03(....))")?;
-    let (a, d) = code(pe, *copy)?;
-    let c3 = c3.captures(d).context("file previews: another kind of action")?;
-    let table = (a + c3.get(2).unwrap().end()).wrapping_add(int(&c3[2]));
-    let first = table.wrapping_add(int(pe.bytes(table, 4).context("file previews: no actions")?));
-    if first != a + c3.get(3).unwrap().start() || c3[1] != c3[4] || drop[..6] != *b"\x48\x8b\x11\x48\x81\xea" || drop[6..10] != c3[1] { bail!("file previews: another kind of action") }
-
-    let post = pe.import("PostThreadMessageW").context("file previews: no way to tell")?;
-    let [_, one, two] = parts();
-    let functions = [to(1), to(2), to(3), to(4), to(5), to(6), to(8), to(10), to(11), to(12), whole, *view, *f1, *f2, post];
-    let calls = vec![(patch(call)?, 0), (patch(*v1)?, parts()[0]), (patch(*v2)?, parts()[0]), (patch(*p1)?, one), (patch(*p2)?, two)];
-    Ok(Slots { functions, numbers: [int(&shown[1]), int(&c[9]), icons, int(&c3[1])] }.fill(calls))
+    let action = clicks::first_action(pe, to(10))?;
+    let functions = [to(1), to(2), to(3), to(4), to(5), to(6), to(8), to(10), to(11), to(12), whole];
+    Ok(Slots { functions, numbers: [int(&shown[1]), int(&c[9]), icons, action] }.fill(vec![(patch(call)?, 0)]))
 }
 
 /// Where the shared memory is (0: there's no button), and what was copied last.
@@ -331,12 +249,10 @@ mod tests {
     cc_copy_as finish
     cc_copy_as add
     cc_copy_as whole
-    cc_copy_as passed
-    cc_copy_as post
     "#);
     extern "C" {
         fn cc_reacted_test(f: usize, regs: *const u64, out: *mut u64);
-        fn cc_copy_div(); fn cc_copy_set_size(); fn cc_copy_id(); fn cc_copy_flex(); fn cc_copy_hide(); fn cc_copy_button(); fn cc_copy_action(); fn cc_copy_finish(); fn cc_copy_add(); fn cc_copy_whole(); fn cc_copy_passed(); fn cc_copy_post();
+        fn cc_copy_div(); fn cc_copy_set_size(); fn cc_copy_id(); fn cc_copy_flex(); fn cc_copy_hide(); fn cc_copy_button(); fn cc_copy_action(); fn cc_copy_finish(); fn cc_copy_add(); fn cc_copy_whole();
     }
     static DID: Mutex<Vec<String>> = Mutex::new(vec![]);
     static ACTION: Mutex<[u64; 17]> = Mutex::new([0; 17]);
@@ -367,16 +283,12 @@ mod tests {
     }
     #[no_mangle] extern "C" fn cc_copy_do_add(p: usize, c: usize) -> usize { did(format!("add {c} to {p}")); p }
     #[no_mangle] extern "C" fn cc_copy_do_whole(p: usize, a: usize) -> usize { did(format!("whole {a:x}")); p }
-    #[no_mangle] extern "C" fn cc_copy_do_passed(a: usize, b: usize, c: usize, d: usize) -> usize { did(format!("passed {a} {b} {c:x} {d:x}")); 3 }
-    #[no_mangle] extern "C" fn cc_copy_do_post(t: u32, m: u32, w: usize, l: usize) -> i32 { did(format!("tell {t}: {m:x} {w} {l}")); 1 }
 
     #[test]
-    fn the_button_is_added_and_its_clicks_are_told() {
-        let mut mem = [42u64, 0, 0];
+    fn the_button_is_added() {
+        let mut mem = [0u64; 3];
         let shared = mem.as_mut_ptr();
-        let post = [cc_copy_post as *const () as usize];
-        let functions = [cc_copy_div as *const () as usize, cc_copy_flex as *const () as usize, cc_copy_set_size as *const () as usize, cc_copy_id as *const () as usize, cc_copy_flex as *const () as usize, cc_copy_hide as *const () as usize, cc_copy_button as *const () as usize, cc_copy_action as *const () as usize, cc_copy_finish as *const () as usize, cc_copy_add as *const () as usize, cc_copy_whole as *const () as usize,
-            cc_copy_passed as *const () as usize, cc_copy_passed as *const () as usize, cc_copy_passed as *const () as usize, post.as_ptr() as usize];
+        let functions = [cc_copy_div as *const () as usize, cc_copy_flex as *const () as usize, cc_copy_set_size as *const () as usize, cc_copy_id as *const () as usize, cc_copy_flex as *const () as usize, cc_copy_hide as *const () as usize, cc_copy_button as *const () as usize, cc_copy_action as *const () as usize, cc_copy_finish as *const () as usize, cc_copy_add as *const () as usize, cc_copy_whole as *const () as usize];
         let mut x = Slots { functions, numbers: [8, 16, 1 | 2 << 16 | 3 << 32, 0x93] }.fill(vec![]);
         x.share(shared as usize);
         let theme = [0u64, 0, 0xc0102];
@@ -411,26 +323,13 @@ mod tests {
             assert_eq!(draw(1, 0, 2), like(&["text-copy-box", "text-copy 1 Copy File Contents"], true));
             assert_eq!(draw(1, 1, 0), like(&["text-copy-box", "hide", "text-copy 1 Copy File Contents"], true));
             assert_eq!(draw(1, 0, 1), like(&["text-copy-box", "text-copy 3 File too large to copy"], false));
-            let ours = *ACTION.lock().unwrap();
+            let mark = u64::from_le_bytes(*b"cutecopy");
+            assert_eq!(ACTION.lock().unwrap()[..5], [0x93, message, a, mark, mark]);
             // Another file, then this one was copied.
             shared.add(1).write_volatile(message);
             assert_eq!(draw(1, 0, 2)[1], "text-copy 1 Copy File Contents");
             shared.add(2).write_volatile(a);
             assert_eq!(draw(1, 0, 2)[1], "text-copy 2 Copied!");
-
-            // Its clicks are told, in all three ways they're delivered; everything else goes on to Discord.
-            let (mut same_kind, mut other) = (ours, ours);
-            (same_kind[4], other[0]) = (1, 0x7b);
-            for (i, part) in parts().into_iter().enumerate() {
-                for (m, told) in [(&ours, true), (&same_kind, false), (&other, false)] {
-                    let mut rc = [0u64; 19];
-                    rc[2..].copy_from_slice(m);
-                    let held = [rc.as_ptr() as u64, 0];
-                    let (r8, r9) = if i == 0 { (m.as_ptr() as u64, 5) } else { (5, held.as_ptr() as u64) };
-                    let r = call(part, &[(2, 1), (3, 2), (7, r8), (8, r9)]);
-                    assert_eq!((r, took()), if told { (0, vec![format!("tell 42: {CLICK:x} 1234 5678")]) } else { (3, vec![format!("passed 1 2 {r8:x} {r9:x}")]) });
-                }
-            }
         }
     }
 

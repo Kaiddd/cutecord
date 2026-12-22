@@ -202,6 +202,8 @@ impl Link {
     }
     fn clean(&self) {
         let mut out = self.out.lock().unwrap();
+        // One that still waits for the connection needs its memory.
+        if self.words::<1>(offset_of!(Room, commands_taken)) != Some([out.commands]) { return }
         while out.later.front().is_some_and(|l| l.0 < Instant::now()) { let (_, at) = out.later.pop_front().unwrap(); unsafe { VirtualFreeEx(self.h, at as *mut c_void, 0, MEM_RELEASE); } }
     }
 
@@ -277,18 +279,26 @@ impl Link {
         }
     }
     /// Has the client ask for members of a server. It gets the answer too, with this number.
-    pub fn members(&self, guild: u64, ids: &[u64], nonce: &str) -> Option<()> {
+    pub fn members(&self, guild: u64, ids: &[u64], nonce: &str) -> Option<()> { self.command(guild, ids, nonce, None) }
+    /// Has the client say this to Discord: `{"op":..,"d":..}`. It goes out in place of a command it knows how to make.
+    pub fn say(&self, text: &str) -> Option<()> { self.command(0, &[0], &"0".repeat(text.len().max(ZEROS)), Some(text)) }
+    fn command(&self, guild: u64, ids: &[u64], nonce: &str, instead: Option<&str>) -> Option<()> {
         let kind = self.members?;
+        // Not without a session.
+        if self.peek(self.room + offset_of!(Room, hold), 4)? != [0; 4] { return None }
         let mut out = self.out.lock().unwrap();
         let [taken] = self.words::<1>(offset_of!(Room, commands_taken))?;
         if out.commands - taken >= FEW { return None }
         let mut b: Vec<u8> = [guild].iter().chain(ids).flat_map(|i| i.to_le_bytes()).collect();
         b.extend(nonce.bytes());
+        let text = b.len();
+        b.extend(instead.unwrap_or("").bytes());
         let at = self.give(&b)?;
         out.later.push_back((Instant::now() + LATER, at));
         // Lists that own nothing: the servers, the people, the nonce. Without presences.
         let o = offset_of!(Room, command) + out.commands % FEW * 96;
         self.write(o, &[kind, 0, at, 1, 0, at + 8, ids.len(), 0, at + 8 + ids.len() * 8, nonce.len(), 0, 0]).ok()?;
+        self.write(offset_of!(Room, instead) + out.commands % FEW * 16, &[at + text, instead.map_or(0, str::len)]).ok()?;
         out.commands += 1;
         self.write(offset_of!(Room, commands), &[out.commands]).ok()?;
         drop(out);
@@ -527,6 +537,18 @@ mod tests {
         let o = round(&mut noop, 0);
         assert_eq!((o[0], o[1], o[2], o[4], o[5], o[7], o[8], o[10], o[11] as u8), (2, 6, 0, 1, 0, 2, 0, 3, 0));
         unsafe { assert_eq!((*(o[3] as *const u64), *(o[6] as *const [u64; 2]), text(o[9], 3).as_str()), (42, [7, 8], "123")) }
+        say(r#"{"op":8,"d":{"guild_id":["42"],"user_ids":["7","8"],"nonce":"123"}}"#);
+        // One that stands for something else, which goes out in its place, and nothing else does.
+        let want = r#"{"op":37,"d":{"subscriptions":{"42":{"channels":{"43":[[0,99]]}}}}}"#;
+        link.say(want).unwrap();
+        let o = round(&mut noop, 0);
+        let nonce = text(o[9], o[10]);
+        assert!((o[0], o[1], o[7], o[10]) == (2, 6, 1, want.len()) && nonce.bytes().all(|c| c == b'0'));
+        let other = r#"{"op":8,"d":{"guild_id":["42"],"user_ids":["7","8"],"nonce":"1230000000000"}}"#;
+        say(other);
+        for _ in 0..2 { say(&format!(r#"{{"op":8,"d":{{"guild_id":["0"],"user_ids":["0"],"nonce":"{nonce}"}}}}"#)); }
+        let sent = SENT.lock().unwrap()[4..].to_vec();
+        assert!(sent[0] == other && sent[1] == want && sent[2].starts_with(r#"{"op":8"#));
 
         // Requests: what comes back is Discord's, changed, or ours; and what goes out.
         MADE.lock().unwrap().clear();

@@ -220,9 +220,8 @@ impl Draw {
         }
     }
 
-    /// An SVG path, kept for the next time.
-    fn outline(&self, path: &'static str) -> Result<ID2D1PathGeometry> {
-        if let Some(g) = self.shapes.borrow().get(&path.as_ptr()) { return Ok(g.clone()) }
+    /// An SVG path.
+    pub fn outline(&self, path: &str) -> Result<ID2D1PathGeometry> {
         unsafe {
             let g = self.d2.CreatePathGeometry()?;
             let s = g.Open()?;
@@ -251,13 +250,13 @@ impl Draw {
             }
             if open { s.EndFigure(D2D1_FIGURE_END_CLOSED) }
             s.Close()?;
-            self.shapes.borrow_mut().insert(path.as_ptr(), g.clone());
             Ok(g)
         }
     }
     /// Fills an SVG path that's meant for a box of `of`, starting at `from`, into a box of `w`.
     fn svg(&self, rt: &ID2D1RenderTarget, path: &'static str, (from, of): (f32, f32), x: f32, y: f32, w: f32, b: &ID2D1SolidColorBrush) -> Result<()> {
-        let g = self.outline(path)?;
+        let kept = self.shapes.borrow().get(&path.as_ptr()).cloned();
+        let g = match kept { Some(g) => g, None => { let g = self.outline(path)?; self.shapes.borrow_mut().insert(path.as_ptr(), g.clone()); g } };
         let (mut old, k) = (Matrix3x2::default(), w / of);
         unsafe {
             rt.GetTransform(&mut old);

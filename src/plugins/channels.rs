@@ -87,7 +87,8 @@ pub fn compact(n: u64) -> String {
 pub fn counts(guild_id: &str, st: &State) -> Option<[String; 3]> {
     let g = st.guilds.get(guild_id).filter(|g| g.members > 0)?;
     let voice = st.voice.values().filter(|c| g.channels.get(*c).is_some_and(|c| g.permissions(guild_id, &st.me, c) & VIEW_CHANNEL != 0)).count();
-    let online = g.listed.or(Some(g.online).filter(|n| *n > 0)).map_or("?".into(), compact);
+    let thread = st.open.as_ref().filter(|c| st.channel_guild.get(*c).is_some_and(|g| g == guild_id)).and_then(|c| st.thread_online.get(c).copied());
+    let online = thread.or(g.online()).map_or("?".into(), compact);
     Some([online, compact(g.members), if voice > 0 { compact(voice as u64) } else { String::new() }])
 }
 
@@ -183,6 +184,22 @@ pub fn member_list(d: &Value, st: &mut State) {
     if !groups.is_empty() { g.listed = Some(groups.iter().filter(|g| g.s("id") != Some("offline")).filter_map(|g| g["count"].as_u64()).sum()) }
 }
 
+/// THREAD_MEMBER_LIST_UPDATE: who's in an open thread.
+pub fn thread_list(d: &Value, st: &mut State) {
+    let Some(t) = d.s("thread_id") else { return };
+    let on = d.list("members").iter().filter(|m| m["presence"].s("status").is_some_and(|s| s != "offline")).count();
+    st.thread_online.insert(t.into(), on as u64);
+}
+
+/// Where a server opens when nothing else was open in it: its first text channel this account can see.
+pub fn first_channel(guild_id: &str, st: &State) -> Option<String> {
+    let g = st.guilds.get(guild_id)?;
+    let place = |c: &Value| c["position"].as_i64().unwrap_or(0);
+    let under = |c: &Value| c.s("parent_id").and_then(|p| g.channels.get(p)).map_or(-1, place);
+    g.channels.iter().filter(|(i, c)| matches!(c["type"].as_u64(), Some(0 | 5)) && !st.hidden.contains(*i) && !obfuscated(c) && g.permissions(guild_id, &st.me, c) & VIEW_CHANNEL != 0)
+        .min_by_key(|(i, c)| (under(c), place(c), i.parse::<u64>().unwrap_or(0))).map(|(i, _)| i.clone())
+}
+
 /// "1 day, 2 hours and 30 minutes".
 fn lasting(secs: u64) -> String {
     let parts: Vec<String> = [(604_800, u64::MAX, "week"), (86400, 7, "day"), (3600, 24, "hour"), (60, 60, "minute"), (1, 60, "second")].into_iter()
@@ -265,6 +282,27 @@ pub fn strip_hidden(d: &mut Value, st: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn online_members() {
+        let mut st = State { me: "1".into(), ..Default::default() };
+        let c = |id: &str, kind: u64, position: i64, parent: Option<&str>, closed: bool| json!({ "id": id, "type": kind, "position": position, "parent_id": parent, "permission_overwrites": if closed { json!([{ "id": "9", "type": 0, "allow": "0", "deny": "1024" }]) } else { json!([]) } });
+        st.note_guild(&json!({ "id": "9", "member_count": 1234, "roles": [{ "id": "9", "permissions": "1024" }], "properties": { "name": "S", "owner_id": "2" },
+            "channels": [c("20", 4, 0, None, false), c("21", 0, 0, Some("20"), false), c("22", 0, 5, None, false), c("23", 0, 1, None, true), c("24", 2, 0, None, false)] }));
+        // The first text channel this account can see; those outside of categories come first.
+        assert_eq!(first_channel("9", &st), Some("22".into()));
+        st.hidden.insert("22".into());
+        assert_eq!(first_channel("9", &st), Some("21".into()));
+        assert_eq!(counts("9", &st).unwrap()[0], "?");
+        member_list(&json!({ "guild_id": "9", "groups": [{ "id": "online", "count": 5 }, { "id": "77", "count": 2 }, { "id": "offline", "count": 90 }] }), &mut st);
+        assert_eq!((counts("9", &st).unwrap(), st.guilds["9"].online()), (["7".into(), "1,234".into(), String::new()], Some(7)));
+        // A thread has its own members.
+        let m = |s: &str| json!({ "presence": { "status": s } });
+        thread_list(&json!({ "guild_id": "9", "thread_id": "30", "members": [m("online"), m("dnd"), m("offline"), {}] }), &mut st);
+        assert_eq!(counts("9", &st).unwrap()[0], "7");
+        st.channel_guild.insert("30".into(), "9".into());
+        st.open = Some("30".into());
+        assert_eq!(counts("9", &st).unwrap()[0], "2");
+    }
     fn setup() -> (Settings, State, Value) {
         let mut st = State { me: "5".into(), ..Default::default() };
         let g = json!({ "id": "175928847299117063", "member_count": 12345, "properties": { "name": "S", "owner_id": "9", "icon": "a_x" },

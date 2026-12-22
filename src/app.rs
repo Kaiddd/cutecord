@@ -1,7 +1,7 @@
 //! What the plugins share, and what they do with what passes through Discord: its messages (`dispatch`), what the
 //! client says (`client_frame`), and its requests (`request`, `api_response`). Discord's own code connects and asks;
 //! `link.rs` only shows cutecord what's in it. If anything here can't handle something, it stays as it is.
-use crate::{author, colors, copyfile, favorites, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
+use crate::{author, colors, copyfile, favorites, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::{collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::Duration};
@@ -38,6 +38,9 @@ pub struct App {
     /// WhoReacted: what's in the memory shared with Discord.
     pub reacted: Mutex<reacted::Shown>,
     pub copied: Mutex<copyfile::Copied>,
+    /// Where the memory shared with clicks.rs' and rawbar.rs' code is (0: not there).
+    pub clicks: AtomicUsize,
+    pub raw_button: AtomicUsize,
     /// MessageLogger: the deleted messages Discord draws in red.
     pub logged: Mutex<logged::Marks>,
     /// The messages only the logger still shows, for the code that offers less for them.
@@ -57,6 +60,8 @@ pub struct App {
     pub icons: Mutex<Option<crate::cave::Table>>,
     /// Where Discord's pictures are.
     pub cdn: String,
+    /// MemberCount: one server after the other.
+    counting: tokio::sync::Mutex<()>,
     /// Who waits for members, by number.
     asked: Mutex<HashMap<String, UnboundedSender<Value>>>,
     /// In tests: what the client would have got, and what Discord says to requests.
@@ -90,9 +95,9 @@ impl App {
     }
     pub fn new(settings: Settings) -> Result<Shared> {
         Ok(Arc::new(Self {
-            pace: Default::default(), link: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
+            pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), copied: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), copied: Default::default(), clicks: Default::default(), raw_button: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
@@ -131,7 +136,7 @@ impl App {
         if s.plugins.user_voice_show { for c in std::mem::take(&mut st.rooms) { if let Ok(n) = c.parse() { t.text(n, &people::about_voice(&c, &st)) } } }
         for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { t.set(n, &if st.channel_guild.contains_key(&id) { channels::icons(&id, s, &st) } else { people::icons(&id, s, &st) }, st.voice.get(&id).and_then(|c| c.parse().ok()), st.since.get(&id).filter(|_| times).map_or(0, |t| *t as u32)) } }
         let on = s.plugins.member_count && s.count_in_tooltip;
-        for (id, g) in &st.guilds { if let Ok(n) = id.parse() { t.count(n, (on && g.members > 0).then(|| (g.listed.or(Some(g.online).filter(|n| *n > 0)), g.members))) } }
+        for (id, g) in &st.guilds { if let Ok(n) = id.parse() { t.count(n, (on && g.members > 0).then(|| (g.online(), g.members))) } }
         if let Some((who, e)) = channels::typing(s, &mut st, &self.cdn) { t.typing(&who); events.extend(e) }
     }
 
@@ -236,6 +241,11 @@ impl App {
         self.show_message(ch, id);
     }
 
+    /// Tells ViewRaw's button about the settings and our icon.
+    pub fn raw_button(&self, s: &Settings, pid: u32) {
+        let icon = self.icons.lock().unwrap().as_ref().and_then(|t| t.number("raw"));
+        rawbar::tell(pid, self.raw_button.load(Ordering::Relaxed), icon, s);
+    }
     /// Has Discord draw a message again.
     pub fn redraw(&self, ch: &str, id: &str) {
         let g = self.st().channel_guild.get(ch).cloned();
@@ -261,6 +271,29 @@ impl App {
         self.link()?.fetch(method, path).await
     }
     pub async fn lookup_json(&self, path: &str) -> Option<Value> { self.ask("GET", path).await.filter(|r| ok(r.0)).map(|r| r.1) }
+
+    /// MemberCount: a server's tooltip is on the screen. Like Vencord's, it has the client open the member list of the server's
+    /// first channel when Discord hasn't said yet how many are online: once, and never two servers at the same time.
+    pub fn check_tooltip(self: &Arc<Self>) {
+        let Some(g) = self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.pointed()).map(|g| g.to_string()) else { return };
+        let s = self.s();
+        if !s.plugins.member_count || !s.count_in_tooltip { return }
+        let ch = {
+            let mut st = self.st();
+            if st.guilds.get(&g).is_none_or(|x| x.online().is_some()) || st.counted.contains(&g) { return }
+            let ch = channels::first_channel(&g, &st);
+            st.counted.insert(g.clone());
+            ch
+        };
+        let (Some(ch), app) = (ch, self.clone()) else { return };
+        self.rt.spawn(async move {
+            let _one = app.counting.lock().await;
+            if app.st().guilds.get(&g).is_none_or(|x| x.online().is_some()) { return }
+            let say = json!({ "op": 37, "d": { "subscriptions": { &g: { "channels": { ch: [[0, 99]] } } } } }).to_string();
+            if app.link().and_then(|l| l.say(&say)).is_none() { app.st().counted.remove(&g); }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+    }
 
     /// Which of these people are members of a server, asked like the client asks.
     pub async fn members(&self, guild: &str, mut ids: Vec<String>) -> Vec<Value> {
@@ -466,6 +499,7 @@ fn api_response(app: &App, s: &Settings, method: &str, segs: &[&str], query: &st
     guarded("api", || {
         let mut st = app.st();
         if let (["channels", ch, "messages"], "GET") = (segs, method) { st.screen = st.channel_guild.get(*ch).cloned().unwrap_or_default(); st.dm = st.dms.contains(*ch) }
+        if let ["users", id, "profile"] = segs { match v["user"].s("banner") { Some(b) => { st.banners.insert(id.to_string(), b.into()); } None => { st.banners.remove(*id); } } }
         rewrite(&mut v, s, &mut st, None);
         app.recolor(&mut st);
         match segs {
@@ -519,7 +553,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let users = std::mem::take(&mut st.users);
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
+    *st = State { users, raw_users: old.raw_users, banners: old.banners, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
@@ -529,6 +563,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     for id in std::mem::take(&mut st.nicknames).into_keys() { st.renamed.insert(id); }
     for r in d.list("relationships") { st.note_relation(r); app.request(r) }
     st.dms = d.list("private_channels").iter().filter_map(|c| c.s("id").map(Into::into)).collect();
+    st.groups = d.list("private_channels").iter().filter(|c| c["type"] == 3).filter_map(|c| Some((c.s("id")?.into(), c.clone()))).collect();
     let mine: Vec<Vec<String>> = d.list("merged_members").iter().map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).map(role_ids).unwrap_or_default()).collect();
     if let Some(gs) = d.get_mut("guilds").and_then(Value::as_array_mut) {
         for (i, g) in gs.iter_mut().enumerate() {
@@ -576,7 +611,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "GUILD_CREATE" => { st.note_guild(d); channels::guild(d, s, st) }
             "GUILD_UPDATE" => st.note_guild(d),
             "GUILD_DELETE" => { if d["unavailable"] != true { if let Some(id) = d.s("id") { st.guilds.remove(id); } } }
-            "CHANNEL_CREATE" if gid.is_none() => if let Some(id) = d.s("id") { st.dms.insert(id.into()); },
+            "CHANNEL_CREATE" | "CHANNEL_UPDATE" if gid.is_none() => if let Some(id) = d.s("id") { st.dms.insert(id.into()); if d["type"] == 3 { st.groups.insert(id.into(), d.clone()); } },
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" => if let (Some(g), Some(id)) = (&gid, d.s("id").map(str::to_string)) {
                 st.channel_guild.insert(id.clone(), g.clone());
                 if let Some(n) = d.s("name") { st.channel_names.insert(id.clone(), n.into()); }
@@ -596,6 +631,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "GUILD_ROLE_DELETE" => if let Some(g) = &gid { if let (Some(x), Some(id)) = (st.guilds.get_mut(g), d.s("role_id")) { x.roles.remove(id); } st.recolor.insert((g.clone(), String::new())); after = channels::refresh(g, s, st) },
             "GUILD_MEMBER_UPDATE" if d["user"].s("id") == Some(&st.me) => if let Some(g) = &gid { if let Some(x) = st.guilds.get_mut(g) { x.my_roles = role_ids(d) } after = channels::refresh(g, s, st) },
             "GUILD_MEMBER_LIST_UPDATE" => channels::member_list(d, st),
+            "THREAD_MEMBER_LIST_UPDATE" => channels::thread_list(d, st),
             "GUILD_EMOJIS_UPDATE" => if let Some(g) = &gid { for e in d.list("emojis") { if let Some(i) = e.s("id") { st.emojis.insert(i.into(), g.clone()); } } },
             "GUILD_STICKERS_UPDATE" => if let Some(g) = &gid { for x in d.list("stickers") { st.note_sticker(x, g) } },
             "USER_UPDATE" if d.s("id") == Some(&st.me) => {

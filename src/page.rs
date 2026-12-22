@@ -245,6 +245,7 @@ impl Page {
         self.app.logged.lock().unwrap().style(&self.app.s());
         { let c = self.app.colors.lock().unwrap(); c.style(&self.app.s()); self.app.logged.lock().unwrap().roles(&c, &self.app.s()); }
         self.app.author.lock().unwrap().style(&self.app.s());
+        self.app.raw_button(&self.app.s(), self.app.pid.load(Ordering::Relaxed));
         { let st = self.app.st(); self.app.reply.lock().unwrap().update(&st, &self.app.s()); }
         if look(&self.app.s()) != before { self.app.show_logged() }
     }

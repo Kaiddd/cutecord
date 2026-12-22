@@ -981,7 +981,8 @@ mod tests {
             // Nothing changed for the author that's being drawn.
             assert_eq!(self.room[2..0xd4], before);
             let mut out = seen[0].2.clone();
-            let t = [out.len() as u64, out.as_ptr() as u64, out.len() as u64];
+            let first = out.clone();
+            let t = [first.len() as u64, first.as_ptr() as u64, first.len() as u64];
             let (part, what) = if way == 0 { (REPLIES + 2, t.as_ptr() as u64) } else { (STYLED, 500) };
             let mut b = a;
             (b[0], b[1]) = (400, what);

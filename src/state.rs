@@ -83,9 +83,13 @@ pub struct Guild {
     pub verification: u64,
     pub tier: u64,
     pub joined: Option<String>,
+    /// ViewRaw: what Discord said about it, without its lists.
+    pub raw: Value,
 }
 
 impl Guild {
+    /// How many are online, as far as Discord said.
+    pub fn online(&self) -> Option<u64> { self.listed.or(Some(self.online).filter(|n| *n > 0)) }
     pub fn permissions(&self, guild_id: &str, me: &str, ch: &Value) -> u64 {
         if self.owner_id == me { return u64::MAX }
         let role = |id: &str| bits(self.roles.get(id).and_then(|r| r.get("permissions")));
@@ -114,6 +118,16 @@ pub struct State {
     /// The account's real Nitro level, before FakeNitro changes what the client sees.
     pub premium: u64,
     pub users: HashMap<String, User>,
+    /// ViewRaw: what Discord said about them.
+    pub raw_users: HashMap<String, Box<str>>,
+    /// ViewIcons: the banners in the profiles that were opened.
+    pub banners: HashMap<String, String>,
+    /// Group chats, as Discord sent them.
+    pub groups: HashMap<String, Value>,
+    /// How many members of a thread are online, if its member list was opened.
+    pub thread_online: HashMap<String, u64>,
+    /// MemberCount: the servers whose online members were asked for.
+    pub counted: HashSet<String>,
     /// Names as the client shows them, and whose they are.
     pub shown: HashMap<String, Vec<String>>,
     pub guilds: HashMap<String, Guild>,
@@ -218,6 +232,13 @@ impl State {
             if let Some(v) = u.get("global_name") { e.name = v.as_str().map(Into::into) }
             if let Some(v) = u.get("avatar") { e.avatar = v.as_str().map(Into::into) }
             if let Some(v) = u.get("avatar_decoration_data") { e.decoration = v.s("asset").map(Into::into) }
+            if e.webhook { return }
+            let new = u.to_string().into_boxed_str();
+            match self.raw_users.get_mut(id) {
+                None => { self.raw_users.insert(id.into(), new); }
+                Some(old) if *old == new => {}
+                Some(old) => if let (Ok(Value::Object(mut o)), Some(n)) = (serde_json::from_str(old), u.as_object()) { o.extend(n.clone()); *old = Value::Object(o).to_string().into(); }
+            }
         }
     }
 
@@ -289,6 +310,8 @@ impl State {
         if g.get("roles").is_some() { self.recolor.insert((id.into(), String::new())); }
         let props = g.get("properties").unwrap_or(g);
         let e = self.guilds.entry(id.into()).or_default();
+        if !e.raw.is_object() { e.raw = json!({}) }
+        for (k, v) in [g, props].into_iter().filter_map(Value::as_object).flatten() { if k != "properties" && (k == "features" || !v.is_array()) { e.raw[k] = v.clone() } }
         let set = |t: &mut Option<String>, k: &str| if let Some(v) = props.get(k) { *t = v.as_str().map(Into::into) };
         if let Some(n) = props.s("name") { e.name = n.into() }
         if let Some(o) = props.s("owner_id") { e.owner_id = o.into() }

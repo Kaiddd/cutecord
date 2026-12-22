@@ -57,7 +57,7 @@ plugins! {
     valid_reply "ValidReply" ["Chat", "Utility"] true "Fixes \"Message could not be loaded\" on a reply when the mouse rests on it";
     valid_user "ValidUser" ["Chat", "Utility"] true "Fix mentions for unknown users showing up as '@unknown-user' (rest the mouse on the message to fix it)";
     view_icons "ViewIcons" ["Media", "Servers", "Appearance"] true "Adds View Avatar/Server Avatar/Banner/Avatar Decoration to the user context menu.";
-    view_raw "ViewRaw" ["Chat", "Developers"] true "Copy and view the raw content/data of any message or user";
+    view_raw "ViewRaw" ["Chat", "Developers"] true restart "Copy and view the raw content/data of any message, channel or guild";
     voice_download "VoiceDownload" ["Voice", "Media"] true restart "Adds a download to voice messages.";
     voice_messages "VoiceMessages" ["Voice"] true restart "Allows you to send voice messages like on mobile. To do so, click the plus button next to the message box and click Record Voice Message";
     volume_booster "VolumeBooster" ["Voice", "Utility"] true restart "Allows you to set the user and stream volume above the default maximum";
@@ -162,7 +162,8 @@ pub const OPTIONS: &[Opt] = &[
     opt("voice_in_profile", "user_voice_show", "Show In User Profile Modal", Kind::Switch, "Show a user's Voice Channel indicator in their profile next to the name"),
     opt("voice_in_member_list", "user_voice_show", "Show In Member List", Kind::Switch, "Show a user's Voice Channel indicator in the member and DMs list"),
     opt("voice_in_messages", "user_voice_show", "Show In Messages", Kind::Switch, "Show a user's Voice Channel indicator in messages"),
-    opt("raw_in_message_menu", "view_raw", "Message Context Menu", Kind::Switch, "Show in message context menu"),
+    opt("raw_click", "view_raw", "Click Method", Kind::Choice(&[("Left", "Left Click to view the raw content."), ("Right", "Right click to view the raw content.")]), "Change the button to view the raw content/data of any message."),
+    opt("raw_message_menu", "view_raw", "Message Context Menu", Kind::Switch, "Show in message context menu"),
     opt("raw_sort", "view_raw", "Sort Keys", Kind::Switch, "Alphabetically sort the keys of the raw data."),
     opt("raw_strip", "view_raw", "Strip Sensitive Data", Kind::Switch, "Remove sensitive data from the raw data, such as your email and phone number."),
     opt("icon_format", "view_icons", "Format", Kind::Choice(&[("webp", "webp"), ("png", "png"), ("jpg", "jpg")]), "Choose the image format to use for non-animated images. Animated images will always use .webp"),
@@ -258,7 +259,8 @@ pub struct Settings {
     pub fake_nitro_link_text: String,
     pub text_replace: Vec<Rule>,
     /// Off in Vencord, which also has a button on messages. This is the only way to it here.
-    pub raw_in_message_menu: bool,
+    pub raw_click: String,
+    pub raw_message_menu: bool,
     pub raw_sort: bool,
     pub raw_strip: bool,
     pub icon_format: String,
@@ -296,7 +298,7 @@ impl Default for Settings {
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
             fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_stream_quality: true, fake_nitro_no_embed_check: false, request_dates: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
-            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, inverse_shift_reply: false, fake_nitro_emoji_size: 48, text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }], raw_in_message_menu: true, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_event_quotes: true, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], loading_delimiter: "|".into(), disable_analytics: true, allow_badge_tracking: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., boosted_volumes: Default::default(),
+            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, inverse_shift_reply: false, fake_nitro_emoji_size: 48, text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }], raw_click: "Left".into(), raw_message_menu: false, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_event_quotes: true, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], loading_delimiter: "|".into(), disable_analytics: true, allow_badge_tracking: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., boosted_volumes: Default::default(),
         }
     }
 }
