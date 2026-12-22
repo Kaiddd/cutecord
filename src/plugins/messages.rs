@@ -38,6 +38,16 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
     decorate(m, st);
 }
 
+/// FixImagesQuality: Discord shows its media proxy's small, compressed copy of a picture. Links to the
+/// original are used as they are.
+pub fn picture(a: &mut Value, s: &Settings) {
+    if a.s("filename").is_none() || !a.s("content_type").is_some_and(|t| t.starts_with("image/") && t != "image/gif") { return }
+    let size = |k: &str| a.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let pixels = size("width") * size("height");
+    let Some(url) = a.s("url").filter(|u| u.starts_with("https://cdn.discordapp.com/attachments/")).map(str::to_string) else { return };
+    if a.s("proxy_url").is_some() && pixels > 0 && (pixels <= 2000 * 1200 || s.original_images_in_chat) { a["proxy_url"] = url.into() }
+}
+
 /// Adds what the logger knows to a message's text.
 pub fn decorate(m: &mut Value, st: &State) {
     let id = m.s("id").unwrap_or("");
@@ -117,6 +127,13 @@ pub fn add_mentions(m: &mut Value, users: &[Value]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pictures_load_as_they_are_unless_huge() {
+        let a = |w: u64, t: &str| json!({ "filename": "a", "content_type": t, "url": "https://cdn.discordapp.com/attachments/1/2/a?ex=1", "proxy_url": "https://media.discordapp.net/attachments/1/2/a?ex=1", "width": w, "height": 1000 });
+        let fixed = |mut v: Value, all: bool| { let was = v["proxy_url"].clone(); picture(&mut v, &Settings { original_images_in_chat: all, ..Default::default() }); v["proxy_url"] != was };
+        assert!(fixed(a(1000, "image/png"), false) && fixed(a(4000, "image/png"), true));
+        assert!(!fixed(a(4000, "image/png"), false) && !fixed(a(10, "image/gif"), true) && !fixed(a(10, "video/mp4"), true));
+    }
     fn msg(id: u64, content: &str, edited: bool) -> Value {
         json!({ "id": id.to_string(), "channel_id": "9", "content": content, "author": { "id": "2", "username": "bob" }, "edited_timestamp": if edited { json!("x") } else { Value::Null }, "attachments": [], "mentions": [] })
     }

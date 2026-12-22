@@ -20,19 +20,24 @@ macro_rules! plugins {
 
 // Names, descriptions and tags as in Vencord, where the plugin comes from there. `restart`: takes effect when Discord starts.
 plugins! {
+    call_timer "CallTimer" ["Voice", "Utility"] true "Adds a timer to vcs";
     copy_file_contents "CopyFileContents" ["Utility"] true "Copy the contents of text file attachments from the message menu";
     copy_user_urls "CopyUserURLs" ["Utility", "Friends"] true "Adds a 'Copy User URL' option to the user context menu.";
     disable_call_idle "DisableCallIdle" ["Voice", "Utility"] true restart "Disables automatically getting kicked from a DM voice call after 3 minutes and being moved to an AFK voice channel.";
     disable_hardware_acceleration "DisableHardwareAcceleration" ["Client"] false restart "Decode videos and screenshares on the CPU. Discord removed this setting in its native client.";
     experiments "Experiments" ["Developers", "Utility"] true restart "Enable Access to Experiments & other dev-only features in Discord!";
     fake_nitro "FakeNitro" ["Emotes", "Chat"] true "Allows you to send fake emojis and stickers";
+    fix_images_quality "FixImagesQuality" ["Media", "Appearance"] true "Improves quality of images by loading them at their original resolution";
     force_owner_crown "ForceOwnerCrown" ["Roles", "Appearance", "Servers"] true "Force the owner crown next to usernames even if the server is large.";
+    keep_current_channel "KeepCurrentChannel" ["Utility", "Organisation"] true "Attempt to navigate to the channel you were in before loading Discord.";
     loading_quotes "LoadingQuotes" ["Appearance", "Fun", "Customisation"] true restart "Replace Discords loading quotes with cuter ones";
     member_count "MemberCount" ["Servers", "Utility"] true "Shows the number of online members and total members at the top of the channel list.";
     message_click_actions "MessageClickActions" ["Chat", "Shortcuts"] true "Hold Backspace and click to delete, double click to edit/reply";
     message_logger "MessageLogger" ["Chat", "Utility"] true "Temporarily logs deleted and edited messages.";
     no_reply_mention "NoReplyMention" ["Chat", "Notifications"] true "Disables reply pings by default";
     no_track "NoTrack" ["Privacy"] true restart "Disable Discord's tracking (analytics), metrics and crash reports";
+    no_unblock_to_jump "NoUnblockToJump" ["Utility"] true restart "Allows you to jump to messages of blocked users without unblocking them";
+    permission_free_will "PermissionFreeWill" ["Servers", "Roles"] true restart "Disables the client-side restrictions that prevent editing channel permissions.";
     phoenix_access "PhoenixAccess" ["Client"] true restart "Opens the native client on accounts outside its rollout. Changes nothing if yours is in it.";
     platform_indicators "PlatformIndicators" ["Appearance"] true "Adds platform indicators (Desktop, Mobile, Web...) to users";
     server_info "ServerInfo" ["Servers", "Utility"] true "Allows you to view info about a server. Click the member count to open it.";
@@ -48,6 +53,7 @@ plugins! {
     view_icons "ViewIcons" ["Media", "Servers", "Appearance"] true "Adds View Avatar/Banner/Avatar Decoration to the user context menu.";
     view_raw "ViewRaw" ["Chat", "Developers"] true "Copy and view the raw content/data of any message or user";
     voice_download "VoiceDownload" ["Voice", "Media"] true "Adds a download to voice messages.";
+    voice_messages "VoiceMessages" ["Voice"] true restart "Allows you to send voice messages like on mobile. To do so, click the plus button next to the message box and click Record Voice Message";
     volume_booster "VolumeBooster" ["Voice", "Utility"] true restart "Allows you to set the user and stream volume above the default maximum, up to 400%";
     who_reacted "WhoReacted" ["Reactions", "Chat", "Appearance"] true "Shows the users who reacted to a message";
 }
@@ -67,9 +73,11 @@ pub struct Opt { pub id: &'static str, pub plugin: &'static str, pub name: &'sta
 const fn opt(id: &'static str, plugin: &'static str, name: &'static str, kind: Kind, about: &'static str) -> Opt { Opt { id, plugin, name, kind, about } }
 
 pub const OPTIONS: &[Opt] = &[
+    opt("timer_format", "call_timer", "Format", Kind::Choice(&[("stopwatch", "30d 23:00:42"), ("human", "30d 23h 00m 42s")]), "The timer format."),
     opt("fake_nitro_emojis", "fake_nitro", "Enable Emoji Bypass", Kind::Switch, "Allows sending fake emojis"),
     opt("fake_nitro_emoji_size", "fake_nitro", "Emoji Size", Kind::Choice(&[("16", "16"), ("32", "32"), ("48", "48"), ("56", "56"), ("64", "64"), ("96", "96"), ("128", "128"), ("256", "256")]), "Size of the emojis when sending"),
     opt("fake_nitro_stickers", "fake_nitro", "Enable Sticker Bypass", Kind::Switch, "Allows sending fake stickers"),
+    opt("original_images_in_chat", "fix_images_quality", "Original Images In Chat", Kind::Switch, "Also load very large images (above 2.4 megapixels) as they are. May cause lag."),
     opt("loading_quotes", "loading_quotes", "Quotes", Kind::Lines, "One of these is shown while Discord loads"),
     opt("click_to_delete", "message_click_actions", "Enable Delete On Click", Kind::Switch, "Enable delete on click while holding backspace"),
     opt("click_to_edit", "message_click_actions", "Enable Double Click To Edit", Kind::Switch, "Enable double click to edit"),
@@ -96,6 +104,8 @@ pub struct Settings {
     pub plugins: Plugins,
     /// `{nick}` and `{username}` are filled in.
     pub name_format: String,
+    pub timer_format: String,
+    pub original_images_in_chat: bool,
     pub log_deletes: bool,
     pub log_edits: bool,
     pub logger_ignore_bots: bool,
@@ -124,7 +134,7 @@ impl Default for Settings {
             "counting sheep, then hugging them", "putting tiny hats on the packets", "nyaa~ almost there", "brewing something cozy",
             "drink some water, okay?", "finding the comfiest socks", "sending a cat to fetch your DMs", "stay cute, it's nearly done"];
         Self {
-            plugins: Default::default(), name_format: "{nick} ({username})".into(), log_deletes: true, log_edits: true, logger_ignore_bots: false, logger_ignore_self: false,
+            plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, log_deletes: true, log_edits: true, logger_ignore_bots: false, logger_ignore_self: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, fake_nitro_emojis: true, fake_nitro_stickers: true,
             reply_ping_users: vec![], fake_nitro_emoji_size: 48, text_replace: vec![], loading_quotes: q.map(Into::into).into(), boosted_volumes: Default::default(),

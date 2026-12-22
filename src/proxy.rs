@@ -26,6 +26,8 @@ pub struct App {
     pub rt: tokio::runtime::Handle,
     /// Names of the rollout experiments in the installed client.
     pub rollout: RwLock<Vec<String>>,
+    /// The experiment for Discord's voice message recorder.
+    pub recorder: RwLock<Option<String>>,
     /// Discord's version, and what was found in it.
     pub report: RwLock<(String, crate::Report)>,
     /// The settings Discord was started with.
@@ -46,7 +48,7 @@ impl App {
         Ok(Arc::new(Self {
             settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), started: Default::default(), fonts: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), fonts: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.
@@ -81,6 +83,16 @@ impl App {
         let mut r = self.http.delete(format!("{}/api/v9/channels/{ch}/messages/{id}", self.api)).timeout(Duration::from_secs(10));
         for (k, v) in auth { r = r.header(k, v) }
         self.rt.spawn(async move { if let Err(e) = r.send().await { eprintln!("deleting a message failed: {}", e.without_url()) } });
+    }
+
+    /// KeepCurrentChannel: remembers which channel is open.
+    pub fn note_open(&self, ch: &str) {
+        let mut st = self.st();
+        if st.open.as_deref() == Some(ch) || channels::info_guild(ch, &st).is_some() { return }
+        st.open = Some(ch.into());
+        let g = st.channel_guild.get(ch).cloned();
+        drop(st);
+        if self.s().plugins.keep_current_channel { let _ = std::fs::write(crate::settings::dir().join("last-channel"), format!("{} {ch}", g.as_deref().unwrap_or("@me"))); }
     }
 
     /// Shows a message as Discord has it: without its edits, or not at all if it's deleted.
@@ -355,7 +367,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let (users, auth) = (std::mem::take(&mut st.users), std::mem::take(&mut st.auth));
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, shown: old.shown, auth, messages: old.messages, order: old.order, deleted: old.deleted, deleted_by_channel: old.deleted_by_channel, edits: old.edits, local: old.local, unknown_users: old.unknown_users, ..Default::default() };
+    *st = State { users, shown: old.shown, auth, open: old.open, messages: old.messages, order: old.order, deleted: old.deleted, deleted_by_channel: old.deleted_by_channel, edits: old.edits, local: old.local, unknown_users: old.unknown_users, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
@@ -369,6 +381,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
         }
     }
     if s.plugins.phoenix_access && access::grant(d, &st.me, &app.rollout.read().unwrap()) { eprintln!("this account isn't in the native client's rollout; added it locally") }
+    if s.plugins.voice_messages { if let Some(n) = app.recorder.read().unwrap().as_ref() { access::grant(d, &st.me, std::slice::from_ref(n)); } }
     if s.plugins.volume_booster { volume::incoming(&mut d["user_settings_proto"], &s.boosted_volumes) }
     people::sort_requests(d, s);
     if s.plugins.fake_nitro && st.premium == 0 { d["user"]["premium_type"] = 2.into() }

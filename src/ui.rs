@@ -174,7 +174,11 @@ impl Tree {
 struct Menus { /// The screen as it was before a menu.
     before: Vec<Node>, shown: Option<RECT>, at: (i32, i32) }
 impl Menus {
-    fn remember(&mut self, t: &Tree) { if let Some(n) = t.nodes().filter(|n| !n.iter().any(|n| n.kind == Role::Menu)) { self.before = n } }
+    fn remember(&mut self, app: &App, t: &Tree) {
+        let Some(n) = t.nodes().filter(|n| !n.iter().any(|n| n.kind == Role::Menu)) else { return };
+        if let Some((ch, _)) = n.iter().find_map(|n| n.id.strip_prefix("chat-messages-")?.split_once('-')) { app.note_open(ch) }
+        self.before = n;
+    }
     fn check(&mut self, app: &App, t: &Tree) {
         let now = t.menu();
         if now == self.shown { return }
@@ -190,6 +194,34 @@ impl Menus {
     }
 }
 
+/// CallTimer: finds the line with the voice channel's name above the user panel.
+#[derive(Default)]
+struct Timer { line: Option<(IUIAutomationElement, Option<IUIAutomationElement>, String)>, sent: Option<(RECT, u64)>, next: Option<Instant> }
+impl Timer {
+    fn check(&mut self, app: &App, tree: impl Fn() -> Option<Tree>, covered: bool) {
+        let since = if covered || !app.s().plugins.call_timer { None } else { app.st().joined };
+        if self.next.is_some_and(|n| Instant::now() < n) && (since.is_some() || self.sent.is_none()) { return }
+        self.next = Some(Instant::now() + Duration::from_millis(400));
+        let at = since.and_then(|s| {
+            // Once found, only its place is asked for, which costs Discord next to nothing.
+            let place = |l: &(IUIAutomationElement, Option<IUIAutomationElement>, String)| unsafe {
+                let r = l.0.CurrentBoundingRectangle().ok().filter(|r| r.right > r.left)?;
+                let end = l.1.as_ref().and_then(|e| e.CurrentBoundingRectangle().ok()).map_or(r.right, |b| b.left);
+                Some((RECT { right: end.max(r.right), ..r }, r.right))
+            };
+            let mut p = self.line.as_ref().and_then(place);
+            if p.is_none() || self.sent.is_none() {
+                self.line = tree().and_then(|t| { let c = t.by_id("rtc-channel")?; let n = unsafe { c.CurrentName().ok()? }.to_string(); Some((c, t.by_id("rtc-noise").or_else(|| t.by_id("rtc-disconnect")), n)) });
+                p = self.line.as_ref().and_then(place);
+            }
+            p.map(|p| (p.0, s))
+        });
+        if at == self.sent { return }
+        self.sent = at;
+        pop::send(app, match (at, &self.line) { (Some((r, since)), Some(l)) => Show::Timer { at: r, name: l.2.clone(), since }, _ => Show::NoTimer });
+    }
+}
+
 fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
@@ -201,6 +233,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
         let mut last: Option<Click> = None;
         let mut menus = Menus::default();
         let (mut mouse, mut moved) = ((0, 0), false);
+        let mut timer = Timer::default();
         loop {
             let busy = shown.is_some() || menus.shown.is_some() || Instant::now() < until;
             let front = sandbox || GetForegroundWindow() == hwnd;
@@ -211,7 +244,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                         // Next to an open menu closes it. In it, it depends on the entry.
                         Some(r) if !(c.at.x >= r.left && c.at.x < r.right && c.at.y >= r.top && c.at.y < r.bottom) => { pop::send(app, Show::NoMenu); menus.shown = None }
                         Some(_) => {}
-                        None => { menus.at = (c.at.x, c.at.y); if let Some(t) = tree() { menus.remember(&t) } }
+                        None => { menus.at = (c.at.x, c.at.y); if let Some(t) = tree() { menus.remember(app, &t) } }
                     }
                     continue;
                 }
@@ -231,11 +264,12 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                     if front && menus.shown.is_none() && shown.is_none() {
                         let p = crate::win::cursor();
                         if (p.0, p.1) != mouse { (mouse, moved) = ((p.0, p.1), true) }
-                        else if std::mem::take(&mut moved) { if let Some(t) = tree() { menus.remember(&t) } }
+                        else if std::mem::take(&mut moved) { if let Some(t) = tree() { menus.remember(app, &t) } }
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
+            if front || shown.is_some() { timer.check(app, tree, shown.is_some() || menus.shown.is_some()) }
             if !(shown.is_some() || menus.shown.is_some() || Instant::now() < until) { continue }
             let t = if IsIconic(hwnd).as_bool() { None } else { tree() };
             if let Some(t) = &t { menus.check(app, t) }

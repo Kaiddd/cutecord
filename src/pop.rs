@@ -22,7 +22,8 @@ pub struct Dialog {
 /// `at`: Discord's menu on the screen.
 pub struct Menu { pub at: RECT, pub icons: bool, pub target: Target, pub entries: Vec<Do> }
 pub enum Show { Menu(Menu), NoMenu, Dialog(Dialog), Toast(String), /// A toast about something that didn't work.
-    Sorry(String), Nothing }
+    Sorry(String), Nothing, /// How long this account has been in the voice channel, next to its name (`at`: that line, up to the buttons).
+    Timer { at: RECT, name: String, since: u64 }, NoTimer }
 
 /// Shows something from any thread.
 pub fn send(app: &App, s: Show) {
@@ -31,10 +32,12 @@ pub fn send(app: &App, s: Show) {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Menu, Dialog, Toast }
+enum Kind { Menu, Dialog, Toast, Timer }
 struct Pop {
     app: Arc<App>, kind: Kind, hwnd: HWND, owner: HWND, d: Draw, rt: ID2D1DCRenderTarget, dc: HDC, bmp: HBITMAP, old: HGDIOBJ, w: i32, h: i32, offset: (i32, i32),
     body: Layer, foot: Layer, plain: bool, /// The menu grows upwards.
+    /// The timer's start, and how wide the name before it is.
+    since: u64, name: f32,
     up: bool, hover: Option<Act>, drag: Option<(f32, f32)>, target: Option<Target>, press: Vec<Press>,
 }
 impl Drop for Pop { fn drop(&mut self) { unsafe { SelectObject(self.dc, self.old); let _ = DeleteObject(self.bmp.into()); let _ = DeleteDC(self.dc); } } }
@@ -54,6 +57,8 @@ pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
         Show::Toast(t) => toast(app, owner, &t, DONE),
         Show::Sorry(t) => toast(app, owner, &t, INFO),
         Show::Nothing => Ok(()),
+        Show::Timer { at, name, since } => timer(app, owner, at, &name, since),
+        Show::NoTimer => { close(Kind::Timer); Ok(()) }
     };
     if let Err(e) = r { eprintln!("showing something failed: {e}") }
 }
@@ -63,7 +68,7 @@ fn close(k: Kind) {
     let gone: Vec<Pop> = POPS.with(|p| { let mut p = p.borrow_mut(); let (a, b) = std::mem::take(&mut *p).into_iter().partition(|x| x.kind == k); *p = b; a });
     for p in gone { unsafe { if GetForegroundWindow() == p.hwnd { let _ = SetForegroundWindow(p.owner); } let _ = DestroyWindow(p.hwnd); } }
 }
-pub fn close_all() { for k in [Kind::Menu, Kind::Dialog, Kind::Toast] { close(k) } }
+pub fn close_all() { for k in [Kind::Menu, Kind::Dialog, Kind::Toast, Kind::Timer] { close(k) } }
 /// Discord's window moved: a menu goes away like Discord's, the rest moves along.
 pub fn follow() {
     close(Kind::Menu);
@@ -89,7 +94,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
         let inst = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: w!("cutecord-pop"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
         let (w, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
-        let style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | if kind == Kind::Toast { WS_EX_TRANSPARENT } else { Default::default() };
+        let style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | if matches!(kind, Kind::Toast | Kind::Timer) { WS_EX_TRANSPARENT } else { Default::default() };
         let hwnd = CreateWindowExW(style, w!("cutecord-pop"), w!("cutecord"), WS_POPUP, r.left, r.top, w, h, Some(owner), None, Some(inst.into()), None)?;
         let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
         let mut bits = std::ptr::null_mut();
@@ -100,7 +105,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
         let rt = d.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: dpi, dpiY: dpi, ..Default::default() })?;
         let mut o = RECT::default();
         GetWindowRect(owner, &mut o)?;
-        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, hover: None, drag: None, target: None, press: vec![] })
+        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., hover: None, drag: None, target: None, press: vec![] })
     }
 }
 /// Puts it on the screen, instead of any other of its kind.
@@ -109,6 +114,7 @@ fn present(p: Pop) -> Result<()> {
     close(p.kind);
     unsafe {
         let _ = ShowWindow(p.hwnd, SW_SHOWNOACTIVATE);
+        if p.kind == Kind::Timer { SetTimer(Some(p.hwnd), 1, 250, None); }
         if p.kind == Kind::Toast { SetTimer(Some(p.hwnd), 1, 3000, None); }
         if p.kind == Kind::Dialog && std::env::var_os("CUTECORD_SANDBOX").is_none() { let _ = SetForegroundWindow(p.hwnd); }
     }
@@ -169,6 +175,23 @@ fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
     let mut p = open(app, owner, Kind::Menu, r, d)?;
     p.body = Layer { items, height: h, scroll: 0., x: 0., y: 0., w, view: h };
     (p.up, p.target) = (up, Some(m.target));
+    present(p)
+}
+
+/// As Vencord writes it: "1d 02:03:04", or "1d 2h 3m 4s".
+fn duration(s: u64, human: bool) -> String {
+    let (d, h, m, s) = (s / 86400, s / 3600 % 24, s / 60 % 60, s % 60);
+    let day = if d > 0 { format!("{d}d ") } else { String::new() };
+    let hours = d > 0 || h > 0;
+    day + &match (human, hours) { (true, true) => format!("{h}h {m}m {s}s"), (true, false) if m > 0 => format!("{m}m {s}s"), (true, false) => format!("{s}s"), (false, true) => format!("{h:02}:{m:02}:{s:02}"), (false, false) => format!("{m:02}:{s:02}") }
+}
+
+fn timer(app: &Arc<App>, owner: HWND, at: RECT, name: &str, since: u64) -> Result<()> {
+    let d = drawing(app, owner)?;
+    let (_, w, _) = d.text(name, 12., 400, 2000., 1)?;
+    let mut p = open(app, owner, Kind::Timer, at, d)?;
+    (p.since, p.name) = (since, w);
+    p.tick()?;
     present(p)
 }
 
@@ -261,6 +284,16 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
 enum After { Handled, Close, Run(Do, Target) }
 
 impl Pop {
+    /// The timer's text for now. It goes behind the channel's name, or over its end if there's no room.
+    fn tick(&mut self) -> Result<()> {
+        let human = self.app.settings.read().is_ok_and(|s| s.timer_format == "human");
+        let (w, h) = (self.w as f32 / self.d.scale, self.h as f32 / self.d.scale);
+        let (t, tw, th) = self.d.text(&duration(crate::state::now_secs().saturating_sub(self.since), human), 12., 500, 200., 1)?;
+        let x = (self.name + 8.).min(w - tw - 8.).max(0.);
+        self.up = x < self.name;
+        self.body = Layer { items: vec![item(Shape::Text(Ink::Muted), None, Some(t), x, (h - th) / 2., tw, th)], height: h, scroll: 0., x: 0., y: 0., w, view: h };
+        Ok(())
+    }
     fn draw(&self) -> Result<()> {
         unsafe {
             let rt: &ID2D1RenderTarget = &self.rt;
@@ -279,6 +312,7 @@ impl Pop {
                     rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
                 }
                 Kind::Toast => { let r = round(0.5, 0.5, w - 1., h - 1., 8.); rt.FillRoundedRectangle(&r, &brush(bg, 1.)?); rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None); }
+                Kind::Timer => if let (true, Some(i)) = (self.up, self.body.items.first()) { rt.FillRectangle(&rect(i.x - 6., 0., w, h), &brush(bg, 1.)?) },
                 Kind::Dialog => {
                     rt.FillRoundedRectangle(&round(0., 0., w, h, if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush([0.; 3], if self.plain { 0.85 } else { 0.7 })?);
                     if !self.plain {
@@ -336,6 +370,7 @@ impl Pop {
                 });
             }
             WM_KEYDOWN if VIRTUAL_KEY(wp.0 as u16) == VK_ESCAPE => return Some(After::Close),
+            WM_TIMER if self.kind == Kind::Timer => { let _ = self.tick(); }
             WM_TIMER => return Some(After::Close),
             _ => return None,
         }
@@ -369,6 +404,11 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn durations_read_like_vencords() {
+        assert_eq!([5, 65, 3725, 90061].map(|s| duration(s, false)), ["00:05", "01:05", "01:02:05", "1d 01:01:01"]);
+        assert_eq!([5, 65, 3725, 90061].map(|s| duration(s, true)), ["5s", "1m 5s", "1h 2m 5s", "1d 1h 1m 1s"]);
+    }
     #[test]
     fn entries_go_where_there_is_room() {
         let (room, r) = (RECT { left: 0, top: 0, right: 1000, bottom: 800 }, |top, bottom| RECT { left: 100, top, right: 300, bottom });

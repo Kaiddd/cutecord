@@ -51,6 +51,8 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     };
     add("volume_booster", &|| pe.volume_patches());
     add("disable_call_idle", &|| pe.call_idle_patch());
+    add("no_unblock_to_jump", &|| pe.unblock_to_jump_patch());
+    add("permission_free_will", &|| pe.permission_patches());
     add("no_track", &|| pe.crash_report_patches());
     add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes));
     if sandbox { p.extend(pe.sandbox_patches()?) }
@@ -69,7 +71,7 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, report: Report, rollout: Vec<String>, /// Where Discord's font files are in the program, and how long.
+struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
     fonts: Vec<(usize, usize)>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
@@ -82,7 +84,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     if let Some(v) = &video { report.push(("DisableHardwareAcceleration".into(), v.as_ref().map(|v| v.1.len()).map_err(Clone::clone))) }
     let pe = scan::Pe::open(exe)?;
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
-    let f = Found { key, patches, section, report, rollout, fonts, video };
+    let f = Found { key, patches, section, report, rollout, recorder: pe.recorder_experiment(), fonts, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -99,6 +101,13 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
     let env = vec![("LIBDISCORD_API_BASE".to_string(), format!("http://{base}/api/v9")), ("LIBDISCORD_GATEWAY_URL".into(), format!("ws://{base}/gw"))];
     install::keep(root.clone());
 
+    // KeepCurrentChannel: opens Discord with a link to the last channel, unless it was opened for something else.
+    let last = |args: &mut Vec<OsString>| {
+        if !args.is_empty() || !app.s().plugins.keep_current_channel { return }
+        let Ok(t) = std::fs::read_to_string(settings::dir().join("last-channel")) else { return };
+        if let [g, c] = t.split(' ').collect::<Vec<_>>()[..] { args.extend(["--url", "--", &format!("discord://-/channels/{g}/{c}")].map(OsString::from)) }
+    };
+    last(&mut args);
     loop {
         let before = win::processes_under(&root);
         let (p, exe) = match launch::via_launcher(&root, &install::launcher(&root)?, &args, &env) {
@@ -114,6 +123,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         *app.started.write().unwrap() = Some(s);
         if let Ok(pe) = scan::Pe::open(&exe) { *app.fonts.write().unwrap() = f.fonts.iter().filter_map(|(at, n)| Some(pe.bytes(*at, *n)?.to_vec())).collect() }
         if !f.rollout.is_empty() { *app.rollout.write().unwrap() = f.rollout }
+        *app.recorder.write().unwrap() = f.recorder;
         *app.report.write().unwrap() = (exe.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().replace("phoenix-", "")).unwrap_or_default(), f.report);
         match f.video { Some(Ok((dll, x))) => launch::patch_module(p.pid, dll, x), Some(Err(e)) => eprintln!("skipped: {e}"), None => {} }
         ui::start(app.clone(), p.pid);
@@ -127,7 +137,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         install::settle(&root);
         eprintln!("Discord exited: {code}");
         args.clear();
-        if again { continue }
+        if again { last(&mut args); continue }
         // Discord was already open, and this one only told it what to do.
         if sandbox || !before.is_empty() { return Ok(()) }
         // After an update (or "restart Discord") the client starts itself again. If that wasn't through
@@ -153,7 +163,7 @@ fn main() {
     win::attach_console();
     let r = match args.first().and_then(|a| a.to_str()) {
         Some("check") => find_client(&root).and_then(|e| {
-            let s = settings::Settings { plugins: settings::Plugins { no_track: true, loading_quotes: true, experiments: true, ..Default::default() }, ..Default::default() };
+            let s = settings::Settings { plugins: settings::Plugins { no_track: true, loading_quotes: true, experiments: true, no_unblock_to_jump: true, permission_free_will: true, ..Default::default() }, ..Default::default() };
             let (p, _, report) = patches(&e, &s, false)?;
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }

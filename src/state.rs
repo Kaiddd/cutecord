@@ -97,6 +97,10 @@ pub struct State {
     pub channel_names: HashMap<String, String>,
     pub hidden: HashSet<String>,
     pub voice: HashMap<String, String>,
+    /// When this account joined the voice channel it's in, in seconds.
+    pub joined: Option<u64>,
+    /// The channel on screen, as far as known.
+    pub open: Option<String>,
     pub presences: HashMap<(String, String), Value>,
     pub emojis: HashMap<String, String>,
     pub messages: HashMap<String, Cached>,
@@ -191,6 +195,10 @@ impl State {
 
     pub fn note_voice(&mut self, v: &Value) {
         let Some(u) = v.s("user_id") else { return };
+        if u == self.me && v.s("channel_id") != self.voice.get(u).map(String::as_str) {
+            let at = v.get("connected_at").and_then(Value::as_u64).map(|t| if t > 100_000_000_000 { t / 1000 } else { t });
+            self.joined = v.s("channel_id").map(|_| at.unwrap_or_else(now_secs));
+        }
         match v.s("channel_id") { Some(c) => { self.voice.insert(u.into(), c.into()); } None => { self.voice.remove(u); } }
     }
 }

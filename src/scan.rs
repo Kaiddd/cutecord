@@ -310,6 +310,78 @@ impl Pe {
         Ok(v.into_iter().collect())
     }
 
+    /// The experiment that turns on Discord's own voice message recorder.
+    pub fn recorder_experiment(&self) -> Option<String> {
+        let (_, d) = self.section(".rdata").ok()?;
+        let re = regex::bytes::Regex::new(r"20\d\d-\d\d-[a-z-]*voice-message-recording").unwrap();
+        re.find(d).map(|m| String::from_utf8_lossy(m.as_bytes()).into())
+    }
+
+    /// The functions using a text of the client.
+    fn users_of(&self, text: &[u8]) -> Result<Vec<usize>> {
+        let at = self.find_rdata(text)?;
+        let mut f = self.lea_refs_any(at)?.into_iter().map(|r| self.function_start(r.0)).collect::<Result<Vec<_>>>()?;
+        f.sort_unstable(); f.dedup();
+        Ok(f)
+    }
+
+    /// Where a `jcc rel32` or `jcc rel8` at the start of `d` (its address is `at`) goes, and its length.
+    fn jump(d: &[u8], at: usize) -> Option<(usize, usize)> {
+        let (n, to) = match d { [0x0f, 0x84 | 0x85, a, b, c, e, ..] => (6, i32::from_le_bytes([*a, *b, *c, *e])), [0x74 | 0x75, a, ..] => (2, *a as i8 as i32), _ => return None };
+        Some(((at + n).checked_add_signed(to as isize)?, n))
+    }
+
+    /// NoUnblockToJump: the code that jumps to a message asks "is the author blocked", then either opens
+    /// "Unblock to jump" or goes on. Make it always go on.
+    pub fn unblock_to_jump_patch(&self) -> Result<Vec<Patch>> {
+        let mut out = vec![];
+        for f in self.users_of(b"UNBLOCK_TO_JUMP_TITLE")? { for c in self.callers(f)? {
+            let d = self.bytes(c, 0x60).unwrap_or_default();
+            // cmp reg, -1; je
+            if let Some(i) = d.windows(6).position(|w| matches!(w, [0x48 | 0x49, 0x83, 0xf8..=0xff, 0xff, 0x0f, 0x84])) { out.push(Patch { what: "unblock to jump".into(), rva: c + i + 4, old: vec![0x0f, 0x84], new: vec![0x90, 0xe9] }) }
+        } }
+        if out.len() != 1 { bail!("unblock to jump: found {} checks", out.len()) }
+        Ok(out)
+    }
+
+    /// PermissionFreeWill: "you'd lock yourself out" and "this breaks the server's onboarding" when
+    /// changing a channel's permissions. Each has one check that decides between saving and the warning.
+    pub fn permission_patches(&self) -> Result<Vec<Patch>> {
+        let (s, d) = self.section(".text")?;
+        let near = |text: &[u8], sites: Vec<usize>| -> Result<Option<usize>> {
+            let mut by = vec![];
+            for f in self.users_of(text)? { by.extend(self.callers(f)?) }
+            Ok(sites.into_iter().min_by_key(|a| by.iter().map(|b| a.abs_diff(*b)).min().unwrap_or(usize::MAX)).filter(|a| by.iter().any(|b| a.abs_diff(*b) < 16 << 20)))
+        };
+        // Lockout: `not rax; test rax, needed; jne warning`, in the part of the program with the warning's window.
+        let sites = memchr::memmem::find_iter(d, &[0x48, 0xf7, 0xd0, 0x48, 0x85]).filter(|&i| d.get(i + 5..i + 8).is_some_and(|b| b[0] >= 0xc0 && b[1..] == [0x0f, 0x85])).map(|i| s.rva + i + 6).collect();
+        let lock = near(b"SELF_DENY_PERMISSION_TITLE", sites)?.context("permission warnings: no lockout check")?;
+        let mut out = vec![Patch { what: "lockout warning".into(), rva: lock, old: self.bytes(lock, 6).context("no code")?.into(), new: vec![0x90; 6] }];
+        // Onboarding: the one window opened both as `f(.., 1, reg)` and as `f(.., 0, ..)`.
+        let target = |i: usize| (s.rva + i + 5).checked_add_signed(i32::from_le_bytes(d.get(i + 1..i + 5)?.try_into().ok()?) as isize);
+        let plain: std::collections::HashSet<usize> = memchr::memmem::find_iter(d, &[0x45, 0x31, 0xc0, 0xe8]).filter_map(|i| target(i + 3)).collect();
+        let sites = memchr::memmem::find_iter(d, &[0x41, 0xb0, 0x01]).filter(|&i| d.get(i + 3..i + 7).is_some_and(|b| matches!(b, [0x41 | 0x44 | 0x45, 0x89, _, 0xe8])))
+            .filter(|&i| target(i + 6).is_some_and(|t| plain.contains(&t))).map(|i| s.rva + i + 6).collect();
+        let one = near(b"ONBOARDING_CHANNEL_THRESHOLD_WARNING", sites)?.context("permission warnings: no onboarding check")?;
+        let opener = target(one - s.rva).context("no call")?;
+        for c in self.callers(opener)? {
+            if self.bytes(c - 6, 3) != Some(&[0x41, 0xb0, 0x01]) { continue }
+            let from = c - 0xa0;
+            let d = self.bytes(from, 0xa0).unwrap_or_default();
+            for i in 4..0x9a {
+                let Some((to, n)) = Self::jump(&d[i..], from + i) else { continue };
+                let old = d[i..i + n].to_vec();
+                // cmp byte ptr [rbp+x], 1; jne warning
+                let mem = d[i - 4..i - 2] == [0x80, 0x7d] || i >= 7 && d[i - 7..i - 5] == [0x80, 0xbd];
+                if mem && d[i - 1] == 1 && matches!(old[..], [0x75, ..] | [0x0f, 0x85, ..]) && to > from + i && to <= c { out.push(Patch { what: "onboarding warning".into(), rva: from + i, new: vec![0x90; n], old }) }
+                // cmp eax, 1; jne save
+                else if d[i - 3..i] == [0x83, 0xf8, 0x01] && old[0] == 0x0f && old[1] == 0x85 && to > c { out.push(Patch { what: "onboarding warning".into(), rva: from + i, old: vec![0x0f, 0x85], new: vec![0x90, 0xe9] }) }
+            }
+        }
+        if !(2..=3).contains(&out.len()) { bail!("permission warnings: found {} checks", out.len()) }
+        Ok(out)
+    }
+
     /// Test profile only: point the known-folder ids at throwaway locations so a test instance can
     /// never see the real profile.
     pub fn sandbox_patches(&self) -> Result<Vec<Patch>> {

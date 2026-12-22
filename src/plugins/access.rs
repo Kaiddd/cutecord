@@ -23,7 +23,7 @@ fn hash(name: &str) -> u32 {
     h ^ h >> 16
 }
 
-/// Adds the rollout to READY if this account has none. Returns whether it did.
+/// Adds experiments that belong together to READY if this account has none of them. Returns whether it did.
 pub fn grant(ready: &mut Value, me: &str, names: &[String]) -> bool {
     let ids: Vec<u64> = names.iter().map(|n| hash(n) as u64).collect();
     let ours = |r: &Value| r[0].as_u64().is_some_and(|h| ids.contains(&h));
