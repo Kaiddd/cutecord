@@ -40,6 +40,8 @@ pub struct App {
     pub copied: Mutex<copyfile::Copied>,
     /// Where the memory shared with clicks.rs' and rawbar.rs' code is (0: not there).
     pub clicks: AtomicUsize,
+    /// The same for wholefile.rs.
+    pub whole: AtomicUsize,
     pub raw_button: AtomicUsize,
     /// MessageLogger: the deleted messages Discord draws in red.
     pub logged: Mutex<logged::Marks>,
@@ -97,7 +99,7 @@ impl App {
         Ok(Arc::new(Self {
             pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), copied: Default::default(), clicks: Default::default(), raw_button: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), copied: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),

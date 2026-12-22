@@ -155,10 +155,10 @@ fn int(b: &[u8]) -> usize { i32::from_le_bytes(b.try_into().unwrap()) as isize a
 fn regex(s: &str) -> Result<regex::bytes::Regex> { Ok(regex::bytes::RegexBuilder::new(&format!("(?s-u){s}")).size_limit(1 << 24).build()?) }
 fn code(pe: &Pe, f: usize) -> Result<(usize, &[u8])> { let (a, z) = pe.function_range(f)?; Ok((a, pe.bytes(a, z - a).context("file previews: no code")?)) }
 
-/// The functions the "whole file" button is made with, and the call that adds it.
-pub fn find(pe: &Pe) -> Result<Extension> {
+/// Discord's "whole file" button: its function, and what that does.
+fn like(pe: &Pe) -> Result<(usize, regex::bytes::Captures<'_>)> {
     let [whole] = pe.users_of(b"text-whole-box")?[..] else { bail!("file previews: no button for the whole file") };
-    let (a, d) = code(pe, whole)?;
+    let (_, d) = code(pe, whole)?;
     let c = regex(concat!(r"^.{30,60}?\x48\x8b\x0a\x80\x39\x01\x0f\x85....\x48\x8b\x7a\x08\x48\x8b\x5a\x10.{14}\xe8(....)\x90\x48\x89\xc6",
         r".{14}\xb1\x10\xe8(....)\x90.{7}\x48\x89\xf1\x0f\x28\xc8\xe8(....)\x90.{7}\x48\x8d\x15....\x41\xb8\x0e\x00\x00\x00\x48\x89\xc1\xe8(....)",
         r"\x90.{7}\x48\x89\xc1\xe8(....)\x90\x80\x3f\x01\x75\x10.{7}\x48\x89\xc1\xe8(....)\x90",
@@ -167,13 +167,24 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         r"\x48\x8b\x43\x10\x48\x8b\x4b\x18\x48\x8b\x38\x4c\x8b\x31",
         r".{600,800}?\x49\x89\x78\x50\x4d\x89\x70\x58.{8,30}?\x48\x8d\x55\xb0\xe8(....)\x90.{14}\x41\xb8\x08\x01\x00\x00\x48\x89\xf1\xe8....",
         r".{7}\x48\x89\xf1\xe8(....)\x90.{14}\x48\x89\xc2\xe8(....)\x90.{14}\x48\x89\xc2\xe8(....)\x90"))?.captures(d).context("file previews: another button")?;
-    let to = |i: usize| { let m = c.get(i).unwrap(); (a + m.end()).wrapping_add(int(m.as_bytes())) };
-    if to(12) != to(13) { bail!("file previews: another button") }
+    Ok((whole, c))
+}
+fn to(a: usize, c: &regex::bytes::Captures, i: usize) -> usize { let m = c.get(i).unwrap(); (a + m.end()).wrapping_add(int(m.as_bytes())) }
+/// The function that makes a button with an icon, and the icons for a copy button: to copy, copied, and too large.
+pub fn icons(pe: &Pe) -> Result<(usize, usize)> {
+    let (whole, c) = like(pe)?;
     let icons = pe.icon_names()?;
     let low = u16::from_le_bytes(c[7].try_into().unwrap()) as usize;
     let list = icons.iter().find(|l| l.get(low).is_some_and(|n| n == "Maximize")).context("file previews: no icons")?;
     let icon = |n: &str| list.iter().position(|x| x == n).context("file previews: no icon");
-    let icons = icon("Copy")? | icon("CheckmarkLarge")? << 16 | icon("Deny")? << 32;
+    Ok((to(pe.function_start(whole)?, &c, 8), icon("Copy")? | icon("CheckmarkLarge")? << 16 | icon("Deny")? << 32))
+}
+
+/// The functions the "whole file" button is made with, and the call that adds it.
+pub fn find(pe: &Pe) -> Result<Extension> {
+    let ((whole, c), (button, icons)) = (like(pe)?, icons(pe)?);
+    let to = |i| to(whole, &c, i);
+    if to(12) != to(13) { bail!("file previews: another button") }
 
     // Its caller: mov rcx, [rbp+n]; cmp qword [rcx], -1; setne cl; and r14b, cl; ..; mov rcx, rax; call
     let [call] = pe.callers(whole)?[..] else { bail!("file previews: several places") };
@@ -182,7 +193,7 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let patch = |call: usize| Ok::<_, anyhow::Error>(Patch { what: "file previews".into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("file previews: no call")?.into(), new: vec![] });
 
     let action = clicks::first_action(pe, to(10))?;
-    let functions = [to(1), to(2), to(3), to(4), to(5), to(6), to(8), to(10), to(11), to(12), whole];
+    let functions = [to(1), to(2), to(3), to(4), to(5), to(6), button, to(10), to(11), to(12), whole];
     Ok(Slots { functions, numbers: [int(&shown[1]), int(&c[9]), icons, action] }.fill(vec![(patch(call)?, 0)]))
 }
 
