@@ -864,7 +864,7 @@ impl Pop {
                         let Target::Member(_, id) = &t else { return None };
                         match d {
                             Do::Profile => { self.app.open_profile(id.parse().unwrap_or(0)); After::Close }
-                            Do::Message => { let c = tools::dm(&self.app.st(), id); if let Some(c) = c { self.app.go_to("@me", &c, std::time::Duration::ZERO) } After::Close }
+                            Do::Message => { self.app.open_messages(id.parse().unwrap_or(0)); After::Close }
                             _ => { self.hover = None; let _ = self.draw(); After::Run(d, t) }
                         }
                     }
