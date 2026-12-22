@@ -249,8 +249,8 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
         ["users", "@me", "settings-proto", _] if method == Method::PATCH && s.plugins.volume_booster => {
             if let Ok(mut b) = serde_json::from_slice::<Value>(&bytes) {
                 let mut now = app.settings.write().unwrap();
-                let before = now.boosted_volumes.clone();
-                if volume::outgoing(&mut b["settings"], &mut now.boosted_volumes) { bytes = serde_json::to_vec(&b)?.into(); changed = true }
+                let (before, by) = (now.boosted_volumes.clone(), now.volume_multiplier);
+                if volume::outgoing(&mut b["settings"], &mut now.boosted_volumes, by) { bytes = serde_json::to_vec(&b)?.into(); changed = true }
                 if now.boosted_volumes != before { now.save() }
             }
         }

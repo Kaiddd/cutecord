@@ -52,15 +52,15 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
         let name = settings::info(id).map_or(id, |p| p.name).to_string();
         match r() { Ok(x) => { report.push((name, Ok(x.len()))); p.extend(x) } Err(e) => { eprintln!("skipped: {e:#}"); report.push((name, Err(format!("{e:#}")))) } }
     };
-    add("volume_booster", &|| pe.volume_patches());
+    add("volume_booster", &|| pe.volume_patches(s.volume_multiplier));
     add("disable_call_idle", &|| pe.call_idle_patch());
     add("no_unblock_to_jump", &|| pe.unblock_to_jump_patch());
     add("no_f1", &|| pe.f1_patch());
-    add("permission_free_will", &|| pe.permission_patches());
+    add("permission_free_will", &|| pe.permission_patches(s.free_will_lockout, s.free_will_onboarding));
     add("color_sighted", &|| pe.status_patches());
     add("no_onboarding_delay", &|| pe.onboarding_patch());
     add("no_track", &|| pe.crash_report_patches());
-    add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes));
+    add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes, s.loading_preset_quotes, s.loading_discord_quotes));
     if sandbox { p.extend(pe.sandbox_patches()?) }
     Ok((p, section, report))
 }
@@ -82,7 +82,7 @@ struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
-    let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {:?} {}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)), s.plugins, s.loading_quotes, reacted::wanted());
+    let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {} {}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)), s.plugins, s.at_start(), reacted::wanted());
     let file = settings::dir().join("found.json");
     if let Some(f) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Found>(&b).ok()) { if f.key == key { return Ok(f) } }
     let (patches, section, mut report) = patches(exe, s, sandbox)?;

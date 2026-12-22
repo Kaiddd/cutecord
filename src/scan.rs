@@ -181,8 +181,8 @@ impl Pe {
     }
 
     /// VolumeBooster: the user and stream volume sliders end at 200, and so does what they set.
-    pub fn volume_patches(&self) -> Result<Vec<Patch>> {
-        let new = self.find_rdata(&crate::volume::MAX.to_le_bytes())?.into_iter().find(|a| a % 4 == 0).context("volume: no constant to use")?;
+    pub fn volume_patches(&self, multiplier: f32) -> Result<Vec<Patch>> {
+        let new = self.find_rdata(&(crate::volume::NORMAL_MAX * multiplier).to_le_bytes())?.into_iter().find(|a| a % 4 == 0).context("volume: no constant to use")?;
         let loads = self.float_loads(crate::volume::NORMAL_MAX)?;
         let patch = |at: usize| Patch { what: "volume limit".into(), rva: at, old: self.bytes(at, 4).unwrap().into(), new: ((new as i64 - at as i64 - 4) as i32).to_le_bytes().into() };
         // The setters: min(200), and shortly after that a division by 100.0 (the loudness curve).
@@ -293,9 +293,14 @@ impl Pe {
     }
 
     /// The loading lines sit in one run of text: `...LOADING_LINE_14<text>LOADING_LINE_15<text>...`,
-    /// each followed by its key. Texts are replaced in place, padded to their old length.
-    pub fn loading_line_patches(&self, quotes: &[String]) -> Result<Vec<Patch>> {
-        if quotes.is_empty() { return Ok(vec![]) }
+    /// each followed by its key. Texts are replaced in place, padded to their old length. `preset` adds
+    /// cutecord's own quotes, `discords` leaves Discord's in too, each line as likely as any other.
+    pub fn loading_line_patches(&self, quotes: &[String], preset: bool, discords: bool) -> Result<Vec<Patch>> {
+        let mut quotes: Vec<&str> = quotes.iter().map(|q| q.trim()).chain(crate::settings::QUOTES.iter().copied().filter(|_| preset)).filter(|q| !q.is_empty()).collect();
+        if quotes.is_empty() {
+            if discords { return Ok(vec![]) }
+            quotes.push("Did you really disable all loading quotes? What a buffoon you are...");
+        }
         let (s, d) = self.section(".rdata")?;
         let key = regex::bytes::Regex::new(r"(?:ACCESSIBILITY_)?LOADING_(?:LINE|TIP|KEYBIND_TIP)_\d+").unwrap();
         let mut out = vec![];
@@ -307,13 +312,18 @@ impl Pe {
             // Only plain sentences: anything with placeholders or hooks is parsed by the client.
             let plain = (12..200).contains(&text.len()) && std::str::from_utf8(text).is_ok_and(|t| !t.contains(['{', '$', '[', '\0', '_']) && t.contains(' '));
             if !plain || !seen.insert(a) { continue }
-            let fits: Vec<&String> = quotes.iter().filter(|q| q.len() <= text.len() && !q.contains(['{', '}', '$', '[', '<', '\''])).collect();
+            let fits: Vec<&&str> = quotes.iter().filter(|q| q.len() <= text.len() && !q.contains(['{', '}', '$', '[', '<', '\''])).collect();
             let Some(q) = fits.get(out.len() % fits.len().max(1)) else { continue };
             let mut new = q.as_bytes().to_vec();
             new.resize(text.len(), b' ');
             out.push(Patch { what: "loading line".into(), rva: s.rva + a, old: text.into(), new });
         }
         if out.is_empty() { bail!("no loading lines found") }
+        if discords {
+            let (n, ours) = (out.len(), out.len() * quotes.len() / (out.len() + quotes.len()));
+            let mut i = 0;
+            out.retain(|_| { i += 1; i * ours / n > (i - 1) * ours / n });
+        }
         Ok(out)
     }
 
@@ -444,7 +454,7 @@ impl Pe {
 
     /// PermissionFreeWill: "you'd lock yourself out" and "this breaks the server's onboarding" when
     /// changing a channel's permissions. Each has one check that decides between saving and the warning.
-    pub fn permission_patches(&self) -> Result<Vec<Patch>> {
+    pub fn permission_patches(&self, lockout: bool, onboarding: bool) -> Result<Vec<Patch>> {
         let (s, d) = self.section(".text")?;
         let near = |text: &[u8], sites: Vec<usize>| -> Result<Option<usize>> {
             let mut by = vec![];
@@ -453,8 +463,13 @@ impl Pe {
         };
         // Lockout: `not rax; test rax, needed; jne warning`, in the part of the program with the warning's window.
         let sites = memchr::memmem::find_iter(d, &[0x48, 0xf7, 0xd0, 0x48, 0x85]).filter(|&i| d.get(i + 5..i + 8).is_some_and(|b| b[0] >= 0xc0 && b[1..] == [0x0f, 0x85])).map(|i| s.rva + i + 6).collect();
-        let lock = near(b"SELF_DENY_PERMISSION_TITLE", sites)?.context("permission warnings: no lockout check")?;
-        let mut out = vec![Patch { what: "lockout warning".into(), rva: lock, old: self.bytes(lock, 6).context("no code")?.into(), new: vec![0x90; 6] }];
+        let mut out = vec![];
+        if lockout {
+            let lock = near(b"SELF_DENY_PERMISSION_TITLE", sites)?.context("permission warnings: no lockout check")?;
+            out.push(Patch { what: "lockout warning".into(), rva: lock, old: self.bytes(lock, 6).context("no code")?.into(), new: vec![0x90; 6] });
+        }
+        if !onboarding { return Ok(out) }
+        let before = out.len();
         // Onboarding: the one window opened both as `f(.., 1, reg)` and as `f(.., 0, ..)`.
         let target = |i: usize| (s.rva + i + 5).checked_add_signed(i32::from_le_bytes(d.get(i + 1..i + 5)?.try_into().ok()?) as isize);
         let plain: std::collections::HashSet<usize> = memchr::memmem::find_iter(d, &[0x45, 0x31, 0xc0, 0xe8]).filter_map(|i| target(i + 3)).collect();
@@ -476,7 +491,7 @@ impl Pe {
                 else if d[i - 3..i] == [0x83, 0xf8, 0x01] && old[0] == 0x0f && old[1] == 0x85 && to > c { out.push(Patch { what: "onboarding warning".into(), rva: from + i, old: vec![0x0f, 0x85], new: vec![0x90, 0xe9] }) }
             }
         }
-        if !(2..=3).contains(&out.len()) { bail!("permission warnings: found {} checks", out.len()) }
+        if !(1..=2).contains(&(out.len() - before)) { bail!("permission warnings: found {} onboarding checks", out.len() - before) }
         Ok(out)
     }
 
@@ -494,5 +509,25 @@ impl Pe {
             out.extend(hits.into_iter().map(|rva| Patch { what: what.into(), rva, old: from.into(), new: to.into() }));
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Against a real client, only where CUTECORD_TEST_EXE names one.
+    #[test]
+    fn options_change_what_is_patched() {
+        let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
+        let pe = Pe::open(Path::new(&p)).unwrap();
+        for m in [1., 1.5, 2., 2.5, 3., 3.5, 4., 4.5, 5.] { assert_eq!(pe.volume_patches(m).unwrap().len(), 5, "{m}") }
+        let free = |a, b| pe.permission_patches(a, b).unwrap().len();
+        assert_eq!((free(true, true), free(true, false), free(false, true), free(false, false)), (2, 1, 1, 0));
+        let lines = |own: &[&str], preset, discords| pe.loading_line_patches(&own.iter().map(|q| q.to_string()).collect::<Vec<_>>(), preset, discords).unwrap();
+        let all = lines(&[], true, false).len();
+        assert!(lines(&["hi there"], false, false).iter().all(|p| p.new.starts_with(b"hi there")));
+        let some = lines(&[], true, true).len();
+        assert!(some > 0 && some < all && lines(&[], false, true).is_empty() && !lines(&[], false, false).is_empty());
+        assert!(!pe.f1_patch().unwrap().is_empty());
     }
 }

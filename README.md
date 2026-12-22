@@ -39,7 +39,7 @@ Discord's settings get a **cutecord Settings** section above Billing, like Venco
 
 - **DisableHardwareAcceleration** covers watching: videos and screenshares are decoded on the CPU. H.265 has no software decoder in Discord, so it isn't available with this on.
 - **PhoenixAccess** opens the client on accounts outside Discord's rollout. It does nothing if yours is in it.
-- **VolumeBooster** goes up to 400%. Discord's servers are only told 200%.
+- **VolumeBooster** goes up to 400%, or 1000% with a higher multiplier. Discord's servers are only told 200%.
 
 **Not needed:** NoDevtoolsWarning (there is no console).
 
