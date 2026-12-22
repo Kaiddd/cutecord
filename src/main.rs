@@ -17,6 +17,7 @@ mod colors;
 mod draw;
 mod favorites;
 mod folded;
+mod gradient;
 mod grey;
 mod pace;
 mod page;

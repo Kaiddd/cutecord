@@ -1,7 +1,7 @@
 //! What the plugins share, and what they do with what passes through Discord: its messages (`dispatch`), what the
 //! client says (`client_frame`), and its requests (`request`, `api_response`). Discord's own code connects and asks;
 //! `link.rs` only shows cutecord what's in it. If anything here can't handle something, it stays as it is.
-use crate::{author, colors, copyfile, favorites, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
+use crate::{author, colors, copyfile, favorites, gradient, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::{collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::{Duration, Instant}};
@@ -561,6 +561,12 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
                 volume::outgoing(&mut b["settings"], &mut now.boosted_volumes, by);
                 if now.boosted_volumes != volumes { now.save() }
             }
+            if *n == "1" && s.plugins.fake_nitro && app.st().premium != 2 {
+                let mut now = app.settings.write().unwrap();
+                let old = now.gradient;
+                gradient::outgoing(&mut b["settings"], &mut now.gradient);
+                if now.gradient != old { now.save() }
+            }
         }
         ("PATCH", ["guilds", _, "members", u]) => {
             let name = app.st().users.get(*u).map(|u| u.username.clone());
@@ -596,6 +602,7 @@ fn api_response(app: &App, s: &Settings, method: &str, segs: &[&str], query: &st
         if let ["users", id, "profile"] = segs { st.note_profile(id, &v); match v["user"].s("banner") { Some(b) => { st.banners.insert(id.to_string(), b.into()); } None => { st.banners.remove(*id); } } }
         rewrite(&mut v, s, &mut st, None);
         app.recolor(&mut st);
+        if let (["users", "@me", "settings-proto", "1"], true) = (segs, s.plugins.fake_nitro && st.premium != 2) { gradient::incoming(&mut v["settings"], app.s().gradient, method == "GET") }
         match segs {
             ["users", id, "profile"] => badges::profile(&mut v, id),
             ["users", "@me", "settings-proto", ..] if s.plugins.volume_booster => volume::incoming(&mut v["settings"], &app.s().boosted_volumes),
@@ -667,6 +674,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     if s.plugins.phoenix_access && access::grant(d, &st.me, &app.rollout.read().unwrap()) { eprintln!("this account isn't in the native client's rollout; added it locally") }
     if s.plugins.voice_messages { if let Some(n) = app.recorder.read().unwrap().as_ref() { access::grant(d, &st.me, std::slice::from_ref(n)); } }
     if s.plugins.volume_booster { volume::incoming(&mut d["user_settings_proto"], &s.boosted_volumes) }
+    if s.plugins.fake_nitro && st.premium != 2 { gradient::incoming(&mut d["user_settings_proto"], s.gradient, true) }
     people::sort_requests(d, s);
     people::sessions(d.list("sessions"), st);
     pretend(app, s, st, &mut d["user"]);
@@ -700,7 +708,10 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 if s.plugins.role_color_everywhere || s.plugins.show_hidden_channels { colors::merged(d, st) }
             }
             "READY_SUPPLEMENTAL" => { for g in d.list("guilds") { for x in g.list("voice_states") { st.voice(x, false) } } if s.plugins.role_color_everywhere || s.plugins.show_hidden_channels { colors::merged(d, st) } }
-            "USER_SETTINGS_PROTO_UPDATE" if s.plugins.volume_booster => volume::incoming(&mut d["settings"]["proto"], &s.boosted_volumes),
+            "USER_SETTINGS_PROTO_UPDATE" => {
+                if s.plugins.volume_booster { volume::incoming(&mut d["settings"]["proto"], &s.boosted_volumes) }
+                if s.plugins.fake_nitro && st.premium != 2 && d["settings"]["type"] == 1 { let all = d["partial"] != true; gradient::incoming(&mut d["settings"]["proto"], s.gradient, all) }
+            }
             "GUILD_CREATE" => { let mut old = app.servers.lock().unwrap().arrived(d); let d = old.as_mut().unwrap_or(d); st.partly |= d["data_mode"] == "partial"; st.note_guild(d); channels::guild(d, s, st) }
             "GUILD_UPDATE" => st.note_guild(d),
             "GUILD_DELETE" => { if d["unavailable"] != true { if let Some(id) = d.s("id") { st.guilds.remove(id); st.forget_emojis(id) } } }
@@ -945,6 +956,28 @@ mod tests {
         dispatch(&app, &app.s(), json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": "5", "channel_id": "9" } }));
         assert!(matches!(ask("DELETE", "/channels/9/messages/5", Value::Null).await, Reply::Local(204, _)));
         assert_eq!(app.told.lock().unwrap().last().unwrap()["t"], "MESSAGE_DELETE");
+    }
+    #[tokio::test]
+    async fn gradients_are_only_for_this_client() {
+        use link::Side;
+        // Chosen before, so that nothing has to be saved.
+        let g = gradient::Gradient { preset: 300, theme: 2 };
+        let app = App::new(Settings { gradient: Some(g), ..quiet() }).unwrap();
+        let (with, without) = ("agsQAQgCGgUSAwisAg==", "agQQAQgC");
+        let sent = || async { match app.clone().request(req("PATCH", "/users/@me/settings-proto/1", json!({ "settings": with }))).await { Reply::Change(b, _) => serde_json::from_slice::<Value>(&b).unwrap()["settings"].clone(), _ => json!(with) } };
+        // With Nitro it's Discord's.
+        app.st().premium = 2;
+        assert_eq!((sent().await, app.s().gradient), (json!(with), Some(g)));
+        app.st().premium = 0;
+        assert_eq!((sent().await, app.s().gradient), (json!(without), Some(g)));
+        let said = app.clone().response(req("PATCH", "/users/@me/settings-proto/1", Value::Null), json!({ "settings": without }).to_string().into_bytes()).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&said).unwrap()["settings"], with);
+        // Those of another kind have something else there.
+        assert!(app.clone().response(req("PATCH", "/users/@me/settings-proto/2", Value::Null), json!({ "settings": without }).to_string().into_bytes()).await.is_none());
+        let event = |kind: u64| dispatch(&app, &app.s(), json!({ "op": 0, "t": "USER_SETTINGS_PROTO_UPDATE", "d": { "partial": true, "settings": { "type": kind, "proto": without } } }))[0]["d"]["settings"]["proto"].clone();
+        assert_eq!((event(1), event(2)), (json!(with), json!(without)));
+        let r = dispatch(&app, &app.s(), json!({ "op": 0, "t": "READY", "d": { "user": { "id": "1", "username": "me", "premium_type": 0 }, "user_settings_proto": without } }));
+        assert_eq!(r[0]["d"]["user_settings_proto"], with);
     }
     #[tokio::test]
     async fn messages_only_change_when_a_plugin_changes_them() {
