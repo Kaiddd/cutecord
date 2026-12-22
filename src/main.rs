@@ -53,6 +53,8 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     add("disable_call_idle", &|| pe.call_idle_patch());
     add("no_unblock_to_jump", &|| pe.unblock_to_jump_patch());
     add("permission_free_will", &|| pe.permission_patches());
+    add("color_sighted", &|| pe.status_patches());
+    add("no_onboarding_delay", &|| pe.onboarding_patch());
     add("no_track", &|| pe.crash_report_patches());
     add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes));
     if sandbox { p.extend(pe.sandbox_patches()?) }
@@ -163,7 +165,7 @@ fn main() {
     win::attach_console();
     let r = match args.first().and_then(|a| a.to_str()) {
         Some("check") => find_client(&root).and_then(|e| {
-            let s = settings::Settings { plugins: settings::Plugins { no_track: true, loading_quotes: true, experiments: true, no_unblock_to_jump: true, permission_free_will: true, ..Default::default() }, ..Default::default() };
+            let s = settings::Settings { plugins: settings::Plugins { no_track: true, loading_quotes: true, experiments: true, no_unblock_to_jump: true, permission_free_will: true, color_sighted: true, no_onboarding_delay: true, ..Default::default() }, ..Default::default() };
             let (p, _, report) = patches(&e, &s, false)?;
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }

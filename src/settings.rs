@@ -21,6 +21,7 @@ macro_rules! plugins {
 // Names, descriptions and tags as in Vencord, where the plugin comes from there. `restart`: takes effect when Discord starts.
 plugins! {
     call_timer "CallTimer" ["Voice", "Utility"] true "Adds a timer to vcs";
+    color_sighted "ColorSighted" ["Appearance", "Accessibility"] true restart "Removes the colorblind-friendly icons from statuses, just like 2015-2017 Discord";
     copy_file_contents "CopyFileContents" ["Utility"] true "Copy the contents of text file attachments from the message menu";
     copy_user_urls "CopyUserURLs" ["Utility", "Friends"] true "Adds a 'Copy User URL' option to the user context menu.";
     disable_call_idle "DisableCallIdle" ["Voice", "Utility"] true restart "Disables automatically getting kicked from a DM voice call after 3 minutes and being moved to an AFK voice channel.";
@@ -34,6 +35,7 @@ plugins! {
     member_count "MemberCount" ["Servers", "Utility"] true "Shows the number of online members and total members at the top of the channel list.";
     message_click_actions "MessageClickActions" ["Chat", "Shortcuts"] true "Hold Backspace and click to delete, double click to edit/reply";
     message_logger "MessageLogger" ["Chat", "Utility"] true "Temporarily logs deleted and edited messages.";
+    no_onboarding_delay "NoOnboardingDelay" ["Utility", "Servers"] true restart "Skips the slow and annoying onboarding delay";
     no_reply_mention "NoReplyMention" ["Chat", "Notifications"] true "Disables reply pings by default";
     no_track "NoTrack" ["Privacy"] true restart "Disable Discord's tracking (analytics), metrics and crash reports";
     no_unblock_to_jump "NoUnblockToJump" ["Utility"] true restart "Allows you to jump to messages of blocked users without unblocking them";

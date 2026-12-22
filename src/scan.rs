@@ -317,6 +317,88 @@ impl Pe {
         re.find(d).map(|m| String::from_utf8_lossy(m.as_bytes()).into())
     }
 
+    fn u64_at(&self, rva: usize) -> Option<usize> { Some(u64::from_le_bytes(self.bytes(rva, 8)?.try_into().ok()?) as usize) }
+    /// A text the program points to: address, then length.
+    fn text_at(&self, rva: usize) -> Option<&[u8]> { self.bytes(self.u64_at(rva)?.checked_sub(self.base)?, self.u64_at(rva + 8).filter(|n| *n < 1024)?) }
+
+    /// The functions that mention a source file (for their error messages).
+    fn users_of_file(&self, name: &str) -> Result<Vec<usize>> {
+        let (s, d) = self.section(".rdata")?;
+        let (lo, hi) = (self.base + s.rva, self.base + s.rva + d.len());
+        let q = |o: usize| u64::from_le_bytes(d[o..o + 8].try_into().unwrap()) as usize;
+        let at = (0..d.len().saturating_sub(24)).step_by(8).filter(|&o| {
+            let p = q(o);
+            p >= lo && p < hi && { let n = q(o + 8); n > name.len() && n < 400 && d.get(p - lo..p - lo + n).is_some_and(|t| t.ends_with(name.as_bytes())) }
+        }).map(|o| s.rva + o).collect();
+        let mut f = self.lea_refs_any(at)?.into_iter().map(|r| self.function_start(r.0)).collect::<Result<Vec<_>>>()?;
+        f.sort_unstable(); f.dedup();
+        Ok(f)
+    }
+
+    /// ColorSighted: Discord's pictures are listed as (name, picture number). Every status gets the
+    /// number of the round one; their colours aren't part of the picture.
+    pub fn status_patches(&self) -> Result<Vec<Patch>> {
+        let (s, d) = self.section(".rdata")?;
+        let mut out = vec![];
+        for name in self.find_rdata(b"mana/status-online.svg")? {
+            for at in memchr::memmem::find_iter(d, &((self.base + name) as u64).to_le_bytes()).map(|o| s.rva + o) {
+                let Some(round) = self.bytes(at + 16, 8) else { continue };
+                // The list is sorted by name, so the others are close.
+                for e in (0..64).flat_map(|i| [Some(at + i * 24), at.checked_sub(i * 24)]).flatten() {
+                    let other = matches!(self.text_at(e), Some(b"mana/status-idle.svg" | b"mana/status-dnd.svg" | b"mana/status-offline.svg" | b"mana/status-streaming.svg"));
+                    if other { out.push(Patch { what: "status icons".into(), rva: e + 16, old: self.bytes(e + 16, 8).context("no number")?.into(), new: round.into() }) }
+                }
+            }
+        }
+        if !(3..=8).contains(&out.len()) { bail!("status icons: found {}", out.len()) }
+        // The dots on avatars are drawn by code: `mov reg, status` for the shape, then `status == online` for the phone.
+        let (n, mut dots) = (out.len(), vec![]);
+        for f in self.users_of_file("avatar_status.rs")? {
+            let d = self.bytes(f, 0x120).unwrap_or_default();
+            for i in 0..d.len().saturating_sub(16) {
+                let (r, high) = match d[i..i + 3] { [0x44, 0x89, m] if m & 0xf8 == 0xc0 => (m & 7, false), [0x45, 0x89, m] if m & 0xf8 == 0xc0 => (m & 7, true), _ => continue };
+                if d[i + 3..i + 12].windows(3).any(|w| w == [0x45, 0x84, 0xc0]) && d[i + 3..i + 16].windows(2).any(|w| w == [0x0f, 0x94]) {
+                    let zero = 0xc0 | r << 3 | r;
+                    dots.push(Patch { what: "status dots".into(), rva: f + i, old: d[i..i + 3].into(), new: if high { vec![0x45, 0x31, zero] } else { vec![0x31, zero, 0x90] } });
+                }
+            }
+        }
+        if dots.len() != 1 { bail!("status icons: found {} pictures and {} dots", n, dots.len()) }
+        out.extend(dots);
+        // That was the dot while it changes. At rest, the function next to the one with the headset's outline picks
+        // the shape: `movzx eax, dl` (the status), then a jump through a table.
+        let mut rest = vec![];
+        for f in self.users_of(b"M15.55 5a5.5 5.5 0 0 1 5.15 3.67h.3a2 2 0 0 1 2 2v3.18")? {
+            let (a, b) = self.function_range(f)?;
+            let d = self.bytes(a, b - a).context("function outside the file")?;
+            for i in memchr::memchr_iter(0xe8, d).filter(|&i| i + 5 <= d.len()) {
+                let Some(to) = (a + i + 5).checked_add_signed(i32::from_le_bytes(d[i + 1..i + 5].try_into().unwrap()) as isize) else { continue };
+                let Some(c) = self.bytes(to, 0x80) else { continue };
+                // movzx eax, dl; lea rcx, [table]; movsxd rax, [rcx+rax*4]; add rax, rcx; jmp rax
+                let Some(j) = c.windows(19).position(|w| w.starts_with(&[0x0f, 0xb6, 0xc2, 0x48, 0x8d, 0x0d]) && w[10..] == [0x48, 0x63, 0x04, 0x81, 0x48, 0x01, 0xc8, 0xff, 0xe0]) else { continue };
+                if !rest.contains(&(to + j)) { rest.push(to + j) }
+            }
+        }
+        if rest.len() != 1 { bail!("status icons: found {} shapes", rest.len()) }
+        out.push(Patch { what: "status shape".into(), rva: rest[0], old: vec![0x0f, 0xb6, 0xc2], new: vec![0x31, 0xc0, 0x90] });
+        Ok(out)
+    }
+
+    /// NoOnboardingDelay: the first `sleep(3 seconds)` in the onboarding's source file is its welcome screen.
+    pub fn onboarding_patch(&self) -> Result<Vec<Patch>> {
+        let (s, d) = self.section(".text")?;
+        let mut hits = vec![];
+        // mov r8d, 3; xor r9d, r9d; call
+        for i in memchr::memmem::find_iter(d, &[0x41, 0xb8, 3, 0, 0, 0, 0x45, 0x31, 0xc9, 0xe8]) {
+            // Just before, the place in the source is loaded: its file, line and column.
+            let Some(l) = (i.saturating_sub(40)..i).rev().find(|&l| d[l..].starts_with(&[0x48, 0x8d, 0x05])) else { continue };
+            let Some(place) = (s.rva + l + 7).checked_add_signed(i32::from_le_bytes(d[l + 3..l + 7].try_into().unwrap()) as isize) else { continue };
+            if self.text_at(place).is_some_and(|f| f.ends_with(b"onboarding_flow.rs")) { hits.push((self.bytes(place + 16, 4).and_then(|b| u32_at(b, 0)), s.rva + i + 2)) }
+        }
+        let rva = hits.into_iter().min().context("onboarding: no delay found")?.1;
+        Ok(vec![Patch { what: "onboarding delay".into(), rva, old: vec![3], new: vec![0] }])
+    }
+
     /// The functions using a text of the client.
     fn users_of(&self, text: &[u8]) -> Result<Vec<usize>> {
         let at = self.find_rdata(text)?;
