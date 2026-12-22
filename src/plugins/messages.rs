@@ -1,6 +1,7 @@
 //! MessageLogger, ValidReply and ValidUser.
-use crate::{dimmed::{EDITED, MARK}, settings::Settings, state::{now_secs, written, Json, Old, State}};
+use crate::{dimmed::{EDITED, MARK}, settings::Settings, sized, state::{now_secs, written, Json, Old, State}};
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 
 pub fn is_message(v: &Value) -> bool {
     v.s("id").is_some() && v.s("channel_id").is_some() && v.s("content").is_some() && v.get("author").is_some_and(Value::is_object)
@@ -52,14 +53,25 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
     decorate(m, s, st);
 }
 
-/// FixImagesQuality: Discord shows its media proxy's small, compressed copy of a picture. Links to the
-/// original are used as they are.
+/// FixImagesQuality: Discord shows its media proxy's small, compressed copy of a picture. With the code in sized.rs, it uses the
+/// addresses Vencord makes: all of the picture, or at most 2000x1200 pixels of it. Without that, only links to originals
+/// are used as they are.
 pub fn picture(a: &mut Value, s: &Settings) {
     if a.s("filename").is_none() || !a.s("content_type").is_some_and(|t| t.starts_with("image/") && t != "image/gif") { return }
     let size = |k: &str| a.get(k).and_then(Value::as_u64).unwrap_or(0);
     let pixels = size("width") * size("height");
     let Some(url) = a.s("url").filter(|u| u.starts_with("https://cdn.discordapp.com/attachments/")).map(str::to_string) else { return };
-    if a.s("proxy_url").is_some() && pixels > 0 && (pixels <= 2000 * 1200 || s.original_images_in_chat) { a["proxy_url"] = url.into() }
+    let Some(proxy) = a.s("proxy_url").map(str::to_string) else { return };
+    if pixels == 0 { return }
+    if sized::ON.load(Ordering::Relaxed) && !s.original_images_in_chat && proxy.starts_with("https://media.discordapp.net/attachments/") && proxy.contains('?') {
+        if proxy.contains(sized::END) { return }
+        let less = (pixels as f64 / sized::LIMIT as f64).sqrt();
+        let part = |k: &str| (size(k) as f64 / less).round();
+        let less = if pixels > sized::LIMIT { format!("&width={}&height={}", part("width"), part("height")) } else { String::new() };
+        a["proxy_url"] = format!("{}{}{less}", proxy.trim_end_matches('&'), sized::END).into();
+        return;
+    }
+    if pixels <= sized::LIMIT || s.original_images_in_chat { a["proxy_url"] = url.into() }
 }
 
 /// An old version of a message, line by line, as text that dimmed.rs makes look like Vencord's: normal, only fainter.
@@ -216,6 +228,12 @@ mod tests {
         let fixed = |mut v: Value, all: bool| { let was = v["proxy_url"].clone(); picture(&mut v, &Settings { original_images_in_chat: all, ..Default::default() }); v["proxy_url"] != was };
         assert!(fixed(a(1000, "image/png"), false) && fixed(a(4000, "image/png"), true));
         assert!(!fixed(a(4000, "image/png"), false) && !fixed(a(10, "image/gif"), true) && !fixed(a(10, "video/mp4"), true));
+        // Like Vencord's, and only once.
+        sized::ON.store(true, Ordering::Relaxed);
+        let to = |w: u64| { let mut v = a(w, "image/png"); v["proxy_url"] = "https://media.discordapp.net/attachments/1/2/a?ex=1&".into(); for _ in 0..2 { picture(&mut v, &Settings::default()) } v["proxy_url"].as_str().unwrap().to_string() };
+        let got = (to(1000), to(4000), fixed(a(10, "image/gif"), false));
+        sized::ON.store(false, Ordering::Relaxed);
+        assert_eq!(got, ("https://media.discordapp.net/attachments/1/2/a?ex=1&animated=true".into(), "https://media.discordapp.net/attachments/1/2/a?ex=1&animated=true&width=3098&height=775".into(), false));
     }
     fn msg(id: u64, content: &str, edited: bool) -> Value {
         json!({ "id": id.to_string(), "channel_id": "9", "content": content, "author": { "id": "2", "username": "bob" }, "edited_timestamp": if edited { json!("x") } else { Value::Null }, "attachments": [], "mentions": [] })
