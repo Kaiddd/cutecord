@@ -99,7 +99,7 @@ fn nitro(b: &mut Value, channel: &str, s: &Settings, st: &State) -> bool {
     if let Some(c) = b.s("content") {
         let n = re.replace_all(c, |m: &regex::Captures| {
             let from = st.emojis.get(&m[4]);
-            let usable = if st.premium > 0 { from.is_none() || from == here || st.can(channel, EXTERNAL_EMOJIS) } else { &m[2] != "a" && here.is_some() && from == here };
+            let usable = !st.locked_emojis.contains(&m[4]) && if st.premium > 0 || st.has_role_emoji(&m[4]) { from.is_none() || from == here || st.can(channel, EXTERNAL_EMOJIS) } else { &m[2] != "a" && here.is_some() && from == here };
             if usable || !m[1].is_empty() { return m[0].to_string() }
             let all = m.get(0).unwrap();
             let l = link(&format!("https://cdn.discordapp.com/emojis/{}.{}", &m[4], if &m[2] == "a" { "gif" } else { "webp" }), s.fake_nitro_emoji_size, &m[3], s);
@@ -215,6 +215,21 @@ mod tests {
         let mut b = json!({ "content": "<a:ok:11111111111111111>" });
         message(&mut b, "2", false, &s, &st);
         assert_eq!(b["content"], "<a:ok:11111111111111111>");
+    }
+    #[test]
+    fn emojis_of_roles_are_usable_and_locked_ones_are_not() {
+        let (s, mut st) = (Settings::default(), State::default());
+        st.channel_guild.insert("2".into(), "h".into());
+        let e = |id: &str, more: Value| { let mut e = json!({ "id": id, "name": "ok", "available": true }); e.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); e };
+        let (a, b, c) = ("11111111111111111", "11111111111111112", "11111111111111113");
+        st.note_guild(&json!({ "id": "g", "emojis": [e(a, json!({ "managed": true, "roles": ["5"] })), e(b, json!({ "managed": true, "roles": ["6"] })), e(c, json!({ "available": false }))] }));
+        st.guilds.get_mut("g").unwrap().my_roles = vec!["5".into()];
+        let sent = |id: &str, st: &State| !message(&mut json!({ "content": format!("<a:ok:{id}>") }), "2", false, &s, st);
+        assert_eq!([a, b, c].map(|i| sent(i, &st)), [true, false, false]);
+        st.premium = 2;
+        assert_eq!([a, b, c].map(|i| sent(i, &st)), [true, true, false]);
+        st.note_emojis(&[e(c, json!({}))], "g");
+        assert!(sent(c, &st));
     }
     #[test]
     fn asks_before_links_without_a_picture() {
