@@ -3,7 +3,7 @@
 //! Made like that button, with the same functions of Discord's. A click on it is one of Discord's own message
 //! actions with a mark of ours; it's caught before Discord sees it and told to cutecord, which copies the file and
 //! then has the button show a check mark for two seconds.
-use crate::{launch, proxy::App, scan::{Patch, Pe}, sidebar::Extension, state::*, tools};
+use crate::{launch, app::App, scan::{Patch, Pe}, sidebar::Extension, state::*, tools};
 use anyhow::{bail, Context, Result};
 use std::{sync::{atomic::Ordering, Arc}, time::Duration};
 

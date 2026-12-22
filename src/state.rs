@@ -188,9 +188,6 @@ pub struct State {
     pub unknown_users: HashSet<String>,
     /// ValidReply: the messages that turned out to be gone.
     pub gone: HashSet<String>,
-    /// Request headers used for the few lookups cutecord makes itself. Never written anywhere.
-    pub auth: axum::http::HeaderMap,
-    pub resume_host: Option<String>,
     /// Local (ephemeral) messages cutecord made: id -> channel
     pub local: HashMap<String, String>,
 }

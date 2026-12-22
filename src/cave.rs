@@ -764,8 +764,7 @@ cute_cave_text:
 
 // In place of what makes the things below the name on a server's tooltip (rcx: for the result, whose first 8 bytes are 0 for nothing;
 // rdx: what it's made from): the same, and below that how many are online and members. The table's row for the server, with
-// a bit of its own in the id, has their icons, the text both numbers (each after its length), and after the icons whether to
-// tell that the first isn't known.
+// a bit of its own in the id, has their icons, and the text both numbers (each after its length).
 cute_cave_server:
     push rbx
     push rsi
@@ -791,13 +790,7 @@ cute_cave_server:
     jz 5f
     lea rdi, [rdi + rax + 4]
     lea r12, [r10 + 8]
-    cmp dword ptr [r10 + 24], 0
-    je 1f
-    mov dword ptr [r10 + 24], 0
-    mov r8, rsi
-    mov r9d, 1
-    call cute_cave_tell
-1:  lea rcx, [rsp + 0x40]
+    lea rcx, [rsp + 0x40]
     mov dl, 12
     call cute_cave_line
     mov r13d, 2
@@ -2306,7 +2299,6 @@ impl Table {
         let w = self.texts.put_in(id, several(&[online.map_or("?".into(), compact), compact(all)]));
         self.say(w);
         self.set(id, &[Icon { name: "disc", places: SERVER, size: 18, color: 0x45a366 }, Icon { name: "ring", places: SERVER, size: 15, color: 0x80848e }], Some(id), 0);
-        if let (None, Some(r)) = (online, self.rows.get(&id)) { self.write(self.at + r * ROW + 24, &1u32.to_le_bytes()) }
     }
     /// Notes which plugins want icons; whether that changed.
     pub fn show(&mut self, plugins: &[bool]) -> bool { let new = self.plugins != plugins; if new { self.plugins = plugins.into() } new }
@@ -2785,10 +2777,9 @@ mod tests {
         let whole = |before: &[u64], below: &[u64]| [&[2], before, &one, &one, &[9, 7, 9, 7, 3], below, &[9, 7, 9]].concat();
         // Nothing is known about it.
         assert_eq!(draw(&mut h, 0).0, [2]);
-        // Not how many are online: that's asked for once.
+        // Not how many are online.
         t.count(id, Some((None, 1234)));
-        assert_eq!(draw(&mut h, 0), (whole(&[4], &[]), vec!["?".into(), "1,234".into()], Some(vec![4321, CLICK as u64, id, 1]), 0));
-        assert_eq!(draw(&mut h, 0).0, whole(&[], &[]));
+        assert_eq!(draw(&mut h, 0), (whole(&[], &[]), vec!["?".into(), "1,234".into()], None, 0));
         // Below what Discord has there.
         t.count(id, Some((Some(56), 1234)));
         assert_eq!(draw(&mut h, 5), (whole(&[], &[7]), vec!["56".into(), "1,234".into()], None, 1));

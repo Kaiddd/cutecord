@@ -1,6 +1,6 @@
 //! ServerInfo: the dialog with a server's details, and which friends, blocked and ignored people are in it.
-use crate::{pop::{Block, Dialog, Show}, proxy::App, state::*, tools::picture};
-use serde_json::{json, Value};
+use crate::{pop::{Block, Dialog, Show}, app::App, state::*, tools::picture};
+use serde_json::Value;
 use std::collections::HashMap;
 
 /// Whom a tab is about, by Discord's relationship type. Ignoring somebody is a mark of its own.
@@ -92,12 +92,10 @@ pub async fn info(app: &App, id: &str) -> Show {
     Show::Dialog(Dialog { title: name, about, width: 800., badge, pictures: pics, tabs, ..Default::default() })
 }
 
-/// The question the client itself asks when it needs members.
-pub fn question(guild: &str, ids: &[String], nonce: &str) -> Value { json!({ "op": 8, "d": { "guild_id": guild, "user_ids": ids, "limit": 0, "presences": false, "nonce": nonce } }) }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
     fn fields_are_vencords() {
         let mut st = State::default();

@@ -1,26 +1,19 @@
-//! The loopback proxy between Discord and discord.com. Addresses carry a random key, so nothing else
-//! on this PC can use it. If anything here can't handle some traffic, that traffic passes unchanged.
-use crate::{author, codec::Codec, colors, copyfile, favorites, launch, logged, pop::{self, Answer, Show}, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, pace::{self, Pace}, settings::Settings, since, state::*, volume};
+//! What the plugins share, and what they do with what passes through Discord: its messages (`dispatch`), what the
+//! client says (`client_frame`), and its requests (`request`, `api_response`). Discord's own code connects and asks;
+//! `link.rs` only shows cutecord what's in it. If anything here can't handle something, it stays as it is.
+use crate::{author, colors, copyfile, favorites, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
 use anyhow::Result;
-use axum::{body::Body, extract::{ws::{self, WebSocket}, FromRequestParts, Request, State as Ax, WebSocketUpgrade}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}, Router};
-use bytes::Bytes;
-use reqwest::cookie::{CookieStore, Jar};
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::{collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::Duration};
+use std::{collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::Duration};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
-use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest, Message};
 
 pub struct App {
     pub settings: RwLock<Settings>,
     st: Mutex<State>,
     pub http: reqwest::Client,
-    /// Discord's cookies. The client loses some: it believes it talks to 127.0.0.1, and those are for discord.com.
-    jar: Arc<Jar>,
     pace: Pace,
-    clients: Mutex<HashMap<u64, UnboundedSender<Value>>>,
-    pub key: String,
-    pub port: u16,
+    /// The connection to the running Discord.
+    link: RwLock<Option<Arc<Link>>>,
     /// The running Discord process, 0 when there is none.
     pub pid: AtomicU32,
     /// Set when the user asks for a restart on the settings page.
@@ -64,11 +57,13 @@ pub struct App {
     pub icons: Mutex<Option<crate::cave::Table>>,
     /// Where Discord's pictures are.
     pub cdn: String,
-    api: String,
-    gateway: String,
-    /// To Discord, on the open connection, and who waits for an answer there.
-    up: Mutex<Option<UnboundedSender<Value>>>,
+    /// Who waits for members, by number.
     asked: Mutex<HashMap<String, UnboundedSender<Value>>>,
+    /// In tests: what the client would have got, and what Discord says to requests.
+    #[cfg(test)]
+    pub told: Mutex<Vec<Value>>,
+    #[cfg(test)]
+    pub discord: Mutex<Option<Box<dyn Fn(&str, &str) -> (u16, Value) + Send>>>,
 }
 
 type Shared = Arc<App>;
@@ -93,23 +88,31 @@ impl App {
         if asked && r.s("since").is_none() { return }
         self.since.lock().unwrap().set(id, r.s("since").filter(|_| asked).and_then(secs_from_iso));
     }
-    pub fn new(settings: Settings, port: u16) -> Result<Shared> {
-        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
-        let jar = Arc::new(Jar::default());
+    pub fn new(settings: Settings) -> Result<Shared> {
         Ok(Arc::new(Self {
-            pace: Default::default(), up: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
+            pace: Default::default(), link: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
             report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), copied: Default::default(), fonts: Default::default(), icons: Default::default(),
-            http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).cookie_provider(jar.clone()).build()?, jar,
-            key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
-            // Only for testing against a mock server.
-            cdn: env("CUTECORD_UPSTREAM_CDN", "https://cdn.discordapp.com"), api: env("CUTECORD_UPSTREAM_API", "https://discord.com"), gateway: env("CUTECORD_UPSTREAM_GATEWAY", "wss://gateway.discord.gg"),
+            http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
+            // Another one only for tests.
+            cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
+            #[cfg(test)] told: Default::default(), #[cfg(test)] discord: Default::default(),
         }))
     }
+    /// The running Discord, or none.
+    pub fn connect(&self, l: Option<Arc<Link>>) { *self.link.write().unwrap() = l }
+    pub fn link(&self) -> Option<Arc<Link>> { self.link.read().unwrap().clone() }
     pub fn s(&self) -> Settings { self.settings.read().unwrap_or_else(|e| e.into_inner()).clone() }
     pub fn st(&self) -> MutexGuard<'_, State> { self.st.lock().unwrap_or_else(|e| e.into_inner()) }
-    fn emit(&self, v: Value) { self.clients.lock().unwrap().retain(|_, c| c.send(v.clone()).is_ok()) }
-    fn emit_all(&self, v: impl IntoIterator<Item = Value>) { v.into_iter().for_each(|x| self.emit(x)) }
+    /// Has the client read this as if Discord had sent it. `s` is Discord's numbering, and only in its own messages.
+    fn emit(&self, v: Value) { self.emit_all([v]) }
+    fn emit_all(&self, v: impl IntoIterator<Item = Value>) {
+        let v: Vec<Value> = v.into_iter().map(|mut e| { e["s"] = Value::Null; e }).collect();
+        if v.is_empty() { return }
+        if let Some(l) = self.link() { l.send(v.iter().map(Value::to_string)) }
+        #[cfg(test)]
+        self.told.lock().unwrap().extend(v);
+    }
 
     /// Tells Discord about icons that changed, before it hears why and draws the row again.
     pub fn show_icons(&self, s: &Settings) {
@@ -138,22 +141,19 @@ impl App {
 
     /// MessageClickActions: only messages you may delete, exactly like Discord's own button.
     pub fn delete_message(self: &Arc<Self>, ch: &str, id: &str) {
-        let (g, auth) = {
+        {
             let mut st = self.st();
             let g = st.channel_guild.get(ch).cloned();
             if st.local.remove(id).is_some() || messages::dismiss(id, &mut st) {
                 drop(st);
-                self.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } }));
-                return;
+                return self.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } }));
             }
             let mine = st.messages.get(id).is_some_and(|m| m.msg["author"].s("id") == Some(&st.me));
             let manage = g.as_ref().and_then(|g| Some((g, st.guilds.get(g)?))).is_some_and(|(id, g)| g.channels.get(ch).is_some_and(|c| g.permissions(id, &st.me, c) & 1 << 13 != 0));
             if !mine && !manage { return }
-            (g, st.auth.clone())
-        };
-        let _ = g;
-        let (app, url) = (self.clone(), format!("{}/api/v9/channels/{ch}/messages/{id}", self.api));
-        self.rt.spawn(async move { if !app.pace.send(auth, || app.http.delete(&url).timeout(Duration::from_secs(10))).await.is_some_and(|r| r.0.is_success()) { eprintln!("deleting a message failed") } });
+        }
+        let (app, path) = (self.clone(), format!("/channels/{ch}/messages/{id}"));
+        self.rt.spawn(async move { if !app.ask("DELETE", &path).await.is_some_and(|r| ok(r.0)) { eprintln!("deleting a message failed") } });
     }
 
     /// RoleColorEverywhere: mentions have the colours of this server.
@@ -182,16 +182,6 @@ impl App {
         self.rt.spawn(async move {
             tokio::time::sleep(after).await;
             if let Err(e) = crate::install::launcher(&root).and_then(|l| launch::plain(&root, &l, &link)) { eprintln!("opening a channel: {e:#}") }
-        });
-    }
-    /// MemberCount: a server's tooltip is on screen, but Discord didn't say how many are online, as it does for servers that were open.
-    pub fn count_online(self: &Arc<Self>, guild: u64) {
-        let app = self.clone();
-        self.rt.spawn(async move {
-            let id = guild.to_string();
-            let Some(n) = app.lookup_json(&format!("/guilds/{id}?with_counts=true")).await.and_then(|g| g["approximate_presence_count"].as_u64()) else { return };
-            if let Some(g) = app.st().guilds.get_mut(&id).filter(|g| g.online == 0) { g.online = n }
-            app.show_icons(&app.s());
         });
     }
     /// UserVoiceShow: a click on somebody's icon goes to the channel they're in.
@@ -251,24 +241,30 @@ impl App {
         m.1 += 1;
     }
 
-    /// A read-only lookup with the account's own session.
-    async fn lookup(&self, path: &str) -> Option<(StatusCode, Value)> {
-        let (auth, url) = (self.st().auth.clone(), format!("{}/api/v9{path}", self.api));
-        self.pace.send(auth, || self.http.get(&url).timeout(Duration::from_secs(5))).await
+    /// A request of cutecord's: the client makes it like its own, with its account and its connection, one at a time.
+    async fn ask(&self, method: &str, path: &str) -> Option<(u16, Value)> {
+        let who = self.st().me.clone();
+        self.pace.send(&who, || self.fetch(method, path)).await
     }
-    pub async fn lookup_json(&self, path: &str) -> Option<Value> { self.lookup(path).await.filter(|r| r.0.is_success()).map(|r| r.1) }
+    async fn fetch(&self, method: &str, path: &str) -> Option<(u16, Value)> {
+        #[cfg(test)]
+        if let Some(d) = &*self.discord.lock().unwrap() { return Some(d(method, path)) }
+        self.link()?.fetch(method, path).await
+    }
+    pub async fn lookup_json(&self, path: &str) -> Option<Value> { self.ask("GET", path).await.filter(|r| ok(r.0)).map(|r| r.1) }
 
     /// Which of these people are members of a server, asked like the client asks.
     pub async fn members(&self, guild: &str, mut ids: Vec<String>) -> Vec<Value> {
         ids.truncate(1000);
+        let Some(link) = self.link() else { return vec![] };
         let nonce = rand::random::<u64>().to_string();
         let (tx, mut rx) = unbounded_channel();
         self.asked.lock().unwrap().insert(nonce.clone(), tx);
         let mut left = 0;
-        let up = self.up.lock().unwrap().clone();
         for c in ids.chunks(100) {
             if left > 0 { tokio::time::sleep(Duration::from_millis(500)).await }
-            if up.as_ref().is_some_and(|up| up.send(crate::server::question(guild, c, &nonce)).is_ok()) { left += 1 }
+            let c: Vec<u64> = c.iter().filter_map(|i| i.parse().ok()).collect();
+            if guild.parse().ok().and_then(|g| link.members(g, &c, &nonce)).is_some() { left += 1 }
         }
         let mut out = vec![];
         while left > 0 {
@@ -291,6 +287,7 @@ impl App {
     /// ValidUser and ValidReply: the mouse came to rest on a message. Like in Vencord, that's the only time what's
     /// missing in one is looked up, never by itself when a channel opens or a message arrives.
     pub fn rest_on(self: &Arc<Self>, ch: &str, id: &str) {
+        reacted::rest_on(self, id);
         let s = self.s();
         let (users, reply) = {
             let st = self.st();
@@ -306,10 +303,10 @@ impl App {
         let mut new = false;
         if let Some((ch, to)) = reply {
             if self.st().unknown_users.insert(to.clone()) {
-                let r = self.lookup(&format!("/channels/{ch}/messages?limit=1&around={to}")).await;
+                let r = self.ask("GET", &format!("/channels/{ch}/messages?limit=1&around={to}")).await;
                 let mut st = self.st();
                 match r {
-                    Some((c, l)) if c.is_success() => { match l.get(0).filter(|m| m.s("id") == Some(&to)) { Some(m) => st.cache_message(m), None => { st.gone.insert(to); } } new = true }
+                    Some((c, l)) if ok(c) => { match l.get(0).filter(|m| m.s("id") == Some(&to)) { Some(m) => st.cache_message(m), None => { st.gone.insert(to); } } new = true }
                     // Not for this account.
                     Some(_) => {}
                     None => { st.unknown_users.remove(&to); }
@@ -320,7 +317,7 @@ impl App {
         let mut found = vec![];
         for u in users.into_iter().take(5) {
             { let mut st = self.st(); if st.users.contains_key(&u) || !st.unknown_users.insert(u.clone()) { continue } }
-            let Some((_, v)) = self.lookup(&format!("/users/{u}")).await else { self.st().unknown_users.remove(&u); break };
+            let Some((_, v)) = self.ask("GET", &format!("/users/{u}")).await else { self.st().unknown_users.remove(&u); break };
             if v.s("username").is_some() { self.st().note_user(&v); found.push(v) }
         }
         if !found.is_empty() { if let Some(c) = self.st().messages.get_mut(id) { messages::add_mentions(&mut c.msg, &found); new = true } }
@@ -328,26 +325,7 @@ impl App {
     }
 }
 
-pub fn router(app: Shared) -> Router { Router::new().fallback(handle).with_state(app) }
-
-async fn handle(Ax(app): Ax<Shared>, req: Request) -> Response {
-    let path = req.uri().path().to_string();
-    let Some(rest) = path.strip_prefix('/').and_then(|p| p.strip_prefix(app.key.as_str())).map(str::to_string) else { return StatusCode::NOT_FOUND.into_response() };
-    if rest.starts_with("/gw") || rest.starts_with("/resume") {
-        let query = req.uri().query().unwrap_or("").to_string();
-        let host = if rest.starts_with("/resume") { app.st().resume_host.clone() } else { None }.unwrap_or_else(|| app.gateway.clone());
-        let headers = gateway_headers(req.headers());
-        let (mut parts, _) = req.into_parts();
-        return match WebSocketUpgrade::from_request_parts(&mut parts, &app).await {
-            Ok(up) => up.max_message_size(1 << 28).max_frame_size(1 << 28).on_upgrade(move |ws| async move { if let Err(e) = gateway(app, ws, host, query, headers).await { eprintln!("gateway: {e}") } }),
-            Err(e) => e.into_response(),
-        };
-    }
-    rest_call(app, rest, req).await.unwrap_or_else(|e| { eprintln!("api: {e:#}"); StatusCode::BAD_GATEWAY.into_response() })
-}
-
-fn json_response(code: StatusCode, v: &Value) -> Response { (code, [(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response() }
-fn no_content() -> Response { StatusCode::NO_CONTENT.into_response() }
+fn ok(code: u16) -> bool { (200..300).contains(&code) }
 
 /// Discord's own reporting endpoints. Matched by the last path parts, so they're caught under any API version.
 fn is_tracking(parts: &[&str]) -> bool {
@@ -367,119 +345,95 @@ fn badge_events(body: &[u8]) -> Option<Vec<u8>> {
     serde_json::to_vec(&b).ok()
 }
 
-/// What the client says when it connects to the gateway, without what belongs to the connection to cutecord.
-fn gateway_headers(h: &HeaderMap) -> HeaderMap { copy_headers(h, false).into_iter().filter_map(|(k, v)| Some((k?, v))).filter(|(k, _)| !k.as_str().starts_with("sec-websocket-")).collect() }
-
-/// The client does keep cookies that don't name a domain. Puts those in the jar too, so every request has them all.
-fn adopt(jar: &Jar, url: &reqwest::Url, theirs: Option<header::HeaderValue>) {
-    let ours = jar.cookies(url);
-    let names: Vec<&str> = ours.iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).filter_map(|c| c.trim().split('=').next()).collect();
-    for c in theirs.iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).map(str::trim) {
-        if c.split_once('=').is_some_and(|(n, _)| !names.contains(&n)) { jar.add_cookie_str(&format!("{c}; Path=/"), url) }
+impl link::Side for App {
+    fn incoming(self: &Arc<Self>, text: &[u8]) -> Option<String> {
+        let v: Value = serde_json::from_slice(text).ok()?;
+        let s = self.s();
+        let (t, before) = (v.s("t").map(str::to_string), v.clone());
+        let mut events = guarded("message", || dispatch(self, &s, v)).unwrap_or_else(|| vec![before.clone()]).into_iter();
+        let first = events.next();
+        self.emit_all(events);
+        self.show_icons(&s);
+        // From now on the client takes what cutecord has for it.
+        if let (Some("READY" | "RESUMED"), Some(l)) = (t.as_deref(), self.link()) { l.runs(t.as_deref() == Some("READY")) }
+        first.filter(|e| *e != before).map(|e| e.to_string())
     }
+    fn outgoing(self: &Arc<Self>, text: &[u8]) -> Option<String> { guarded("client", || client_frame(self, std::str::from_utf8(text).ok()?)).flatten() }
+    async fn request(self: Arc<Self>, r: Arc<link::Request>) -> Reply { request(&self, &r).await }
+    async fn response(self: Arc<Self>, r: Arc<link::Request>, body: Vec<u8>) -> Option<Vec<u8>> {
+        let (segs, query) = parts(&r.url);
+        let v: Value = serde_json::from_slice(&body).ok()?;
+        let new = api_response(&self, &self.s(), r.method, &segs, query, v.clone())?;
+        (new != v).then(|| new.to_string().into_bytes())
+    }
+    fn tick(self: &Arc<Self>) { self.show_icons(&self.s()) }
 }
 
-fn copy_headers(h: &HeaderMap, body_changed: bool) -> HeaderMap {
-    let mut o = h.clone();
-    for k in ["host", "connection", "content-length", "transfer-encoding", "keep-alive", "upgrade", "te", "accept-encoding"] { o.remove(k); }
-    // The client believes it talks to a local server; Discord expects its own origin.
-    for (k, v) in [("origin", "https://discord.com"), ("referer", "https://discord.com/channels/@me")] {
-        if o.get(k).is_some_and(|x| x.to_str().is_ok_and(|x| x.contains("127.0.0.1"))) { o.insert(k, header::HeaderValue::from_static(v)); }
-    }
-    if body_changed { o.remove("content-md5"); }
-    o
+/// The parts of a request's path after the version, and its query.
+fn parts(url: &str) -> (Vec<&str>, &str) {
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let mut l: Vec<&str> = path.split_once("/api/").map_or(path, |p| p.1).split('/').filter(|x| !x.is_empty()).collect();
+    if l.first().is_some_and(|v| v.len() > 1 && v.starts_with('v') && v[1..].bytes().all(|b| b.is_ascii_digit())) { l.remove(0); }
+    (l, query)
 }
+fn said(v: &Value) -> Reply { Reply::Local(200, v.to_string().into_bytes()) }
+const NOTHING: Reply = Reply::Local(204, vec![]);
 
-async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> {
-    let query = req.uri().query().unwrap_or("").to_string();
-    let (parts, body) = req.into_parts();
+/// A request of the client's, before it goes out.
+async fn request(app: &Shared, r: &link::Request) -> Reply {
     let s = app.s();
-    let segs: Vec<&str> = rest.split('/').filter(|x| !x.is_empty()).skip_while(|x| *x == "api").collect();
-    let segs = match segs.split_first() { Some((v, r)) if v.starts_with('v') && v[1..].bytes().all(|b| b.is_ascii_digit()) => r, _ => &segs[..] };
-    let method = parts.method.clone();
-    let badges = s.plugins.no_track && s.allow_badge_tracking && segs == ["science"];
-    if s.plugins.no_track && is_tracking(segs) && !badges { return Ok(no_content()) }
-
-    if parts.headers.contains_key(header::AUTHORIZATION) {
-        app.st().auth = pace::own_headers(&copy_headers(&parts.headers, false));
+    let (segs, _) = parts(&r.url);
+    let (method, segs) = (r.method, &segs[..]);
+    if s.plugins.no_track && is_tracking(segs) {
+        if !s.allow_badge_tracking || segs != ["science"] { return NOTHING }
+        return badge_events(&r.body).map_or(NOTHING, |b| Reply::Change(b, false));
     }
 
     // Channels and messages that only exist here, or that Discord would refuse.
     if let ["channels", ch, tail @ ..] = segs {
-        let local = { let mut st = app.st(); if method == Method::GET && tail == ["messages"] { channels::local_history(ch, &s, &mut st) } else { None } };
-        if let Some(mut v) = local { { let mut st = app.st(); rewrite(&mut v, &s, &mut st, None); } return Ok(json_response(StatusCode::OK, &v)) }
-        let blocked = { let st = app.st(); s.plugins.show_hidden_channels && st.hidden.contains(*ch) };
-        if blocked { return Ok(if method == Method::GET { json_response(StatusCode::OK, &json!([])) } else { no_content() }) }
+        let mut st = app.st();
+        if let Some(mut v) = (method == "GET" && tail == ["messages"]).then(|| channels::local_history(ch, &s, &mut st)).flatten() { rewrite(&mut v, &s, &mut st, None); return said(&v) }
+        if s.plugins.show_hidden_channels && st.hidden.contains(*ch) { return if method == "GET" { said(&json!([])) } else { NOTHING } }
         if let ["messages", id, more @ ..] = tail {
-            let mut st = app.st();
-            if st.local.contains_key(*id) { return Ok(no_content()) }
-            if method == Method::DELETE && more.is_empty() && messages::dismiss(id, &mut st) {
+            if st.local.contains_key(*id) { return NOTHING }
+            if method == "DELETE" && more.is_empty() && messages::dismiss(id, &mut st) {
                 let g = st.channel_guild.get(*ch).cloned();
                 drop(st);
                 app.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } }));
-                return Ok(no_content());
+                return NOTHING;
             }
         }
     }
 
-    let mut bytes = axum::body::to_bytes(body, 1 << 30).await?;
-    let mut changed = false;
-    if badges { let Some(b) = badge_events(&bytes) else { return Ok(no_content()) }; bytes = b.into(); changed = true }
-    if let (["users", "@me", "settings-proto", "2"], &Method::PATCH) = (segs, &method) { if let Ok(b) = serde_json::from_slice::<Value>(&bytes) { app.note_favorites(&b["settings"], false) } }
-    match segs {
-        ["channels", ch, "messages"] | ["channels", ch, "messages", _] if method == Method::POST || method == Method::PATCH => {
-            if let Ok(mut b) = serde_json::from_slice::<Value>(&bytes) {
-                let before = b.clone();
-                let mut fake = outgoing::message(&mut b, ch, method == Method::PATCH, &s, &app.st());
-                if s.plugins.fake_nitro && s.fake_nitro_stickers && method == Method::POST {
-                    app.note_stickers(&b).await;
-                    fake |= outgoing::stickers(&mut b, ch, &s, &app.st());
-                }
-                let ask = fake && !s.fake_nitro_no_embed_check && !app.st().can(ch, EMBED_LINKS);
-                // Discord's own answer to a message that isn't allowed: the text stays, marked as not sent.
-                if ask && !anyway(&app).await { return Ok(json_response(StatusCode::FORBIDDEN, &json!({ "message": "Missing Permissions", "code": 50013 }))) }
-                if b != before { bytes = serde_json::to_vec(&b)?.into(); changed = true }
+    let Ok(mut b) = serde_json::from_slice::<Value>(&r.body) else { return Reply::Pass(true) };
+    let before = b.clone();
+    match (method, segs) {
+        ("POST" | "PATCH", ["channels", ch, "messages"] | ["channels", ch, "messages", _]) => {
+            let mut fake = outgoing::message(&mut b, ch, method == "PATCH", &s, &app.st());
+            if s.plugins.fake_nitro && s.fake_nitro_stickers && method == "POST" {
+                app.note_stickers(&b).await;
+                fake |= outgoing::stickers(&mut b, ch, &s, &app.st());
             }
+            let ask = fake && !s.fake_nitro_no_embed_check && !app.st().can(ch, EMBED_LINKS);
+            // Discord's own answer to a message that isn't allowed: the text stays, marked as not sent.
+            if ask && !anyway(app).await { return Reply::Local(403, json!({ "message": "Missing Permissions", "code": 50013 }).to_string().into_bytes()) }
         }
-        ["users", "@me", "settings-proto", _] if method == Method::PATCH && s.plugins.volume_booster => {
-            if let Ok(mut b) = serde_json::from_slice::<Value>(&bytes) {
+        ("PATCH", ["users", "@me", "settings-proto", n]) => {
+            if *n == "2" { app.note_favorites(&b["settings"], false) }
+            if s.plugins.volume_booster {
                 let mut now = app.settings.write().unwrap();
-                let (before, by) = (now.boosted_volumes.clone(), now.volume_multiplier);
-                if volume::outgoing(&mut b["settings"], &mut now.boosted_volumes, by) { bytes = serde_json::to_vec(&b)?.into(); changed = true }
-                if now.boosted_volumes != before { now.save() }
+                let (volumes, by) = (now.boosted_volumes.clone(), now.volume_multiplier);
+                volume::outgoing(&mut b["settings"], &mut now.boosted_volumes, by);
+                if now.boosted_volumes != volumes { now.save() }
             }
         }
-        ["guilds", _, "members", u] if method == Method::PATCH => {
-            if let Ok(mut b) = serde_json::from_slice::<Value>(&bytes) {
-                let name = app.st().users.get(*u).map(|u| u.username.clone());
-                if let (true, Some(n), Some(name)) = (app.st().names_everywhere, b.s("nick"), name) { let n = people::without_username(n, &name, &s); b["nick"] = n.into(); bytes = serde_json::to_vec(&b)?.into(); changed = true }
-            }
+        ("PATCH", ["guilds", _, "members", u]) => {
+            let name = app.st().users.get(*u).map(|u| u.username.clone());
+            if let (true, Some(n), Some(name)) = (app.st().names_everywhere, b.s("nick"), name) { let n = people::without_username(n, &name, &s); b["nick"] = n.into() }
         }
         _ => {}
     }
-
-    let url = format!("{}{rest}{}{query}", app.api, if query.is_empty() { "" } else { "?" });
-    let url = reqwest::Url::parse(&url)?;
-    let mut headers = copy_headers(&parts.headers, changed);
-    adopt(&app.jar, &url, headers.remove(header::COOKIE));
-    let up = app.http.request(method.clone(), url).headers(headers).body(bytes).send().await?;
-    let status = up.status();
-    let mut headers = up.headers().clone();
-    for k in ["content-encoding", "content-length", "transfer-encoding", "connection"] { headers.remove(k); }
-    let is_json = headers.get(header::CONTENT_TYPE).is_some_and(|c| c.to_str().is_ok_and(|c| c.contains("json")));
-    if !is_json || !status.is_success() {
-        let mut r = Response::new(Body::from_stream(up.bytes_stream()));
-        *r.status_mut() = status; *r.headers_mut() = headers;
-        return Ok(r);
-    }
-    let raw = up.bytes().await?;
-    let out = match serde_json::from_slice::<Value>(&raw) {
-        Ok(v) => { let segs: Vec<String> = segs.iter().map(|x| x.to_string()).collect(); api_response(&app, &s, &method, &segs, &query, v).map_or(raw, |v| Bytes::from(v.to_string())) }
-        Err(_) => raw,
-    };
-    let mut r = Response::new(Body::from(out));
-    *r.status_mut() = status; *r.headers_mut() = headers;
-    Ok(r)
+    if b == before { Reply::Pass(true) } else { Reply::Change(b.to_string().into_bytes(), true) }
 }
 
 /// FakeNitro: asks whether to send links that won't show a picture. Closing the dialog is a no.
@@ -498,16 +452,15 @@ fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| eprintln!("{what}: a plugin failed; passing it through unchanged")).ok()
 }
 
-fn api_response(app: &App, s: &Settings, method: &Method, segs: &[String], query: &str, mut v: Value) -> Option<Value> {
-    let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
-    if let (&Method::GET, ["channels", ch, "messages"], true) = (method, &segs[..], s.plugins.message_logger) { messages::history(&mut v, ch, query, &app.st()) }
-    if let ["users", "@me", "settings-proto", "2"] = segs[..] { app.note_favorites(&v["settings"], method == Method::GET) }
+fn api_response(app: &App, s: &Settings, method: &str, segs: &[&str], query: &str, mut v: Value) -> Option<Value> {
+    if let ("GET", ["channels", ch, "messages"], true) = (method, segs, s.plugins.message_logger) { messages::history(&mut v, ch, query, &app.st()) }
+    if let ["users", "@me", "settings-proto", "2"] = segs { app.note_favorites(&v["settings"], method == "GET") }
     guarded("api", || {
         let mut st = app.st();
-        if let (["channels", ch, "messages"], &Method::GET) = (&segs[..], method) { st.screen = st.channel_guild.get(*ch).cloned().unwrap_or_default(); st.dm = st.dms.contains(*ch) }
+        if let (["channels", ch, "messages"], "GET") = (segs, method) { st.screen = st.channel_guild.get(*ch).cloned().unwrap_or_default(); st.dm = st.dms.contains(*ch) }
         rewrite(&mut v, s, &mut st, None);
         app.recolor(&mut st);
-        match &segs[..] {
+        match segs {
             ["users", id, "profile"] => badges::profile(&mut v, id),
             ["users", "@me", "settings-proto", ..] if s.plugins.volume_booster => volume::incoming(&mut v["settings"], &app.s().boosted_volumes),
             _ => {}
@@ -516,77 +469,7 @@ fn api_response(app: &App, s: &Settings, method: &Method, segs: &[String], query
     })
 }
 
-// ---- gateway ----
-
-async fn gateway(app: Shared, client: WebSocket, host: String, query: String, headers: HeaderMap) -> Result<()> {
-    let q = |k: &str| query.split('&').find_map(|p| p.strip_prefix(k)?.strip_prefix('=')).map(str::to_string);
-    let compress = q("compress");
-    let json_wire = q("encoding").is_none_or(|e| e == "json");
-    let mut codec = Codec::new(compress.as_deref());
-    if !json_wire || codec.is_err() { eprintln!("gateway: unknown wire format ({query}); plugins that need live data are off") }
-    let transparent = !json_wire || codec.is_err();
-
-    let mut req = format!("{host}/?{query}").into_client_request()?;
-    req.headers_mut().extend(headers);
-    let cfg = tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(1 << 28)).max_frame_size(Some(1 << 28));
-    let (up, _) = tokio_tungstenite::connect_async_with_config(req, Some(cfg), false).await?;
-    let ((mut up_tx, mut up_rx), (mut cl_tx, mut cl_rx)) = (up.split(), client.split());
-
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let (tx, mut injected) = unbounded_channel::<Value>();
-    let (ask, mut asked) = unbounded_channel::<Value>();
-    if !transparent { *app.up.lock().unwrap() = Some(ask) }
-    app.clients.lock().unwrap().insert(id, tx);
-    let mut tick = tokio::time::interval(Duration::from_secs(2));
-    let mut ready = false;
-    let mut waiting: Vec<Value> = vec![];
-
-    let r: Result<()> = async { loop { tokio::select! {
-        m = up_rx.next() => {
-            let Some(m) = m else { break };
-            let data = match m? {
-                Message::Binary(b) => b, Message::Text(t) => Bytes::from(t),
-                Message::Close(c) => { let c = c.map(|c| ws::CloseFrame { code: c.code.into(), reason: c.reason.as_str().into() }); cl_tx.send(ws::Message::Close(c)).await.ok(); break }
-                Message::Ping(p) => { up_tx.send(Message::Pong(p)).await?; continue }
-                _ => continue,
-            };
-            if transparent { cl_tx.send(ws::Message::Binary(data)).await?; continue }
-            let codec = codec.as_mut().unwrap();
-            let Some(plain) = codec.inflate(&data)? else { continue };
-            let events = match serde_json::from_slice::<Value>(&plain) {
-                Ok(v) => { let s = app.s(); if matches!(v.s("t"), Some("READY" | "RESUMED")) { ready = true } let keep = v.clone(); let e = guarded("gateway", || dispatch(&app, &s, v)).unwrap_or_else(|| vec![keep]); app.show_icons(&s); e }
-                Err(_) => { send(&mut cl_tx, codec, &plain).await?; continue }
-            };
-            for e in events { send(&mut cl_tx, codec, e.to_string().as_bytes()).await?; }
-            if ready { for e in waiting.drain(..) { send(&mut cl_tx, codec, e.to_string().as_bytes()).await?; } }
-        }
-        Some(mut e) = injected.recv() => {
-            if transparent { continue }
-            // `s` is Discord's numbering; the client only reads it from Discord's own events.
-            e["s"] = Value::Null;
-            if ready { send(&mut cl_tx, codec.as_mut().unwrap(), e.to_string().as_bytes()).await? } else { waiting.push(e) }
-        }
-        Some(q) = asked.recv() => if ready { up_tx.send(Message::Text(q.to_string().into())).await? },
-        m = cl_rx.next() => {
-            let Some(Ok(m)) = m else { break };
-            match m {
-                ws::Message::Text(t) => { let t = client_frame(&app, t.as_str()).unwrap_or_else(|| t.to_string()); up_tx.send(Message::Text(t.into())).await? }
-                ws::Message::Binary(b) => up_tx.send(Message::Binary(b)).await?,
-                ws::Message::Close(c) => { let c = c.map(|c| tungstenite::protocol::CloseFrame { code: c.code.into(), reason: c.reason.as_str().into() }); up_tx.send(Message::Close(c)).await.ok(); break }
-                _ => {}
-            }
-        }
-        _ = tick.tick() => { let s = app.s(); app.show_icons(&s) }
-    } } Ok(()) }.await;
-    app.clients.lock().unwrap().remove(&id);
-    r
-}
-
-async fn send(tx: &mut (impl SinkExt<ws::Message, Error = axum::Error> + Unpin), codec: &mut Codec, plain: &[u8]) -> Result<()> {
-    let m = if codec.is_plain() { ws::Message::Text(std::str::from_utf8(plain)?.into()) } else { ws::Message::Binary(codec.deflate(plain)?.into()) };
-    Ok(tx.send(m).await?)
-}
+// ---- the connection ----
 
 /// What the client tells Discord. `None` means "send it as it was".
 fn client_frame(app: &App, text: &str) -> Option<String> {
@@ -594,12 +477,18 @@ fn client_frame(app: &App, text: &str) -> Option<String> {
     match v["op"].as_u64()? {
         // The client offers its cached servers so Discord can send only differences. The plugins need
         // the whole thing, and the cache holds rewritten data, so ask for everything, like a client without a cache.
-        2 => { let c = v.get_mut("d")?.get_mut("client_state")?; c["guild_versions"] = json!({}); Some(v.to_string()) }
+        2 => {
+            if let Some(l) = app.link() { l.logs_in() }
+            let c = v.get_mut("d")?.get_mut("client_state")?;
+            c["guild_versions"] = json!({});
+            Some(v.to_string())
+        }
         14 | 36 | 37 => {
             let mut st = app.st();
             if let Some((g, _)) = v["d"]["subscriptions"].as_object().and_then(|s| s.iter().find(|(_, x)| x["channels"].as_object().is_some_and(|c| !c.is_empty()))) { st.subscribed = Some(g.clone()); st.dm = false; app.on_screen(Some(g.clone()), &mut st) }
+            let before = v.clone();
             channels::strip_hidden(v.get_mut("d")?, &st);
-            Some(v.to_string())
+            (v != before).then(|| v.to_string())
         }
         _ => None,
     }
@@ -619,10 +508,10 @@ fn pretend(app: &App, s: &Settings, st: &State, user: &mut Value) {
 }
 
 fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
-    let (users, auth) = (std::mem::take(&mut st.users), std::mem::take(&mut st.auth));
+    let users = std::mem::take(&mut st.users);
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, shown: old.shown, auth, open: old.open, red: old.red, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
+    *st = State { users, shown: old.shown, open: old.open, red: old.red, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
@@ -632,7 +521,6 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     for id in std::mem::take(&mut st.nicknames).into_keys() { st.renamed.insert(id); }
     for r in d.list("relationships") { st.note_relation(r); app.request(r) }
     st.dms = d.list("private_channels").iter().filter_map(|c| c.s("id").map(Into::into)).collect();
-    if let Some(u) = d.s("resume_gateway_url") { st.resume_host = Some(u.trim_end_matches('/').into()); d["resume_gateway_url"] = format!("ws://127.0.0.1:{}/{}/resume", app.port, app.key).into() }
     let mine: Vec<Vec<String>> = d.list("merged_members").iter().map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).map(role_ids).unwrap_or_default()).collect();
     if let Some(gs) = d.get_mut("guilds").and_then(Value::as_array_mut) {
         for (i, g) in gs.iter_mut().enumerate() {
@@ -654,8 +542,8 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
 fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
     if v["op"] != 0 { return vec![v] }
     let t = v.s("t").unwrap_or("").to_string();
-    // An answer to cutecord, which the client never asked for.
-    if t == "GUILD_MEMBERS_CHUNK" { if let Some(tx) = v["d"].s("nonce").and_then(|n| app.asked.lock().unwrap().get(n).cloned()) { let _ = tx.send(v["d"].take()); return vec![] } }
+    // An answer to a question of cutecord's. The client can use it too.
+    if t == "GUILD_MEMBERS_CHUNK" { if let Some(tx) = v["d"].s("nonce").and_then(|n| app.asked.lock().unwrap().get(n).cloned()) { let _ = tx.send(v["d"].clone()); } }
     if let Some(by) = match t.as_str() { "MESSAGE_REACTION_ADD" => Some(1), "MESSAGE_REACTION_REMOVE" => Some(-1), "MESSAGE_REACTION_REMOVE_ALL" | "MESSAGE_REACTION_REMOVE_EMOJI" => Some(0), _ => None } {
         { let mut st = app.st(); st.note_user(&v["d"]["member"]["user"]); st.react(&v["d"], by); }
         reacted::changed(app, &v["d"], by);
@@ -767,70 +655,102 @@ mod tests {
         assert_eq!(out, json!({ "token": "t", "events": [game, sent] }));
         assert!(badge_events(br#"{"events":[{"type":"channel_opened"}]}"#).is_none() && badge_events(b"\x1f\x8b").is_none());
     }
-    #[test]
-    fn the_gateway_hears_what_the_client_said() {
-        let l = [("user-agent", "Discord"), ("origin", "http://127.0.0.1:5"), ("x-new", "1"), ("host", "127.0.0.1:5"), ("upgrade", "websocket"), ("connection", "Upgrade"), ("sec-websocket-key", "k"), ("sec-websocket-version", "13")];
-        let h = |l: &[(&'static str, &'static str)]| l.iter().map(|(k, v)| (header::HeaderName::from_static(k), header::HeaderValue::from_static(v))).collect::<HeaderMap>();
-        assert_eq!(gateway_headers(&h(&l)), h(&[("user-agent", "Discord"), ("origin", "https://discord.com"), ("x-new", "1")]));
-    }
-    /// Through the proxy to a stand-in for discord.com, which notes the path and headers of what it gets.
+    fn req(method: &'static str, path: &str, body: Value) -> Arc<link::Request> { Arc::new(link::Request { method, url: format!("https://discord.com/api/v9{path}"), body: if body.is_null() { vec![] } else { body.to_string().into_bytes() } }) }
+    fn quiet() -> Settings { Settings { plugins: crate::settings::Plugins { keep_current_channel: false, ..Default::default() }, ..Default::default() } }
+    /// The client loads messages, then the mouse rests on one. Notes what's asked in Discord's name.
     #[tokio::test]
     async fn nothing_is_looked_up_before_the_mouse_rests_on_it() {
+        use link::Side;
         const WHO: &str = "123456789012345678";
         const MISSING: &str = "223456789012345678";
-        let seen: Arc<Mutex<Vec<(String, HeaderMap)>>> = Default::default();
+        let m = |id: &str| json!({ "id": id, "channel_id": "9", "content": format!("<@{WHO}>"), "author": { "id": "2", "username": "bob" }, "mentions": [] });
+        let app = App::new(quiet()).unwrap();
+        app.st().me = "1".into();
+        let seen: Arc<Mutex<Vec<String>>> = Default::default();
         let log = seen.clone();
-        let discord = Router::new().fallback(move |r: Request| { let log = log.clone(); async move {
-            let at = r.uri().to_string();
-            log.lock().unwrap().push((at.clone(), r.headers().clone()));
-            let m = |id: &str| json!({ "id": id, "channel_id": "9", "content": format!("<@{WHO}>"), "author": { "id": "2", "username": "bob" }, "mentions": [] });
-            let v = if at.contains("around=") { json!([m(MISSING)]) } else if at.contains("/users/") { json!({ "id": WHO, "username": "ann" }) }
-                else { let mut a = m("5"); a["type"] = 19.into(); a["message_reference"] = json!({ "message_id": MISSING, "channel_id": "9" }); json!([a]) };
-            ([(header::SET_COOKIE, "wide=1; Path=/; Domain=.discord.com"), (header::CONTENT_TYPE, "application/json")], v.to_string()).into_response()
-        } });
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let at = l.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(l, discord).await.unwrap() });
-        let mut app = App::new(Settings { plugins: crate::settings::Plugins { keep_current_channel: false, ..Default::default() }, ..Default::default() }, 1).unwrap();
-        let a = Arc::get_mut(&mut app).unwrap();
-        a.api = format!("http://discord.com:{}", at.port());
-        a.http = reqwest::Client::builder().no_proxy().resolve("discord.com", at).cookie_provider(a.jar.clone()).build().unwrap();
-        let (tx, mut told) = unbounded_channel();
-        app.clients.lock().unwrap().insert(0, tx);
-        let page = || async {
-            let r = Request::builder().uri("/api/v9/channels/9/messages?limit=50").header("authorization", "t").header("origin", "http://127.0.0.1:1").header("x-installation-id", "i").header("cookie", "narrow=2").header("x-captcha-key", "k").body(Body::empty()).unwrap();
-            let r = rest_call(app.clone(), "/api/v9/channels/9/messages".into(), r).await.unwrap();
-            serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap()
-        };
-        assert!(page().await[0].get("referenced_message").is_none());
-        dispatch(&app, &app.s(), json!({ "op": 0, "t": "MESSAGE_CREATE", "d": { "id": "6", "channel_id": "9", "content": format!("<@{WHO}>"), "author": { "id": "2", "username": "bob" }, "mentions": [] } }));
-        page().await;
+        *app.discord.lock().unwrap() = Some(Box::new(move |how, at| {
+            log.lock().unwrap().push(format!("{how} {at}"));
+            (200, if at.contains("around=") { json!([m(MISSING)]) } else { json!({ "id": WHO, "username": "ann" }) })
+        }));
+        let r = req("GET", "/channels/9/messages?limit=50", Value::Null);
+        assert!(matches!(app.clone().request(r.clone()).await, Reply::Pass(true)));
+        let mut a = m("5");
+        a["type"] = 19.into();
+        a["message_reference"] = json!({ "message_id": MISSING, "channel_id": "9" });
+        app.clone().response(r, json!([a]).to_string().into_bytes()).await;
+        let mut b = m("6");
+        b["type"] = 0.into();
+        dispatch(&app, &app.s(), json!({ "op": 0, "t": "MESSAGE_CREATE", "d": b }));
         tokio::time::sleep(Duration::from_millis(500)).await;
-        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert!(seen.lock().unwrap().is_empty());
         // Twice, as when the mouse comes back before there's an answer.
         for _ in 0..2 { app.rest_on("9", "5") }
         // One may be told before the other is done.
-        let m = tokio::time::timeout(Duration::from_secs(5), async { loop { let m = told.recv().await.unwrap(); if !m["d"].list("mentions").is_empty() { break m } } }).await.unwrap();
-        assert_eq!((&m["t"], &m["d"]["mentions"][0]["username"], &m["d"]["referenced_message"]["id"]), (&json!("MESSAGE_UPDATE"), &json!("ann"), &json!(MISSING)));
+        let told = tokio::time::timeout(Duration::from_secs(5), async { loop {
+            if let Some(m) = app.told.lock().unwrap().iter().find(|m| !m["d"].list("mentions").is_empty()) { break m.clone() }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        } }).await.unwrap();
+        assert_eq!((&told["t"], &told["s"], &told["d"]["mentions"][0]["username"], &told["d"]["referenced_message"]["id"]), (&json!("MESSAGE_UPDATE"), &Value::Null, &json!("ann"), &json!(MISSING)));
         for i in ["5", "6", "7"] { app.rest_on("9", i) }
         tokio::time::sleep(Duration::from_millis(700)).await;
-        let seen = seen.lock().unwrap();
-        let paths: Vec<_> = seen.iter().map(|s| s.0.as_str()).collect();
-        assert_eq!(paths[2..], [format!("/api/v9/channels/9/messages?limit=1&around={MISSING}"), format!("/api/v9/users/{WHO}")]);
-        let has = |i: usize, k: &str| seen[i].1.get(k).map_or("", |v| v.to_str().unwrap()).to_string();
-        let cookies = |i| { let mut c: Vec<_> = has(i, "cookie").split("; ").map(str::to_string).collect(); c.sort(); c };
-        assert_eq!((cookies(0), cookies(1)), (vec!["narrow=2".to_string()], vec!["narrow=2".to_string(), "wide=1".into()]));
-        // cutecord's own look like the client's, without what was only for that one.
-        for i in [2, 3] { assert_eq!((cookies(i), has(i, "authorization"), has(i, "origin"), has(i, "x-installation-id"), has(i, "x-captcha-key")), (cookies(1), "t".into(), "https://discord.com".into(), "i".into(), String::new())) }
+        assert_eq!(*seen.lock().unwrap(), [format!("GET /channels/9/messages?limit=1&around={MISSING}"), format!("GET /users/{WHO}")]);
+    }
+    #[test]
+    fn requests_are_told_apart_by_path() {
+        assert_eq!(parts("https://discord.com/api/v9/channels/9/messages?limit=50"), (vec!["channels", "9", "messages"], "limit=50"));
+        assert_eq!(parts("https://discord.com/api/voice/regions"), (vec!["voice", "regions"], ""));
+        assert_eq!(parts("https://discord.com/api/v10/science"), (vec!["science"], ""));
+    }
+    /// Only what a plugin is for differs from what the client does without cutecord.
+    #[tokio::test]
+    async fn requests_stay_the_clients_own() {
+        use link::Side;
+        let app = App::new(quiet()).unwrap();
+        let ask = |m, p: &str, b| app.clone().request(req(m, p, b));
+        let same = |r: Reply| matches!(r, Reply::Pass(_));
+        for (m, p, b) in [("GET", "/users/@me/settings-proto/1", Value::Null), ("POST", "/channels/9/messages", json!({ "content": "hi", "nonce": "1", "tts": false })), ("DELETE", "/channels/9/messages/5", Value::Null), ("POST", "/channels/9/typing", Value::Null), ("PATCH", "/guilds/3/members/4", json!({ "nick": "x" })), ("PUT", "/channels/9/messages/5/reactions/a/@me", Value::Null)] {
+            assert!(same(ask(m, p, b).await), "{m} {p}");
+        }
+        // A body that isn't JSON.
+        assert!(same(app.clone().request(Arc::new(link::Request { method: "POST", url: "https://discord.com/api/v9/channels/9/messages".into(), body: vec![0x1f, 0x8b] })).await));
+        // NoTrack.
+        assert!(matches!(ask("POST", "/science", json!({ "events": [{ "type": "channel_opened" }] })).await, Reply::Local(204, _)));
+        app.settings.write().unwrap().plugins.no_track = false;
+        assert!(same(ask("POST", "/science", json!({ "events": [{ "type": "channel_opened" }] })).await));
+        // What only exists here never reaches Discord.
+        app.settings.write().unwrap().plugins.show_hidden_channels = true;
+        app.st().hidden.insert("7".into());
+        assert!(matches!(ask("GET", "/channels/7/messages?limit=50", Value::Null).await, Reply::Local(200, b) if b.starts_with(b"[")));
+        assert!(matches!(ask("POST", "/channels/7/typing", Value::Null).await, Reply::Local(204, _)));
+        app.st().cache_message(&json!({ "id": "5", "channel_id": "9", "content": "hey", "author": { "id": "2", "username": "bob" } }));
+        dispatch(&app, &app.s(), json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": "5", "channel_id": "9" } }));
+        assert!(matches!(ask("DELETE", "/channels/9/messages/5", Value::Null).await, Reply::Local(204, _)));
+        assert_eq!(app.told.lock().unwrap().last().unwrap()["t"], "MESSAGE_DELETE");
+    }
+    #[tokio::test]
+    async fn messages_only_change_when_a_plugin_changes_them() {
+        use link::Side;
+        let app = App::new(quiet()).unwrap();
+        for v in [json!({ "op": 11 }), json!({ "op": 10, "d": { "heartbeat_interval": 41250 } }), json!({ "op": 0, "s": 5, "t": "SOMETHING_NEW", "d": { "a": [1, 2.5, "x"] } })] { assert_eq!(app.incoming(v.to_string().as_bytes()), None, "{v}") }
+        assert!(app.incoming(b"not json").is_none() && app.outgoing(b"not json").is_none() && app.outgoing(br#"{"op":1,"d":5}"#).is_none());
+        // An answer to cutecord's own question reaches both.
+        let (tx, mut rx) = unbounded_channel();
+        app.asked.lock().unwrap().insert("77".into(), tx);
+        let chunk = json!({ "op": 0, "s": 6, "t": "GUILD_MEMBERS_CHUNK", "d": { "guild_id": "3", "members": [], "nonce": "77", "chunk_index": 0, "chunk_count": 1 } });
+        assert_eq!(app.incoming(chunk.to_string().as_bytes()), None);
+        assert_eq!(rx.try_recv().unwrap(), chunk["d"]);
+        // The first login asks for everything, as without a cache.
+        let l = app.outgoing(json!({ "op": 2, "d": { "token": "t", "properties": { "a": 1 }, "client_state": { "guild_versions": { "3": 1 } } } }).to_string().as_bytes()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&l).unwrap(), json!({ "op": 2, "d": { "token": "t", "properties": { "a": 1 }, "client_state": { "guild_versions": {} } } }));
     }
     #[tokio::test]
     async fn ready_and_delete_flow() {
-        let app = App::new(Settings { plugins: crate::settings::Plugins { experiments: true, keep_current_channel: false, ..Default::default() }, ..Default::default() }, 1).unwrap();
+        let app = App::new(Settings { plugins: crate::settings::Plugins { experiments: true, keep_current_channel: false, ..Default::default() }, ..Default::default() }).unwrap();
         let s = app.s();
         let r = dispatch(&app, &s, json!({ "op": 0, "s": 1, "t": "READY", "d": { "user": { "id": "1", "username": "me", "premium_type": 0, "flags": 0 }, "users": [{ "id": "2", "username": "bob" }], "resume_gateway_url": "wss://x.discord.gg", "guilds": [{ "id": "175928847299117063", "roles": [], "channels": [], "properties": { "owner_id": "2" }, "member_count": 3 }], "merged_members": [[{ "user_id": "1", "roles": ["8"] }, { "user_id": "2", "nick": "B" }]] } }));
         let d = &r[0]["d"];
         assert_eq!((&d["user"]["premium_type"], &d["user"]["flags"]), (&json!(2), &json!(1)));
-        assert!(d.s("resume_gateway_url").unwrap().starts_with("ws://127.0.0.1:1/") && d["merged_members"][0][1]["nick"] == "B");
+        assert!(d["resume_gateway_url"] == "wss://x.discord.gg" && d["merged_members"][0][1]["nick"] == "B");
         assert_eq!(app.st().premium, 0);
         let m = json!({ "id": "9", "channel_id": "3", "content": "hey", "author": { "id": "2", "username": "bob" }, "mentions": [] });
         dispatch(&app, &s, json!({ "op": 0, "s": 2, "t": "MESSAGE_CREATE", "d": m }));

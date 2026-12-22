@@ -2,7 +2,7 @@
 //!
 //! What a menu belongs to comes from Discord's accessibility tree: messages carry their id, people and
 //! servers are found by the name they're shown under. If that isn't certain, nothing is added.
-use crate::{draw::Picture, pop::{Block, Dialog, Press, Show}, proxy::App, settings::Settings, state::*};
+use crate::{draw::Picture, pop::{Block, Dialog, Press, Show}, app::App, settings::Settings, state::*};
 use bytes::Bytes;
 use serde_json::Value;
 use std::{sync::{atomic::Ordering, Arc}, time::Duration};

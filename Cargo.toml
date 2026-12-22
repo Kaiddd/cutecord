@@ -8,22 +8,18 @@ description = "Vencord-inspired client mod for Discord's native (Project Phoenix
 
 [dependencies]
 anyhow = "1"
-axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 bytes = "1"
-flate2 = "1"
 futures-util = "0.3"
 memchr = "2"
 memmap2 = "0.9"
 rand = "0.9"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "gzip", "brotli", "deflate", "zstd", "stream", "json", "cookies"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
-tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 toml = "0.9"
-zstd = "0.13"
 windows-numerics = "0.3"
 windows = { version = "0.62", features = [
   "Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging",

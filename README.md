@@ -25,6 +25,8 @@ CallTimer, ColorSighted, CopyFileContents, CopyUserURLs, DisableCallIdle, Disabl
 
 It's early: some plugins don't look like Vencord's yet, and a Discord update can switch some off until cutecord catches up.
 
+The latest version works inside Discord's own connection instead of in front of it. It passes its tests, but nobody has used it in a live client yet.
+
 ## Is it safe?
 
 Client mods are against Discord's Terms of Service and can get your account banned. Use cutecord at your own risk.

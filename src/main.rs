@@ -1,7 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+mod app;
 mod author;
 mod cave;
-mod codec;
 mod copyfile;
 #[allow(dead_code)]
 mod inside;
@@ -17,7 +17,6 @@ mod pace;
 mod page;
 mod pop;
 mod plugins;
-mod proxy;
 mod reacted;
 mod reply;
 mod room;
@@ -55,10 +54,14 @@ fn find_client(root: &Path) -> Result<PathBuf> {
 /// What was found in this Discord version, for the Patch Helper page: what, and how many or why not.
 pub type Report = Vec<(String, std::result::Result<usize, String>)>;
 
-fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<scan::Patch>, Option<sidebar::Extension>, Option<room::Room>, Option<cave::Cave>, Report)> {
+fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<scan::Patch>, Option<sidebar::Extension>, Option<room::Room>, Option<cave::Cave>, Option<(sidebar::Extension, Option<usize>)>, Report)> {
     let pe = scan::Pe::open(exe)?;
-    let mut p = vec![pe.endpoint_override_patch()?];
-    let mut report: Report = vec![("Connection".into(), Ok(1))];
+    let (mut p, mut report) = (vec![], Report::new());
+    // Everything that needs to know what's going on in Discord goes through this.
+    let link = match if safe::allowed() { link::find(&pe) } else { Err(anyhow::anyhow!(safe::WHY)) } {
+        Ok(x) => { report.push(("Connection".into(), Ok(x.0.changes()))); Some(x) }
+        Err(e) => { eprintln!("skipped: {e:#}"); report.push(("Connection".into(), Err(format!("{e:#}")))); None }
+    };
     // Everything else is optional: if an update moved it, the rest still works.
     let section = match sidebar::find(&pe) {
         Ok(x) => { report.push(("Settings section".into(), Ok(x.changes()))); Some(x) }
@@ -102,8 +105,9 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     add("no_onboarding_delay", &|| pe.onboarding_patch());
     add("no_track", &|| pe.crash_report_patches());
     add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes, s.loading_preset_quotes, s.loading_discord_quotes));
-    if sandbox { p.extend(pe.sandbox_patches()?) }
-    Ok((p, section, room, cave, report))
+    // Only a test client talks to anything but Discord.
+    if sandbox { p.push(pe.endpoint_override_patch()?); p.extend(pe.sandbox_patches()?) }
+    Ok((p, section, room, cave, link, report))
 }
 
 /// The module that decodes video, and what to change in it.
@@ -118,7 +122,7 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, cave: Option<cave::Cave>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
+struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, cave: Option<cave::Cave>, link: Option<(sidebar::Extension, Option<usize>)>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
     fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, kept: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, reply: Option<sidebar::Extension>, since: Option<sidebar::Extension>, /// Makes a Nitro that's only pretended count for nothing in streams.
     stream: Vec<scan::Patch>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
@@ -128,7 +132,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {} {}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)), s.plugins, s.at_start(), safe::allowed());
     let file = settings::dir().join("found.json");
     if let Some(f) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Found>(&b).ok()) { if f.key == key { return Ok(f) } }
-    let (patches, section, room, cave, mut report) = patches(exe, s, sandbox)?;
+    let (patches, section, room, cave, link, mut report) = patches(exe, s, sandbox)?;
     let video = s.plugins.disable_hardware_acceleration.then(|| video_module(exe).map_err(|e| format!("{e:#}")));
     if let Some(v) = &video { report.push(("DisableHardwareAcceleration".into(), v.as_ref().map(|v| v.1.len()).map_err(Clone::clone))) }
     let pe = scan::Pe::open(exe)?;
@@ -150,7 +154,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let since = new(s.plugins.sort_friend_requests && s.request_dates, "SortFriendRequests", since::find);
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
     let stream = if s.plugins.fake_nitro && !s.fake_nitro_stream_quality { pe.stream_patches().map(|[_, none]| none).unwrap_or_default() } else { vec![] };
-    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, colors, author, copy, reply, since, stream, video };
+    let f = Found { key, patches, section, room, cave, link, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, colors, author, copy, reply, since, stream, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -158,13 +162,8 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
 fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
     let sandbox = std::env::var_os("CUTECORD_SANDBOX").is_some();
     let rt = tokio::runtime::Runtime::new()?;
-    let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
     let _rt = rt.enter();
-    let app = proxy::App::new(settings::Settings::load(), listener.local_addr()?.port())?;
-    let base = format!("127.0.0.1:{}/{}", app.port, app.key);
-    let router = proxy::router(Arc::clone(&app));
-    rt.spawn(async move { axum::serve(listener, router).await });
-    let env = vec![("LIBDISCORD_API_BASE".to_string(), format!("http://{base}/api/v9")), ("LIBDISCORD_GATEWAY_URL".into(), format!("ws://{base}/gw"))];
+    let app = app::App::new(settings::Settings::load())?;
     install::keep(root.clone());
     // ShowMeYourName hides usernames in streamer mode.
     let (a, prefs) = (Arc::clone(&app), root.join("phoenix").join("device_prefs.json"));
@@ -182,20 +181,22 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
     let last = |args: &mut Vec<OsString>| {
         if !args.is_empty() || !app.s().plugins.keep_current_channel { return }
         let Ok(t) = std::fs::read_to_string(settings::dir().join("last-channel")) else { return };
-        if let [g, c] = t.split(' ').collect::<Vec<_>>()[..] { args.extend(proxy::channel_link(g, c)) }
+        if let [g, c] = t.split(' ').collect::<Vec<_>>()[..] { args.extend(app::channel_link(g, c)) }
     };
     last(&mut args);
     loop {
         let before = win::processes_under(&root);
-        let (p, exe) = match launch::via_launcher(&root, &install::launcher(&root)?, &args, &env) {
+        let (p, exe) = match launch::via_launcher(&root, &install::launcher(&root)?, &args) {
             Ok(launch::Launched::Client(p, exe)) => (p, exe),
             Ok(launch::Launched::Other) => return Ok(()),
-            Err(e) => { eprintln!("launcher: {e:#}"); let exe = find_client(&root)?; (launch::direct(&exe, &args, &env)?, exe) }
+            Err(e) => { eprintln!("launcher: {e:#}"); let exe = find_client(&root)?; (launch::direct(&exe, &args)?, exe) }
         };
         let t = Instant::now();
         let s = app.settings.read().unwrap().clone();
         let f = match found(&exe, &s, sandbox).and_then(|mut f| {
             let hook = |x: Option<sidebar::Extension>, room| x.map_or(Ok(None), |x| launch::hook(&p, x, room));
+            let (link, members) = f.link.take().map_or((None, None), |(x, m)| (Some(x), m));
+            app.connect(hook(link, link::ROOM)?.map(|at| link::Link::new(&p, at, members)).transpose()?);
             *app.favorites.lock().unwrap() = hook(f.favorites.take(), favorites::ROOM)?.map(|at| (at, 0));
             app.voice.store(hook(f.voice.take(), voice::ROOM)?.unwrap_or(0), Ordering::Relaxed);
             *app.reacted.lock().unwrap() = reacted::Shown::new(hook(f.reacted.take(), reacted::ROOM)?.unwrap_or(0));
@@ -237,6 +238,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         *app.recorder.write().unwrap() = f.recorder;
         *app.report.write().unwrap() = (exe.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().replace("phoenix-", "")).unwrap_or_default(), f.report);
         match f.video { Some(Ok((dll, x))) => launch::patch_module(p.pid, dll, x), Some(Err(e)) => eprintln!("skipped: {e}"), None => {} }
+        if let Some(l) = app.link() { let a = Arc::clone(&app); std::thread::spawn(move || l.serve(&a, &a.rt)); }
         ui::start(app.clone(), p.pid);
         let mut again = false;
         let code = loop {
@@ -245,6 +247,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             std::thread::sleep(Duration::from_millis(200));
         };
         app.pid.store(0, Ordering::Relaxed);
+        app.connect(None);
         *app.icons.lock().unwrap() = None;
         install::settle(&root);
         eprintln!("Discord exited: {code}");
@@ -287,7 +290,7 @@ fn main() {
                 match scan::Pe::open(&e).and_then(|pe| find(&pe)) { Ok(x) => println!("  {name}: {}", x.changes()), Err(e) => println!("  {e:#}") }
             }
             println!("  rollout experiments: {}", scan::Pe::open(&e)?.rollout_experiments().unwrap_or_default().join(", "));
-            if p.len() < 3 || report.iter().any(|r| r.1.is_err()) { bail!("some patches are missing") }
+            if p.is_empty() || report.iter().any(|r| r.1.is_err()) { bail!("some patches are missing") }
             Ok(())
         }),
         Some("install") => install::install(&root),
@@ -316,12 +319,13 @@ mod tests {
         let Some(exe) = std::env::var_os("CUTECORD_TEST_EXE").map(PathBuf::from) else { return };
         let mut s = settings::Settings { delete_style: "text".into(), ..Default::default() };
         for p in settings::PLUGINS { s.plugins.set(p.id, true); }
-        let (patches, section, room, cave, report) = patches(&exe, &s, false).unwrap();
+        let (patches, section, room, cave, link, report) = patches(&exe, &s, false).unwrap();
         assert!(report.iter().all(|r| r.1.is_ok()));
         let pe = scan::Pe::open(&exe).unwrap();
         let (base, to) = (pe.base, pe.base + 0x3000_0000);
         let mut all: Vec<(usize, usize, &str)> = patches.iter().map(|p| (p.rva, p.old.len(), "patches")).collect();
         let mut add = |name, p: Vec<scan::Patch>| all.extend(p.iter().map(|p| (p.rva, p.old.len(), name)));
+        add("link", link.unwrap().0.place(base, to).unwrap().1);
         add("section", section.unwrap().place(base, to).unwrap().1);
         add("room", room.unwrap().place(base, to, (100., 100.)).unwrap().1);
         let cave = cave.unwrap();

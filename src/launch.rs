@@ -142,8 +142,8 @@ pub enum Launched {
 
 /// Lets Discord's own launcher pick and start the client, and catches the client before it runs. That
 /// way updates and version choice stay Discord's business.
-pub fn via_launcher(root: &Path, launcher: &Path, args: &[OsString], env: &[(String, String)]) -> Result<Launched> {
-    let mut l = Command::new(launcher).args(args).envs(env.iter().cloned()).current_dir(root).stdout(out()).stderr(out()).creation_flags(CREATE_SUSPENDED).spawn().context("starting Discord's launcher")?;
+pub fn via_launcher(root: &Path, launcher: &Path, args: &[OsString]) -> Result<Launched> {
+    let mut l = Command::new(launcher).args(args).current_dir(root).stdout(out()).stderr(out()).creation_flags(CREATE_SUSPENDED).spawn().context("starting Discord's launcher")?;
     if let Err(e) = hold_children(l.as_raw_handle() as _, launcher).and_then(|_| resume(l.id())) { let _ = l.kill(); return Err(e) }
     let (mut seen, t) = (HashSet::new(), Instant::now());
     loop {
@@ -152,13 +152,7 @@ pub fn via_launcher(root: &Path, launcher: &Path, args: &[OsString], env: &[(Str
             if parent != l.id() || !seen.insert(pid) { continue }
             let Some(exe) = win::image(pid) else { continue };
             if win::is_client(root, &exe) { win::claim(pid); return Ok(Launched::Client(Proc::open(pid)?, exe)) }
-            if exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Discord.exe")) {
-                // The old client must not get cutecord's connection settings.
-                win::kill(pid);
-                let _ = l.kill();
-                plain(root, launcher, args)?;
-                return Ok(Launched::Other);
-            }
+            // Also the old client, which is none of cutecord's business.
             resume(pid)?;
         }
         if done { return Ok(Launched::Other) }
@@ -197,8 +191,8 @@ fn hold_children(h: *mut c_void, launcher: &Path) -> Result<()> {
 fn out() -> std::process::Stdio { if std::env::var_os("CUTECORD_SANDBOX").is_some() { std::process::Stdio::inherit() } else { std::process::Stdio::null() } }
 
 /// Without the launcher, if it changed too much.
-pub fn direct(exe: &Path, args: &[OsString], env: &[(String, String)]) -> Result<Proc> {
-    let c = Command::new(exe).stdout(out()).stderr(out()).args(args).envs(env.iter().cloned()).current_dir(exe.parent().context("exe has no folder")?).creation_flags(CREATE_SUSPENDED).spawn().context("starting Discord")?;
+pub fn direct(exe: &Path, args: &[OsString]) -> Result<Proc> {
+    let c = Command::new(exe).stdout(out()).stderr(out()).args(args).current_dir(exe.parent().context("exe has no folder")?).creation_flags(CREATE_SUSPENDED).spawn().context("starting Discord")?;
     win::claim(c.id());
     Proc::open(c.id())
 }

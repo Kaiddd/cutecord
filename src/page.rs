@@ -3,7 +3,7 @@
 //! Discord draws the entries in the sidebar (see `sidebar.rs`); this draws the page that belongs to
 //! the open one, exactly over the empty settings content, in Discord's colours and font. It is a normal
 //! window owned by Discord's, on cutecord's side.
-use crate::{draw::*, proxy::App, settings::{info, Info, Kind, Rule, Settings, OPTIONS, PLUGINS}};
+use crate::{draw::*, app::App, settings::{info, Info, Kind, Rule, Settings, OPTIONS, PLUGINS}};
 use std::{cell::RefCell, sync::{atomic::Ordering, Arc}};
 use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::DXGI_FORMAT_UNKNOWN, Gdi::*},
     System::LibraryLoader::GetModuleHandleW, UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
@@ -605,7 +605,7 @@ mod tests {
         let Some(out) = std::env::var_os("CUTECORD_TEST_SHOTS") else { return };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
-        let app = crate::proxy::App::new(Settings::default(), 1).unwrap();
+        let app = crate::app::App::new(Settings::default()).unwrap();
         if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) { *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect() }
         *app.started.write().unwrap() = Some(Settings::default());
         *app.report.write().unwrap() = ("2.0.101989".into(), vec![("Connection".into(), Ok(1)), ("Settings section".into(), Ok(12)), ("DisableCallIdle".into(), Err("call idle: found 0 checks".into()))]);

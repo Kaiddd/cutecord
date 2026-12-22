@@ -111,7 +111,6 @@ pub fn find(pe: &Pe, names: &[String]) -> Result<Shapes> {
 }
 
 impl Shapes {
-    pub fn changes(&self) -> usize { all().count() }
     /// The number of our first icon.
     pub fn first(&self) -> usize { self.icons.len() / ICON }
     pub fn len(&self) -> usize { self.icons.len() + self.files.len() + self.entries.len() + 0x2000 }

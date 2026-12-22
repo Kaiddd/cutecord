@@ -2,7 +2,7 @@
 //!
 //! Discord draws its menu; the entries continue it in the same colours and sizes. The windows belong to
 //! Discord's and never take the keyboard from it, except for an open dialog.
-use crate::{draw::*, proxy::App, tools::{self, Do, Target}};
+use crate::{draw::*, app::App, tools::{self, Do, Target}};
 use std::{cell::RefCell, sync::{atomic::Ordering, Arc, Mutex}};
 use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Gdi::*},
     System::LibraryLoader::GetModuleHandleW, UI::{Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
@@ -19,7 +19,7 @@ pub enum Answer { No, Yes, Always }
 pub type Asker = Arc<Mutex<Option<tokio::sync::oneshot::Sender<Answer>>>>;
 #[derive(Clone)]
 pub enum Block { /// The dialog's text field.
-    Input, Heading(String), Text(String), Code(String), Fields(Vec<(String, String)>), /// Picture and name.
+    Input, Heading(String), Text(String), Code(String), /// Picture and name.
     People(Vec<(Option<usize>, String)>),
     /// Picture n across the dialog. / Name, value and a picture before it, three in a row. / Rows of picture, name and username.
     Banner(usize), Info(Vec<(String, String, Option<usize>)>), Users(Vec<(Option<usize>, String, String)>) }
@@ -331,17 +331,6 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
                 Block::Heading(t) => { let (l, _, h) = d.text(t, 16., 600, cw, 0)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h)); y += h + 8. }
                 Block::Text(t) => { let (l, _, h) = d.text(t, 14., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Muted), None, Some(l), x, y, cw, h)); y += h + 20. }
                 Block::Code(t) => { let (l, h) = d.code(t, cw - 24.)?; it.push(item(Shape::Code, None, None, x, y, cw, h + 20.)); it.push(item(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 10., cw - 24., h)); y += h + 40. }
-                Block::Fields(f) => {
-                    let n = 3.min(f.len().max(1));
-                    let fw = cw / n as f32;
-                    for (i, (name, v)) in f.iter().enumerate() {
-                        let (fx, fy) = (x + (i % n) as f32 * fw, y + (i / n) as f32 * 52.);
-                        let ((a, _, h1), (b, _, h2)) = (d.text(name, 12., 600, fw - 12., 1)?, d.text(v, 14., 500, fw - 12., 1)?);
-                        it.push(item(Shape::Text(Ink::Muted), None, Some(a), fx, fy, fw - 12., h1));
-                        it.push(item(Shape::Text(Ink::Text), None, Some(b), fx, fy + h1 + 3., fw - 12., h2));
-                    }
-                    y += f.len().div_ceil(n) as f32 * 52. + 8.;
-                }
                 Block::Banner(n) => { let h = (cw * 135. / 240.).min(334.); it.push(item(Shape::Image(*n, 8.), None, None, x, y, cw, h)); y += h + 20. }
                 Block::Info(f) => {
                     let fw = cw / 3.;
@@ -615,7 +604,7 @@ mod tests {
         unsafe { std::env::set_var("CUTECORD_SANDBOX", "1") };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
-        let app = crate::proxy::App::new(Default::default(), 1).unwrap();
+        let app = crate::app::App::new(Default::default()).unwrap();
         if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) { *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect() }
         app.st().cache_message(&serde_json::json!({ "id": "5", "channel_id": "9", "content": "first line\nthe second one", "author": { "id": "2" } }));
         let t = Target::Message { channel: "9".into(), id: "5".into() };
