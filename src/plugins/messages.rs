@@ -1,5 +1,5 @@
 //! MessageLogger, ValidReply and ValidUser.
-use crate::{dimmed::MARK, settings::Settings, state::{now_secs, Json, State}};
+use crate::{dimmed::{EDITED, MARK}, settings::Settings, state::{now_secs, Json, State}};
 use serde_json::{json, Value};
 
 pub fn is_message(v: &Value) -> bool {
@@ -74,7 +74,13 @@ fn dimmed(old: &str) -> String {
     }
     // "(edited)" goes after the last line, or below a code block.
     let code = old.trim_end().ends_with("```") && fences % 2 == 0;
-    match out.trim_end_matches('\n') { "" => String::new(), t if code => format!("{t}\n-# {MARK}(edited)\n"), t => format!("{t} (edited)\n") }
+    let t = out.trim_end_matches('\n');
+    if t.is_empty() { return String::new() }
+    if code { return format!("{t}\n-# {MARK}{EDITED}\n") }
+    // One of these left open in the text would end at the first one of ours.
+    let last = t.rsplit('\n').next().unwrap_or("");
+    let own = last.starts_with(&format!("-# {MARK}")) && ["__", "~~"].iter().all(|x| last.matches(x).count() % 2 == 0);
+    format!("{t} {}\n", if own { EDITED } else { "(edited)" })
 }
 
 /// Puts a message's old versions above its text, and files an edit took from it back. Without the code for Vencord's look, or
@@ -343,8 +349,9 @@ mod tests {
     fn old_versions_look_like_vencords() {
         let (mut s, mut st) = (Settings::default(), State { dimmed: true, ..Default::default() });
         for (i, t) in ["one\n\n# two", "```rs\nlet a;\n\nb\n```", "x ```a``` y\nz", "``` open\nb", "now"].iter().enumerate() { incoming(&mut msg(1, t, i > 0), &s, &mut st); }
-        let text = |s: &Settings, st: &mut State| { let mut m = msg(1, "now", true); decorate(&mut m, s, st); m["content"].as_str().unwrap().replace(MARK, "~") };
-        assert_eq!(text(&s, &mut st), "-# ~one\n-# ~# two (edited)\n```rs\nlet a;\n\nb\n```\n-# ~(edited)\nx ```a``` y\n-# ~z (edited)\n-# ~``` open\n-# ~b (edited)\nnow");
+        let text = |s: &Settings, st: &mut State| { let mut m = msg(1, "now", true); decorate(&mut m, s, st); m["content"].as_str().unwrap().replace(MARK, "~").replace(EDITED, "(E)") };
+        assert_eq!(text(&s, &mut st), "-# ~one\n-# ~# two (E)\n```rs\nlet a;\n\nb\n```\n-# ~(E)\nx ```a``` y\n-# ~z (E)\n-# ~``` open\n-# ~b (E)\nnow");
+        for (old, new) in [("a __b", "-# ~a __b (edited)\n"), ("a __b__ ~~c~~", "-# ~a __b__ ~~c~~ (E)\n"), ("a\nx ```b``` c", "-# ~a\nx ```b``` c (edited)\n")] { assert_eq!(dimmed(old).replace(MARK, "~").replace(EDITED, "(E)"), new) }
         s.delete_style = "cutecord".into();
         assert!(!text(&s, &mut st).contains('~'));
         (s.delete_style, st.dimmed) = ("text".into(), false);
@@ -353,7 +360,7 @@ mod tests {
     #[test]
     fn own_edits_are_logged_and_only_the_look_changes() {
         let (mut s, mut st) = (Settings::default(), State { me: "2".into(), dimmed: true, red: true, texts: shown::tests::here(), ..Default::default() });
-        let see = |m: Value, s: &Settings, st: &mut State| { let mut m = m; m["timestamp"] = "2026-01-02T03:04:05.678000+00:00".into(); incoming(&mut m, s, st); (m["content"].as_str().unwrap().to_string(), m["timestamp"].as_str().unwrap()[20..26].to_string(), shown::tests::drawn(&st.texts, m["id"].as_str().unwrap().parse().unwrap()).unwrap_or_default().replace(MARK, "~")) };
+        let see = |m: Value, s: &Settings, st: &mut State| { let mut m = m; m["timestamp"] = "2026-01-02T03:04:05.678000+00:00".into(); incoming(&mut m, s, st); (m["content"].as_str().unwrap().to_string(), m["timestamp"].as_str().unwrap()[20..26].to_string(), shown::tests::drawn(&st.texts, m["id"].as_str().unwrap().parse().unwrap()).unwrap_or_default().replace(MARK, "~").replace(EDITED, "(edited)")) };
         let is = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
         assert_eq!(see(msg(1, "a", false), &s, &mut st), is("a", "678000", ""));
         // Discord keeps the real text, also in the edit box, and draws the other.
