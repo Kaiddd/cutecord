@@ -17,7 +17,6 @@ pub fn view(ch: &Value, guild_id: &str, s: &Settings, st: &mut State) -> Value {
     let Some(g) = st.guilds.get(guild_id) else { return c };
     let hidden = hideable(&c) && g.permissions(guild_id, &st.me, &c) & VIEW_CHANNEL == 0;
     if hidden { st.hidden.insert(id.clone()); } else { st.hidden.remove(&id); }
-    let mut name = c.s("name").unwrap_or("").to_string();
     if hidden && s.plugins.show_hidden_channels {
         if !c["permission_overwrites"].is_array() { c["permission_overwrites"] = json!([]) }
         let ow = c["permission_overwrites"].as_array_mut().unwrap();
@@ -25,9 +24,7 @@ pub fn view(ch: &Value, guild_id: &str, s: &Settings, st: &mut State) -> Value {
         ow.push(json!({ "id": st.me, "type": 1, "allow": (VIEW_CHANNEL | HISTORY).to_string(), "deny": WRITE.to_string() }));
         // Without this every hidden channel would look unread forever.
         c["last_message_id"] = Value::Null;
-        name = format!("🔒{name}");
     }
-    c["name"] = name.into();
     c
 }
 
@@ -145,7 +142,7 @@ pub fn local_history(channel: &str, s: &Settings, st: &mut State) -> Option<Valu
     let allowed: Vec<String> = c.list("permission_overwrites").iter().filter(|o| bits(o.get("allow")) & VIEW_CHANNEL != 0)
         .filter_map(|o| Some(if bits(o.get("type")) == 1 { format!("<@{}>", o.s("id")?) } else { format!("<@&{}>", o.s("id")?) })).take(40).collect();
     f.push(json!({ "name": "Who can see it", "value": if allowed.is_empty() { "Only admins".into() } else { allowed.join(" ") }, "inline": false }));
-    let m = local_message(channel, "", json!({ "flags": 0, "embeds": [{ "type": "rich", "title": format!("🔒 {}", c.s("name").unwrap_or("")), "description": "You don't have access to this channel. Discord sent its details, but never its messages.", "color": 0xf5a9b8, "fields": f }] }));
+    let m = local_message(channel, "", json!({ "flags": 0, "embeds": [{ "type": "rich", "title": c.s("name").unwrap_or(""), "description": "You don't have access to this channel. Discord sent its details, but never its messages.", "color": 0xf5a9b8, "fields": f }] }));
     let m = backdate(m, channel);
     st.local.insert(m.s("id")?.into(), channel.into());
     Some(json!([m]))
@@ -193,7 +190,7 @@ mod tests {
         let (s, mut st, mut g) = setup();
         guild(&mut g, &s, &mut st);
         let c = g["channels"].as_array().unwrap();
-        assert_eq!(c.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["open", "🔒staff", "cat"]);
+        assert_eq!(c.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["open", "staff", "cat"]);
         // What the client computes from the result: visible, but read-only.
         let p = st.guilds[G].permissions(G, "5", &c[1]);
         assert!(p & VIEW_CHANNEL != 0 && p & (1 << 11) == 0 && c[1]["last_message_id"].is_null());
