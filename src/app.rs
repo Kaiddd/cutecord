@@ -544,7 +544,7 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
     let before = b.clone();
     match (method, segs) {
         ("POST" | "PATCH", ["channels", ch, "messages"] | ["channels", ch, "messages", _]) => {
-            if let ("PATCH", Some(id)) = (method, segs.get(3)) { messages::without_lost(&mut b, id, &app.st()) }
+            if let ("PATCH", Some(id)) = (method, segs.get(3)) { let st = app.st(); messages::without_lost(&mut b, id, &st); if s.plugins.fake_nitro { outgoing::refake(&mut b, id, &s, &st) } }
             let mut fake = outgoing::message(&mut b, ch, method == "PATCH", &s, &app.st());
             if s.plugins.fake_nitro && s.fake_nitro_stickers && method == "POST" {
                 fake |= outgoing::stickers(&mut b, ch, &s, &app.st());
