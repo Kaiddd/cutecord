@@ -532,7 +532,7 @@ cute_cave_text_line:
     ret
 
 // Makes the row of the voice channel at rdx with the function in r11, and notes what goes to its end:
-// 1 typing dots, 2 icons.
+// 1 typing dots, 2 icons. 4: it looks muted.
 cute_cave_row:
     push rcx
     mov rax, [rip + D + 0xd8]
@@ -551,8 +551,7 @@ cute_cave_row:
     or ecx, 2
 4:  test byte ptr [r10 + 2], 8
     jz 3b
-    mov rax, [rip + D + 0xe8]
-    mov byte ptr [rdx + rax], 1
+    or ecx, 4
     jmp 3b
 5:  mov [rip + D + 0x88], cl
     pop rcx
@@ -564,8 +563,8 @@ cute_cave_row:
 // Finishes the row's list item at rcx with the function in r11, and puts icons and typing dots at its end,
 // after what may already be there.
 cute_cave_end_of_row:
-    cmp byte ptr [rip + D + 0x88], 0
-    jne 1f
+    test byte ptr [rip + D + 0x88], 3
+    jnz 1f
     jmp r11
 1:  push rbx
     push rsi
@@ -618,15 +617,25 @@ cute_cave_end_of_row:
     pop rsi
     pop rbx
     ret
+
+// Whether the row looks muted, in place of the function in r11 (type, muted, selected), which never says so for voice channels.
+cute_cave_look:
+    test byte ptr [rip + D + 0x88], 4
+    jnz 1f
+    jmp r11
+1:  xor eax, eax
+    test r8b, r8b
+    sete al
+    ret
 cute_cave_end:
 "#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_end: u8; }
+extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_end: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
 fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
 
 /// Our code that runs instead of a function of Discord's.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile }
+enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look }
 /// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
@@ -792,6 +801,19 @@ impl Cave {
         Ok(())
     }
 
+    /// Whether a voice channel looks muted: the same as for text channels, but Discord always leaves them bright.
+    pub fn looks(&mut self, pe: &Pe) -> Result<()> {
+        let row = channel_row(pe)?.2;
+        if !self.calls.iter().any(|c| matches!(c.with, With::Row) && c.to == row) { bail!("{WHAT}: rows of voice channels not found") }
+        // xor dl, 1; or dl, r8b; je; xor eax, eax; jmp; mov al, 1; cmp cx, 14; ja; mov eax, the types that can; shr eax, cl; and al, 1; ret
+        let look = Regex::new(r"(?s-u)^\x80\xf2\x01\x44\x08\xc2\x74.\x31\xc0\xeb.\xb0\x01\x66\x83\xf9\x0e\x77.\xb8..\x00\x00\xd3\xe8\x24\x01\xc3")?;
+        let (a, b) = pe.function_range(row)?;
+        let v: Vec<_> = calls(pe, a, b).into_iter().filter(|c| pe.bytes(c.1, 30).is_some_and(|b| look.is_match(b))).collect();
+        let [(at, to)] = v[..] else { bail!("{WHAT}: found {} looks of voice channels", v.len()) };
+        self.calls.push(call(pe, at, to, With::Look, 0)?);
+        Ok(())
+    }
+
     /// Next to who wrote a message: Discord makes a line with role icons and the like there, if there is a reason to.
     pub fn messages(&mut self, pe: &Pe) -> Result<()> {
         if !self.functions.iter().any(|f| f.0 == 0xf0) { bail!("{WHAT}: how to add icons not found") }
@@ -945,7 +967,7 @@ impl Cave {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
             let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row,
-                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile };
+                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look };
             if matches!(c.with, With::Reason) { p.push(patch(c.at, &c.old, 0xe8, entry(with))?); continue }
             // lea r11, [to]; mov r10d, place; jmp with
             b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
@@ -1297,6 +1319,27 @@ mod tests {
             if what > 0 { assert!(r == at && l.last().unwrap()[1] == at + 0x40) }
         }
     }
+    #[test]
+    fn hidden_voice_rows_look_muted() {
+        let _one = ONE.lock().unwrap();
+        let id = 600_000_000_000_000_007;
+        let mut channel = [0u64; 0x24];
+        channel[0xd8 / 8] = id;
+        let mut h = Here::new(&[], &[(0xd8, 0xd8), (0xe8, 0x104)], &[(With::Row, cave_test_row, 0), (With::Look, cave_test_2, 0), (With::EndOfRow, cave_test_3, 0)]);
+        let a = [1, channel.as_ptr() as u64, 3, 4, 5, 6, 7, 8];
+        for (icons, look) in [(None, false), (Some(END), false), (Some(MUTED), true)] {
+            if let Some(p) = icons { h.icons(id, &[(290, p, 20, 0)]) }
+            // While the row is made, it asks for the look.
+            unsafe { cave_test_line = h.entries[1] }
+            let (_, l) = h.run(0, a);
+            assert_eq!(l.iter().map(|c| c[0]).collect::<Vec<_>>(), if look { vec![100, 100] } else { vec![100, 2, 100] });
+            assert!(l[0][1..5] == a[..4] && channel[0x100 / 8] == 0);
+        }
+        // Not the one that's selected, and nothing at the end just for that.
+        h.put(0x88, &[4]);
+        assert_eq!([0, 1].map(|selected| h.run(1, [2, 0, selected, 0, 0, 0, 0, 0]).0), [1, 0]);
+        assert_eq!(h.run(2, a).1.len(), 1);
+    }
     fn channel_look(c: &[u64]) -> (u16, u8) { let b: Vec<u8> = c.iter().flat_map(|x| x.to_le_bytes()).collect(); (u16::from_le_bytes([b[0xfe], b[0xff]]), b[0x104]) }
 
     /// Needs a real client: `CUTECORD_TEST_EXE=...\Discord.exe cargo test`.
@@ -1310,6 +1353,7 @@ mod tests {
         c.text_rows(&pe).unwrap();
         c.dots(&pe).unwrap();
         c.text_dots(&pe).unwrap();
+        c.looks(&pe).unwrap();
         c.messages(&pe).unwrap();
         c.dms(&pe).unwrap();
         c.profiles(&pe).unwrap();
