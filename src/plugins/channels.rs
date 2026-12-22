@@ -1,5 +1,5 @@
 //! ShowHiddenChannels, MemberCount, TypingIndicator, ForceOwnerCrown, ShowHiddenThings.
-use crate::{settings::Settings, state::*};
+use crate::{cave::{self, Icon}, settings::Settings, state::*};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 
@@ -10,6 +10,36 @@ pub const TYPING_SECS: u64 = 10;
 
 fn hideable(ch: &Value) -> bool { matches!(ch["type"].as_u64(), Some(0 | 2 | 5 | 13 | 14 | 15 | 16)) }
 
+/// ShowHiddenChannels: whether a hidden channel is wanted in the list.
+fn wanted(ch: &Value, s: &Settings, st: &State) -> bool {
+    let voice = matches!(ch["type"].as_u64(), Some(2 | 13));
+    s.plugins.show_hidden_channels && match s.channel_filter.as_str() {
+        "voice" => voice,
+        "voice_with_users" => voice && st.voice.values().any(|c| Some(c.as_str()) == ch.s("id")),
+        _ => true,
+    }
+}
+
+/// Events for hidden channels that come into the list or leave it with the settings, or with who's in them.
+pub fn recheck_hidden(s: &Settings, st: &mut State) -> Vec<Value> {
+    let by = (s.plugins.show_hidden_channels, s.channel_filter.clone());
+    if !(std::mem::take(&mut st.moved) && s.channel_filter == "voice_with_users") && by == st.listed_by { return vec![] }
+    st.listed_by = by;
+    let all: Vec<String> = st.hidden.iter().cloned().collect();
+    all.iter().filter_map(|id| {
+        let before = st.listed.contains(id);
+        let e = channel_event(id, s, st);
+        e.filter(|_| before != st.listed.contains(id))
+    }).collect()
+}
+
+/// How a hidden channel's row looks: Vencord's two ways. A voice channel's gets its lock from Discord itself.
+pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
+    if !st.listed.contains(id) { return vec![] }
+    vec![if s.show_mode == "eye" { Icon { name: "EyeSlash", places: cave::END | cave::MUTED, size: 20, color: cave::PLAIN } }
+        else { Icon { name: "Lock", places: cave::CHANNEL, size: 20, color: cave::PLAIN } }]
+}
+
 /// A channel as the client should see it.
 pub fn view(ch: &Value, guild_id: &str, s: &Settings, st: &mut State) -> Value {
     let mut c = ch.clone();
@@ -17,7 +47,9 @@ pub fn view(ch: &Value, guild_id: &str, s: &Settings, st: &mut State) -> Value {
     let Some(g) = st.guilds.get(guild_id) else { return c };
     let hidden = hideable(&c) && g.permissions(guild_id, &st.me, &c) & VIEW_CHANNEL == 0;
     if hidden { st.hidden.insert(id.clone()); } else { st.hidden.remove(&id); }
-    if hidden && s.plugins.show_hidden_channels {
+    let listed = hidden && wanted(&c, s, st);
+    if if listed { st.listed.insert(id.clone()) } else { st.listed.remove(&id) } { st.changed.insert(id); }
+    if listed {
         if !c["permission_overwrites"].is_array() { c["permission_overwrites"] = json!([]) }
         let ow = c["permission_overwrites"].as_array_mut().unwrap();
         ow.retain(|o| o.s("id") != Some(&st.me));
@@ -190,6 +222,8 @@ mod tests {
         let (s, mut st, mut g) = setup();
         guild(&mut g, &s, &mut st);
         let c = g["channels"].as_array().unwrap();
+        assert_eq!(icons("175928847299117200", &s, &st).iter().map(|i| i.name).collect::<Vec<_>>(), ["Lock"]);
+        assert!(icons("175928847299117100", &s, &st).is_empty());
         assert_eq!(c.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["open", "staff", "cat"]);
         // What the client computes from the result: visible, but read-only.
         let p = st.guilds[G].permissions(G, "5", &c[1]);
@@ -197,6 +231,26 @@ mod tests {
         let m = local_history("175928847299117200", &s, &mut st).unwrap();
         assert!(m[0]["embeds"][0]["fields"].to_string().contains("<@&2>"));
         assert!(local_history("175928847299117100", &s, &mut st).is_none());
+    }
+    #[test]
+    fn the_filter_decides_which_hidden_channels_are_listed() {
+        let (mut s, mut st, mut g) = setup();
+        let v = "175928847299117201";
+        let mut c = g["channels"][1].clone();
+        (c["id"], c["type"]) = (v.into(), 2.into());
+        g["channels"].as_array_mut().unwrap().push(c);
+        st.note_guild(&g);
+        guild(&mut g, &s, &mut st);
+        recheck_hidden(&s, &mut st);
+        assert!(st.listed.len() == 2 && recheck_hidden(&s, &mut st).is_empty());
+        s.channel_filter = "voice".into();
+        assert!(recheck_hidden(&s, &mut st).len() == 1 && st.listed.contains(v));
+        s.channel_filter = "voice_with_users".into();
+        assert!(recheck_hidden(&s, &mut st).len() == 1 && st.listed.is_empty() && st.hidden.len() == 2);
+        st.note_voice(&json!({ "user_id": "3", "channel_id": v }));
+        assert!(recheck_hidden(&s, &mut st).len() == 1 && st.listed.contains(v));
+        s.plugins.show_hidden_channels = false;
+        assert!(recheck_hidden(&s, &mut st).len() == 1 && st.listed.is_empty());
     }
     #[test]
     fn gaining_a_role_reveals_the_channel() {

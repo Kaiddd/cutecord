@@ -111,6 +111,10 @@ pub struct State {
     pub channel_guild: HashMap<String, String>,
     pub channel_names: HashMap<String, String>,
     pub hidden: HashSet<String>,
+    /// The hidden ones that are in the list anyway, what the settings were then, and whether somebody moved between voice channels since.
+    pub listed: HashSet<String>,
+    pub listed_by: (bool, String),
+    pub moved: bool,
     pub voice: HashMap<String, String>,
     /// Who in voice is deafened (true) or only muted (false).
     pub silent: HashMap<String, bool>,
@@ -238,6 +242,7 @@ impl State {
             self.joined = v.s("channel_id").map(|_| at.unwrap_or_else(now_secs));
         }
         self.changed.insert(u.into());
+        self.moved = true;
         let on = |k: &[&str]| k.iter().any(|k| v[*k] == true);
         if on(&["deaf", "self_deaf"]) { self.silent.insert(u.into(), true); } else if on(&["mute", "self_mute"]) { self.silent.insert(u.into(), false); } else { self.silent.remove(u); }
         match v.s("channel_id") { Some(c) => { self.voice.insert(u.into(), c.into()); } None => { self.voice.remove(u); } }

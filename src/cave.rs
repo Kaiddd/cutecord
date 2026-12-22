@@ -29,6 +29,12 @@ const LEN: usize = TABLE + ROWS * ROW;
 
 /// Where an icon is shown.
 pub const MEMBERS: u8 = 1;
+/// Instead of a channel's own.
+pub const CHANNEL: u8 = 2;
+/// At the end of a channel's row.
+pub const END: u8 = 4;
+/// Not a place: the channel looks muted.
+pub const MUTED: u8 = 8;
 /// The colour of the text around the icon.
 pub const PLAIN: u32 = u32::MAX;
 
@@ -40,7 +46,8 @@ pub struct Icon { pub name: &'static str, pub places: u8, pub size: u8, pub colo
 // Discord's functions, with the address for the result first: +30 new typing dots(name, length, colour), +38 dots to child(dots, source),
 // +48 new box(source), +50 flex(box), +58 items-center(box), +60 pixels(u8), +68 gap(box, pixels), +70 add child(box, child), +78 box to child(box, source).
 // +40 where the dots' size is, +80 where the end of a list item is, +88 whether this row gets dots, +90 their colour, +a0 a source location,
-// +c0 a name, +100 the channels.
+// +c0 a name, +d0 the table's row of the channel being made, +d8 where a channel's id is in what its row is made from, +e0 its icon, +e8 whether it's muted,
+// +100 the channels with dots.
 std::arch::global_asm!(r#"
 .p2align 4
 cute_cave:
@@ -92,75 +99,144 @@ cute_cave_push:
 3:  add rax, 0x10
     cmp rax, [rip + D + 0x20]
     jne 1b
-    // The line is done: find the id's icons.
+    // The line is done.
     mov qword ptr [rip + D + 0x18], 0
-    mov r8, [rip + D + 0x10]
+    mov r10, [rip + D + 0x10]
+    call cute_cave_find
+    test r10, r10
+    jz 1b
+    push rcx
+    push rdx
+    sub rsp, 0x28
+    mov rcx, [rip + D + 0x20]
+    mov rdx, r10
+    mov r8d, [rip + D + 0x28]
+    call cute_cave_icons
+    add rsp, 0x28
+    pop rdx
+    pop rcx
+    jmp 1b
+
+// The table's row for the id in r10, or 0. Changes only rax.
+cute_cave_find:
+    push r8
+    push r9
+    push r11
+    mov r8, r10
+    xor r10d, r10d
+    test r8, r8
+    jz 3f
     movabs r9, 0x9E3779B97F4A7C15
     imul r9, r8
     shr r9, 50
     mov r11d, 32
-4:  mov r10, r9
+1:  mov r10, r9
     shl r10, 7
     lea rax, [rip + D + 0x1000]
     add r10, rax
     cmp [r10], r8
-    je 5f
+    je 3f
     cmp qword ptr [r10], 0
-    je 1b
+    je 2f
     inc r9
     and r9d, 0x3fff
     dec r11d
-    jnz 4b
-    jmp 1b
-5:  push rbx
+    jnz 1b
+2:  xor r10d, r10d
+3:  pop r11
+    pop r9
+    pop r8
+    ret
+
+// Puts the icons in the table's row at rdx that belong into the place in r8 into the box at rcx.
+cute_cave_icons:
+    push rbx
     push rsi
     push rdi
     push r12
-    push r13
-    sub rsp, 0x50
-    mov rdi, rcx
-    mov r13, rdx
-    mov r12, [rip + D + 0x20]
-    lea rbx, [r10 + 8]
+    sub rsp, 0x48
+    mov r12, rcx
+    mov edi, r8d
+    lea rbx, [rdx + 8]
     mov esi, 15
-6:  cmp word ptr [rbx], 0
-    jz 8f
-    mov ecx, [rip + D + 0x28]
-    test [rbx + 2], cl
-    jz 7f
+1:  cmp word ptr [rbx], 0
+    jz 3f
+    test [rbx + 2], dil
+    jz 2f
     // A child of the kind "icon": size in pixels, colour, number, and whether it has its own colour.
     mov cl, [rbx + 3]
     call [rip + D + 0x60]
     xorps xmm1, xmm1
+    movups [rsp + 0x20], xmm1
     movups [rsp + 0x30], xmm1
-    movups [rsp + 0x40], xmm1
-    mov dword ptr [rsp + 0x30], 2
-    mov dword ptr [rsp + 0x34], 6
-    movss [rsp + 0x38], xmm0
+    mov dword ptr [rsp + 0x20], 2
+    mov dword ptr [rsp + 0x24], 6
+    movss [rsp + 0x28], xmm0
     mov ecx, [rbx + 4]
-    mov [rsp + 0x3c], ecx
+    mov [rsp + 0x2c], ecx
     mov ax, [rbx]
-    mov [rsp + 0x4c], ax
+    mov [rsp + 0x3c], ax
     mov eax, 0x100
     test ecx, ecx
     mov edx, 1
     cmovz eax, edx
-    mov [rsp + 0x4e], ax
+    mov [rsp + 0x3e], ax
     mov rcx, r12
-    lea rdx, [rsp + 0x30]
+    lea rdx, [rsp + 0x20]
     call [rip + D]
-7:  add rbx, 8
+2:  add rbx, 8
     dec esi
-    jnz 6b
-8:  mov rcx, rdi
-    mov rdx, r13
-    add rsp, 0x50
-    pop r13
+    jnz 1b
+3:  add rsp, 0x48
     pop r12
     pop rdi
     pop rsi
     pop rbx
+    ret
+
+// Makes the row of the text channel at rcx with the function in r11, after changing its icon and look.
+cute_cave_text_row:
+    mov rax, [rip + D + 0xd8]
+    mov r10, [rcx + rax]
+    call cute_cave_find
+    mov [rip + D + 0xd0], r10
+    test r10, r10
+    jz 4f
+    push rdx
+1:  add r10, 8
+    mov dx, [r10]
+    test dx, dx
+    jz 3f
+    test byte ptr [r10 + 2], 2
+    jz 2f
+    mov rax, [rip + D + 0xe0]
+    mov [rcx + rax], dx
+2:  test byte ptr [r10 + 2], 8
+    jz 1b
+    mov rax, [rip + D + 0xe8]
+    mov byte ptr [rcx + rax], 1
     jmp 1b
+3:  pop rdx
+4:  forward
+    mov qword ptr [rip + D + 0xd0], 0
+    back
+
+// Makes the line with its icon and name with the function in r11, and puts icons at its end.
+cute_cave_text_line:
+    push rbx
+    sub rsp, 0x20
+    call r11
+    mov rbx, rax
+    mov rdx, [rip + D + 0xd0]
+    test rdx, rdx
+    jz 1f
+    lea rcx, [rax + 0x10]
+    mov r8d, 4
+    call cute_cave_icons
+1:  mov rax, rbx
+    add rsp, 0x20
+    pop rbx
+    ret
 
 // Makes the row of the channel at rdx with the function in r11. Its id is somewhere in there.
 cute_cave_row:
@@ -244,13 +320,13 @@ cute_cave_end_of_row:
     ret
 cute_cave_end:
 "#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_end_of_row: u8; static cute_cave_end: u8; }
+extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_end: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
 fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
 
 /// Our code that runs instead of a function of Discord's.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-enum With { Name, Row, EndOfRow }
+enum With { Name, Row, EndOfRow, TextRow, TextLine }
 /// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
@@ -353,6 +429,39 @@ impl Cave {
         Ok(())
     }
 
+    /// The rows of text channels, which are made in another way than those of voice channels.
+    pub fn text_rows(&mut self, pe: &Pe) -> Result<()> {
+        let one = |v: Vec<usize>, what: &str| -> Result<usize> { let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) }; Ok(x) };
+        let slop = pe.users_of(b"row-slop")?;
+        let row = one(pe.users_of(b"sidebar-channel")?.into_iter().filter(|f| slop.contains(f)).collect(), "rows of text channels")?;
+        let (a, b) = pe.function_range(row)?;
+        let inside = calls(pe, a, b);
+        // The row calls what makes that line, and that calls what makes the icon.
+        let mut found = vec![];
+        for icon in pe.users_of(b"DESKTOP_CHANNEL_ICON_A11Y_LABEL")? { for c in pe.callers(icon)? { let f = pe.function_start(c)?; if inside.iter().any(|c| c.1 == f) { found.push((icon, f)) } } }
+        found.dedup();
+        let [(icon, line)] = found[..] else { bail!("{WHAT}: found {} lines with an icon and a name", found.len()) };
+        // Where things are in what the row is made from.
+        let place = |f: usize, re: &str, what: &str| -> Result<u64> {
+            let (a, b) = pe.function_range(f)?;
+            let m = Regex::new(re)?;
+            let m = m.captures(pe.bytes(a, b - a).context("code")?).with_context(|| format!("{WHAT}: a channel's {what} not found"))?;
+            Ok(u32::from_le_bytes(m[1].try_into()?) as u64)
+        };
+        // mov rbx, rcx; mov rax, [rcx + id]
+        let id = place(row, r"(?s-u)\x48\x89\xcb\x48\x8b\x81(..\x00\x00)", "id")?;
+        // movzx eax, word [rdi + icon]; mov dword [..], 0
+        let number = place(icon, r"(?s-u)\x0f\xb7\x87(..\x00\x00)\xc7\x45.\x00\x00\x00\x00", "icon")?;
+        // mov r15b, [rbx + muted]; mov ecx, r15d; not cl
+        let muted = place(row, r"(?s-u)\x44\x8a\xbb(..\x00\x00)\x44\x89\xf9\xf6\xd1", "look")?;
+        let mut c = vec![];
+        for at in pe.callers(row)? { c.push(call(pe, at, row, With::TextRow, 0)?) }
+        for at in inside.iter().filter(|c| c.1 == line) { c.push(call(pe, at.0, line, With::TextLine, 0)?) }
+        self.values.extend([(0xd8, id), (0xe0, number), (0xe8, muted)]);
+        self.calls.extend(c);
+        Ok(())
+    }
+
     /// The names in the member list.
     pub fn names(&mut self, pe: &Pe) -> Result<()> {
         // A list with room for one 32-byte child inside: "if full, grow", then append.
@@ -402,7 +511,8 @@ impl Cave {
         for c in &self.calls {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
-            let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row };
+            let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row,
+                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line };
             // lea r11, [to]; mov r10d, place; jmp with
             b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
             b.extend([0x41, 0xba, c.place, 0, 0, 0, 0xe9]); b.extend(rel(entry(with), s + 18)?);
@@ -464,6 +574,7 @@ mod tests {
         let mut c = Cave::default();
         c.tools(&pe).unwrap();
         c.names(&pe).unwrap();
+        c.text_rows(&pe).unwrap();
         c.dots(&pe).unwrap();
         println!("{:x?} {:x?}", c.functions, c.values);
         let (b, p) = c.place(pe.base, pe.base + 0x3000_0000).unwrap();
