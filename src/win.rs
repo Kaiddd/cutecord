@@ -1,0 +1,86 @@
+//! Small Windows helpers.
+use std::path::Path;
+use windows_sys::Win32::{
+    Foundation::*,
+    System::{Console::*, DataExchange::*, Diagnostics::ToolHelp::*, Memory::*, Ole::CF_UNICODETEXT, Threading::*},
+    UI::WindowsAndMessaging::*,
+};
+
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+
+pub fn copy(text: &str) {
+    let w = wide(text);
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 { return }
+        EmptyClipboard();
+        let h = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+        if !h.is_null() {
+            let p = GlobalLock(h) as *mut u16;
+            if !p.is_null() { std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len()); GlobalUnlock(h); }
+            if SetClipboardData(CF_UNICODETEXT as u32, h).is_null() { GlobalFree(h); }
+        }
+        CloseClipboard();
+    }
+}
+
+pub fn open(p: &Path) {
+    unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(&p.display().to_string()).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL); }
+}
+
+/// Where the mouse is, and whether Backspace is held. Tests can say so without touching the real ones.
+pub fn cursor() -> (i32, i32, bool) {
+    if std::env::var_os("CUTECORD_SANDBOX").is_some() {
+        if let Some((x, y, b)) = std::fs::read_to_string(crate::settings::dir().join("cursor")).ok().and_then(|t| { let v: Vec<i32> = t.trim().split(',').filter_map(|n| n.parse().ok()).collect(); Some((*v.first()?, *v.get(1)?, v.len() > 2)) }) { return (x, y, b) }
+    }
+    let mut p = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut p); }
+    (p.x, p.y, unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(8) } < 0)
+}
+
+/// Messages go to the terminal cutecord was started from, or to cutecord.log without one.
+pub fn attach_console() {
+    use std::os::windows::io::IntoRawHandle;
+    unsafe {
+        let h = GetStdHandle(STD_ERROR_HANDLE);
+        if AttachConsole(ATTACH_PARENT_PROCESS) != 0 || !h.is_null() && h != INVALID_HANDLE_VALUE { return }
+        let d = crate::settings::dir();
+        let _ = std::fs::create_dir_all(&d);
+        if let Ok(f) = std::fs::File::create(d.join("cutecord.log")) { SetStdHandle(STD_ERROR_HANDLE, f.into_raw_handle()); }
+    }
+}
+pub fn ask(t: &str) -> bool { unsafe { MessageBoxW(std::ptr::null_mut(), wide(t).as_ptr(), wide("cutecord").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES } }
+pub fn error(t: &str) { unsafe { MessageBoxW(std::ptr::null_mut(), wide(t).as_ptr(), wide("cutecord").as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND); } }
+
+pub fn kill(pid: u32) {
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+        if !h.is_null() { TerminateProcess(h, 0); WaitForSingleObject(h, 5000); CloseHandle(h); }
+    }
+}
+
+/// Running native clients (`<root>\phoenix-*\Discord.exe`) of this install.
+pub fn processes_under(root: &Path) -> Vec<u32> {
+    let prefix = format!("{}\\phoenix-", root.display()).to_lowercase().replace('/', "\\");
+    let mut out = vec![];
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE { return out }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = size_of_val(&e) as u32;
+        let mut more = Process32FirstW(snap, &mut e) != 0;
+        while more {
+            let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("Discord.exe") {
+                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID);
+                if !h.is_null() {
+                    let (mut b, mut len) = ([0u16; 1024], 1024);
+                    if QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut len) != 0 && String::from_utf16_lossy(&b[..len as usize]).to_lowercase().starts_with(&prefix) { out.push(e.th32ProcessID) }
+                    CloseHandle(h);
+                }
+            }
+            more = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+    }
+    out
+}

@@ -1,0 +1,217 @@
+//! What the plugins need to remember about the account, kept only in memory.
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+/// The id cutecord's own commands, messages and the server-info channel author use.
+pub const APP_ID: &str = "1000000000000000001";
+pub const VIEW_CHANNEL: u64 = 1 << 10;
+const ADMINISTRATOR: u64 = 1 << 3;
+
+pub trait Json {
+    fn s(&self, k: &str) -> Option<&str>;
+    fn list(&self, k: &str) -> &[Value];
+}
+impl Json for Value {
+    fn s(&self, k: &str) -> Option<&str> { self.get(k)?.as_str() }
+    fn list(&self, k: &str) -> &[Value] { self.get(k).and_then(Value::as_array).map_or(&[], |v| v) }
+}
+
+pub fn bits(v: Option<&Value>) -> u64 {
+    match v { Some(Value::String(s)) => s.parse().unwrap_or(0), Some(v) => v.as_u64().unwrap_or(0), None => 0 }
+}
+pub fn snowflake_secs(id: &str) -> u64 { (id.parse::<u64>().unwrap_or(0) >> 22) / 1000 + 1_420_070_400 }
+pub fn now_secs() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+/// A fresh id newer than anything Discord has sent, for local messages.
+pub fn new_snowflake() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    (((ms - 1_420_070_400_000) << 22) | (N.fetch_add(1, Ordering::Relaxed) & 0xfff)).to_string()
+}
+pub fn iso_from_secs(s: u64) -> String {
+    let (days, t) = ((s / 86400) as i64, s % 86400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    format!("{:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000000+00:00", yoe + era * 400 + i64::from(m <= 2), t / 3600, t / 60 % 60, t % 60)
+}
+
+#[derive(Default, Clone)]
+pub struct User { pub username: String }
+
+#[derive(Default)]
+pub struct Guild {
+    pub name: String,
+    pub icon: Option<String>,
+    pub banner: Option<String>,
+    pub splash: Option<String>,
+    pub owner_id: String,
+    pub boosts: u64,
+    pub features: Vec<String>,
+    pub roles: HashMap<String, Value>,
+    /// Channels exactly as Discord sent them.
+    pub channels: HashMap<String, Value>,
+    pub my_roles: Vec<String>,
+    pub members: u64,
+    pub online: u64,
+    pub emojis: usize,
+    pub stickers: usize,
+}
+
+impl Guild {
+    /// The server-info channel's id: the server's own id, nudged so it's unique and still a snowflake.
+    pub fn info_channel(guild_id: &str) -> String { (guild_id.parse::<u64>().unwrap_or(0) + 7).to_string() }
+
+    pub fn permissions(&self, guild_id: &str, me: &str, ch: &Value) -> u64 {
+        if self.owner_id == me { return u64::MAX }
+        let role = |id: &str| bits(self.roles.get(id).and_then(|r| r.get("permissions")));
+        let mut p = self.my_roles.iter().fold(role(guild_id), |a, r| a | role(r));
+        if p & ADMINISTRATOR != 0 { return u64::MAX }
+        let ow = ch.list("permission_overwrites");
+        let ad = |o: &Value| (bits(o.get("allow")), bits(o.get("deny")));
+        if let Some(o) = ow.iter().find(|o| o.s("id") == Some(guild_id)) { let (a, d) = ad(o); p = p & !d | a; }
+        let (a, d) = ow.iter().filter(|o| o.s("id").is_some_and(|i| i != guild_id && self.my_roles.iter().any(|r| r == i)))
+            .map(ad).fold((0, 0), |x, y| (x.0 | y.0, x.1 | y.1));
+        p = p & !d | a;
+        if let Some(o) = ow.iter().find(|o| o.s("id") == Some(me)) { let (a, d) = ad(o); p = p & !d | a; }
+        p
+    }
+}
+
+pub struct Cached { pub msg: Value }
+
+#[derive(Default)]
+pub struct State {
+    pub me: String,
+    /// The account's real Nitro level, before FakeNitro changes what the client sees.
+    pub premium: u64,
+    pub users: HashMap<String, User>,
+    pub guilds: HashMap<String, Guild>,
+    pub channel_guild: HashMap<String, String>,
+    pub channel_names: HashMap<String, String>,
+    pub hidden: HashSet<String>,
+    pub voice: HashMap<String, String>,
+    pub presences: HashMap<(String, String), Value>,
+    pub emojis: HashMap<String, String>,
+    pub messages: HashMap<String, Cached>,
+    pub order: VecDeque<String>,
+    /// message id -> when it was deleted
+    pub deleted: HashMap<String, u64>,
+    pub deleted_by_channel: HashMap<String, Vec<String>>,
+    pub edits: HashMap<String, Vec<String>>,
+    pub typing: HashMap<String, HashMap<String, u64>>,
+    pub unknown_users: HashSet<String>,
+    /// Request headers used for the few lookups cutecord makes itself. Never written anywhere.
+    pub auth: Vec<(String, String)>,
+    pub resume_host: Option<String>,
+    /// Local (ephemeral) messages cutecord made: id -> channel
+    pub local: HashMap<String, String>,
+}
+
+const MAX_MESSAGES: usize = 20_000;
+
+impl State {
+    pub fn note_user(&mut self, u: &Value) {
+        if let (Some(id), Some(name)) = (u.s("id"), u.s("username")) {
+            self.users.insert(id.into(), User { username: name.into() });
+        }
+    }
+
+    pub fn cache_message(&mut self, m: &Value) {
+        let Some(id) = m.s("id") else { return };
+        if self.deleted.contains_key(id) { return }
+        if self.messages.insert(id.into(), Cached { msg: m.clone() }).is_none() {
+            self.order.push_back(id.into());
+            while self.order.len() > MAX_MESSAGES {
+                let Some(old) = self.order.pop_front() else { break };
+                if self.deleted.contains_key(&old) { self.order.push_back(old); if self.deleted.len() >= MAX_MESSAGES { break } } else { self.messages.remove(&old); self.edits.remove(&old); }
+            }
+        }
+    }
+
+    pub fn note_guild(&mut self, g: &Value) {
+        let Some(id) = g.s("id") else { return };
+        let props = g.get("properties").unwrap_or(g);
+        let e = self.guilds.entry(id.into()).or_default();
+        let set = |t: &mut Option<String>, k: &str| if let Some(v) = props.get(k) { *t = v.as_str().map(Into::into) };
+        if let Some(n) = props.s("name") { e.name = n.into() }
+        if let Some(o) = props.s("owner_id") { e.owner_id = o.into() }
+        set(&mut e.icon, "icon"); set(&mut e.banner, "banner"); set(&mut e.splash, "splash");
+        let num = |k: &str| g.get(k).or(props.get(k)).and_then(Value::as_u64);
+        if let Some(n) = num("premium_subscription_count") { e.boosts = n }
+        if let Some(n) = num("member_count") { e.members = n }
+        if props.get("features").is_some() { e.features = props.list("features").iter().filter_map(|f| f.as_str().map(Into::into)).collect() }
+        if g.get("roles").is_some() { e.roles = g.list("roles").iter().filter_map(|r| Some((r.s("id")?.to_string(), r.clone()))).collect() }
+        if g.get("emojis").is_some() {
+            e.emojis = g.list("emojis").len();
+            for m in g.list("emojis") { if let Some(i) = m.s("id") { self.emojis.insert(i.into(), id.into()); } }
+        }
+        if g.get("stickers").is_some() { e.stickers = g.list("stickers").len() }
+        for m in g.list("members") {
+            if m.get("user").and_then(|u| u.s("id")).or(m.s("user_id")) == Some(&self.me) { e.my_roles = role_ids(m) }
+        }
+        if g.get("channels").is_some() {
+            e.channels = g.list("channels").iter().filter_map(|c| Some((c.s("id")?.to_string(), c.clone()))).collect();
+            for c in g.list("channels").iter().chain(g.list("threads")) {
+                if let Some(cid) = c.s("id") {
+                    self.channel_guild.insert(cid.into(), id.into());
+                    if let Some(n) = c.s("name") { self.channel_names.insert(cid.into(), n.into()); }
+                }
+            }
+        }
+        for v in g.list("voice_states") { self.note_voice(v) }
+    }
+
+    pub fn note_voice(&mut self, v: &Value) {
+        let Some(u) = v.s("user_id") else { return };
+        match v.s("channel_id") { Some(c) => { self.voice.insert(u.into(), c.into()); } None => { self.voice.remove(u); } }
+    }
+}
+
+pub fn role_ids(m: &Value) -> Vec<String> { m.list("roles").iter().filter_map(|r| r.as_str().map(Into::into)).collect() }
+
+/// A message that exists only in this client.
+pub fn local_message(channel: &str, content: &str, extra: Value) -> Value {
+    let mut m = json!({
+        "id": new_snowflake(), "type": 0, "channel_id": channel, "content": content, "attachments": [], "embeds": [], "mentions": [],
+        "mention_roles": [], "mention_everyone": false, "pinned": false, "tts": false, "timestamp": iso_from_secs(now_secs()),
+        "edited_timestamp": null, "flags": 64, "components": [], "application_id": APP_ID,
+        "author": app_user(),
+    });
+    if let (Some(m), Value::Object(e)) = (m.as_object_mut(), extra) { m.extend(e) }
+    m
+}
+pub fn app_user() -> Value {
+    json!({ "id": APP_ID, "username": "cutecord", "global_name": null, "discriminator": "0000", "avatar": null, "bot": true, "public_flags": 0, "flags": 0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dates() {
+        assert_eq!(iso_from_secs(0), "1970-01-01T00:00:00.000000+00:00");
+        assert_eq!(iso_from_secs(1_798_848_000), "2027-01-02T00:00:00.000000+00:00");
+        assert_eq!(iso_from_secs(1_709_210_096), "2024-02-29T12:34:56.000000+00:00");
+        assert_eq!(snowflake_secs("175928847299117063"), 1_462_015_105);
+    }
+    #[test]
+    fn permissions_follow_discords_order() {
+        let mut g = Guild { owner_id: "9".into(), my_roles: vec!["2".into()], ..Default::default() };
+        g.roles.insert("1".into(), json!({ "permissions": "1024" }));
+        g.roles.insert("2".into(), json!({ "permissions": "0" }));
+        let ch = |o: Value| json!({ "permission_overwrites": o });
+        let sees = |g: &Guild, me: &str, c: Value| g.permissions("1", me, &c) & VIEW_CHANNEL != 0;
+        assert!(sees(&g, "5", ch(json!([]))));
+        assert!(!sees(&g, "5", ch(json!([{ "id": "1", "deny": "1024", "allow": "0" }]))));
+        assert!(sees(&g, "5", ch(json!([{ "id": "1", "deny": "1024", "allow": "0" }, { "id": "2", "allow": "1024", "deny": "0" }]))));
+        assert!(!sees(&g, "5", ch(json!([{ "id": "2", "allow": "1024", "deny": "0" }, { "id": "5", "allow": "0", "deny": "1024" }]))));
+        assert!(sees(&g, "9", ch(json!([{ "id": "1", "deny": "1024", "allow": "0" }]))));
+        g.roles.insert("2".into(), json!({ "permissions": "8" }));
+        assert!(sees(&g, "5", ch(json!([{ "id": "1", "deny": "1024", "allow": "0" }]))));
+    }
+}

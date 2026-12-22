@@ -1,0 +1,175 @@
+//! MessageLogger, ValidReply and ValidUser.
+use crate::{settings::Settings, state::{now_secs, Json, State}};
+use serde_json::{json, Value};
+
+pub fn is_message(v: &Value) -> bool {
+    v.s("id").is_some() && v.s("channel_id").is_some() && v.s("content").is_some() && v.get("author").is_some_and(Value::is_object)
+}
+
+fn author(m: &Value) -> &str { m.get("author").and_then(|a| a.s("id")).unwrap_or("") }
+
+fn logged(m: &Value, s: &Settings, st: &State) -> bool {
+    s.plugins.message_logger
+        && !(s.logger_ignore_self && author(m) == st.me)
+        && !(s.logger_ignore_bots && m["author"]["bot"] == true)
+}
+
+/// Every message that reaches the client, live or from history.
+pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
+    let id = m.s("id").unwrap_or("").to_string();
+    if st.local.contains_key(&id) { return }
+    let old = st.messages.get(&id).and_then(|c| c.msg.s("content")).map(str::to_string);
+    if let Some(old) = old {
+        let changed = Some(old.as_str()) != m.s("content") && m.get("edited_timestamp").is_some_and(|t| !t.is_null());
+        // The edit box opens with the shown text, so the account's own messages stay as they are.
+        if changed && !old.is_empty() && logged(m, s, st) && author(m) != st.me {
+            let e = st.edits.entry(id.clone()).or_default();
+            if e.last() != Some(&old) { e.push(old) }
+        }
+    }
+    st.cache_message(m);
+    if s.plugins.valid_reply && m.get("referenced_message").is_some_and(Value::is_null) {
+        let r = m.get("message_reference").and_then(|r| r.s("message_id")).and_then(|r| st.messages.get(r)).map(|c| c.msg.clone());
+        // Left undecorated: the tree walk reaches it next and treats it like any other message.
+        if let Some(r) = r { m["referenced_message"] = r }
+    }
+    decorate(m, st);
+}
+
+/// Adds what the logger knows to a message's text.
+pub fn decorate(m: &mut Value, st: &State) {
+    let id = m.s("id").unwrap_or("");
+    let mut text = String::new();
+    if let Some(e) = st.edits.get(id) {
+        for old in &e[e.len().saturating_sub(5)..] { for l in old.lines().filter(|l| !l.trim().is_empty()) { text += &format!("-# ✏️ {l}\n") } }
+    }
+    text += m.s("content").unwrap_or("");
+    if let Some(at) = st.deleted.get(id) { text += &format!("\n-# 🗑️ deleted <t:{at}:R>") }
+    m["content"] = text.trim_start_matches('\n').into();
+}
+
+/// MESSAGE_DELETE / MESSAGE_DELETE_BULK: messages to show again (not decorated yet), and the ids that really go away.
+pub fn deleted(d: &Value, s: &Settings, st: &mut State) -> (Vec<Value>, Vec<String>) {
+    let ids: Vec<String> = d.s("id").map(|i| vec![i.to_string()]).unwrap_or_else(|| d.list("ids").iter().filter_map(|i| i.as_str().map(Into::into)).collect());
+    let (mut keep, mut gone) = (vec![], vec![]);
+    for id in ids {
+        let Some(m) = st.messages.get(&id).map(|c| c.msg.clone()).filter(|m| logged(m, s, st) && !st.local.contains_key(&id)) else { gone.push(id); continue };
+        st.deleted.insert(id.clone(), now_secs());
+        st.deleted_by_channel.entry(m.s("channel_id").unwrap_or("").into()).or_default().push(id);
+        let mut m = m;
+        if let Some(g) = d.s("guild_id") { m["guild_id"] = g.into() }
+        keep.push(m);
+    }
+    (keep, gone)
+}
+
+/// The user deleted a message that only the logger still shows.
+pub fn dismiss(id: &str, st: &mut State) -> bool {
+    if st.deleted.remove(id).is_none() { return false }
+    st.edits.remove(id);
+    if let Some(m) = st.messages.remove(id) { if let Some(l) = m.msg.s("channel_id").and_then(|c| st.deleted_by_channel.get_mut(c)) { l.retain(|x| x != id) } }
+    true
+}
+
+/// `GET /channels/{id}/messages`: puts logged messages back where they were.
+pub fn history(list: &mut Value, channel: &str, query: &str, st: &State) {
+    let Some(a) = list.as_array_mut() else { return };
+    let id = |m: &Value| m.s("id").and_then(|i| i.parse::<u64>().ok()).unwrap_or(0);
+    let has = |k: &str| query.split('&').any(|p| p.starts_with(k));
+    let limit = query.split('&').find_map(|p| p.strip_prefix("limit=")?.parse().ok()).unwrap_or(50);
+    // The page covers everything up to its newest message, and everything at all where it hits an end.
+    let lo = if a.len() < limit && !has("after=") { 0 } else { a.iter().map(id).min().unwrap_or(0) };
+    let hi = if !has("before=") && !has("around=") && !has("after=") { u64::MAX } else { a.iter().map(id).max().unwrap_or(0) };
+    for d in st.deleted_by_channel.get(channel).into_iter().flatten() {
+        let n = d.parse().unwrap_or(0);
+        if n < lo || n > hi || a.iter().any(|m| id(m) == n) { continue }
+        if let Some(c) = st.messages.get(d) { a.push(c.msg.clone()) }
+    }
+    a.sort_by_key(|m| std::cmp::Reverse(id(m)));
+}
+
+/// Mentioned users that the message doesn't describe and the client may not know.
+pub fn unknown_mentions(m: &Value, st: &State) -> Vec<String> {
+    let c = m.s("content").unwrap_or("");
+    let mut out: Vec<String> = vec![];
+    for part in c.split("<@").skip(1) {
+        let Some((id, _)) = part.split_once('>') else { continue };
+        let id = id.trim_start_matches('!');
+        if id.len() < 17 || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) { continue }
+        if m.list("mentions").iter().any(|u| u.s("id") == Some(id)) || st.users.contains_key(id) || st.unknown_users.contains(id) || out.iter().any(|o| o == id) { continue }
+        out.push(id.into());
+    }
+    out
+}
+
+pub fn add_mentions(m: &mut Value, users: &[Value]) {
+    let c = m.s("content").unwrap_or("").to_string();
+    if !m["mentions"].is_array() { m["mentions"] = json!([]) }
+    let have: Vec<String> = m.list("mentions").iter().filter_map(|u| u.s("id").map(Into::into)).collect();
+    for u in users {
+        let Some(id) = u.s("id") else { continue };
+        if (c.contains(&format!("<@{id}>")) || c.contains(&format!("<@!{id}>"))) && !have.iter().any(|h| h == id) { m["mentions"].as_array_mut().unwrap().push(u.clone()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn msg(id: u64, content: &str, edited: bool) -> Value {
+        json!({ "id": id.to_string(), "channel_id": "9", "content": content, "author": { "id": "2", "username": "bob" }, "edited_timestamp": if edited { json!("x") } else { Value::Null }, "attachments": [], "mentions": [] })
+    }
+    #[test]
+    fn deleted_and_edited_messages_stay_and_come_back_in_history() {
+        let (s, mut st) = (Settings::default(), State { me: "1".into(), ..Default::default() });
+        for i in [100, 200, 300] { incoming(&mut msg(i, &format!("m{i}"), false), &s, &mut st) }
+        let mut e = msg(200, "new", true);
+        incoming(&mut e, &s, &mut st);
+        assert_eq!(e["content"], "-# ✏️ m200\nnew");
+        // Seeing the same edit again (history, reactions) doesn't add it twice.
+        let mut again = msg(200, "new", true);
+        incoming(&mut again, &s, &mut st);
+        assert_eq!(again["content"], e["content"]);
+        let (keep, gone) = deleted(&json!({ "id": "200", "channel_id": "9", "guild_id": "4" }), &s, &mut st);
+        let mut keep = keep;
+        crate::plugins::rewrite(&mut keep[0], &s, &mut st, None);
+        assert!(gone.is_empty() && keep[0]["content"].as_str().unwrap().starts_with("-# ✏️ m200\nnew\n-# 🗑️ deleted <t:") && keep[0]["guild_id"] == "4");
+        let mut page = json!([msg(300, "m300", false), msg(100, "m100", false)]);
+        history(&mut page, "9", "limit=50", &st);
+        assert_eq!(page.as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["300", "200", "100"]);
+        let mut old = json!([msg(100, "m100", false)]);
+        history(&mut old, "9", "before=150&limit=1", &st);
+        assert_eq!(old.as_array().unwrap().len(), 1);
+        assert!(dismiss("200", &mut st) && !dismiss("200", &mut st));
+        assert_eq!(deleted(&json!({ "ids": ["777"] }), &s, &mut st), (vec![], vec!["777".to_string()]));
+    }
+    #[test]
+    fn replies_to_deleted_messages_are_filled_in() {
+        let (s, mut st) = (Settings::default(), State::default());
+        incoming(&mut msg(100, "original", false), &s, &mut st);
+        deleted(&json!({ "id": "100" }), &s, &mut st);
+        let mut r = msg(101, "reply", false);
+        r["message_reference"] = json!({ "message_id": "100" });
+        r["referenced_message"] = Value::Null;
+        crate::plugins::rewrite(&mut r, &s, &mut st, None);
+        let c = r["referenced_message"]["content"].as_str().unwrap();
+        assert!(c.starts_with("original\n-# ") && c.matches("deleted").count() == 1);
+    }
+    #[test]
+    fn own_edits_are_left_alone() {
+        let (s, mut st) = (Settings::default(), State { me: "2".into(), ..Default::default() });
+        incoming(&mut msg(1, "a", false), &s, &mut st);
+        let mut e = msg(1, "b", true);
+        incoming(&mut e, &s, &mut st);
+        assert_eq!(e["content"], "b");
+    }
+    #[test]
+    fn mentions() {
+        let mut st = State::default();
+        let mut m = msg(1, "<@123456789012345678> <@!223456789012345678> <@123456789012345678> <@12> <@&323456789012345678>", false);
+        assert_eq!(unknown_mentions(&m, &st), ["123456789012345678", "223456789012345678"]);
+        st.unknown_users.insert("223456789012345678".into());
+        assert_eq!(unknown_mentions(&m, &st).len(), 1);
+        add_mentions(&mut m, &[json!({ "id": "123456789012345678" }), json!({ "id": "999" })]);
+        assert_eq!(m["mentions"].as_array().unwrap().len(), 1);
+    }
+}

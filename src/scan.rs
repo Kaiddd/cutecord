@@ -1,0 +1,275 @@
+//! Finds things in Discord.exe by what they *are*, never by where they are.
+//!
+//! Every lookup starts from a string the client needs at runtime (an environment variable name, an
+//! i18n key) and walks references from there, so ordinary recompiles don't invalidate it.
+use anyhow::{bail, Context, Result};
+use std::path::Path;
+
+pub struct Section { pub name: String, pub rva: usize, pub vsize: usize, pub raw: usize, pub raw_size: usize }
+
+pub struct Pe { map: memmap2::Mmap, pub sections: Vec<Section> }
+
+fn u16_at(d: &[u8], o: usize) -> Option<usize> { Some(u16::from_le_bytes(d.get(o..o + 2)?.try_into().ok()?) as usize) }
+fn u32_at(d: &[u8], o: usize) -> Option<usize> { Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?) as usize) }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Patch { pub what: &'static str, pub rva: usize, pub old: Vec<u8>, pub new: Vec<u8> }
+
+impl Pe {
+    pub fn open(path: &Path) -> Result<Self> {
+        let f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let map = unsafe { memmap2::Mmap::map(&f)? };
+        let parse = || {
+            let pe = u32_at(&map, 0x3c)?;
+            if map.get(pe..pe + 4)? != b"PE\0\0" { return None; }
+            let n = u16_at(&map, pe + 6)?;
+            let table = pe + 24 + u16_at(&map, pe + 20)?;
+            let sections = (0..n).map(|i| {
+                let h = table + i * 40;
+                Some(Section {
+                    name: String::from_utf8_lossy(map.get(h..h + 8)?).trim_end_matches('\0').to_string(),
+                    vsize: u32_at(&map, h + 8)?, rva: u32_at(&map, h + 12)?,
+                    raw_size: u32_at(&map, h + 16)?, raw: u32_at(&map, h + 20)?,
+                })
+            }).collect::<Option<Vec<_>>>()?;
+            Some(sections)
+        };
+        let sections = parse().context("not a 64-bit PE file")?;
+        Ok(Self { map, sections })
+    }
+
+    fn section(&self, name: &str) -> Result<(&Section, &[u8])> {
+        let s = self.sections.iter().find(|s| s.name == name).with_context(|| format!("no {name} section"))?;
+        let d = self.map.get(s.raw..s.raw + s.raw_size.min(s.vsize)).context("truncated section")?;
+        Ok((s, d))
+    }
+
+    pub fn find_rdata(&self, needle: &[u8]) -> Result<Vec<usize>> {
+        let (s, d) = self.section(".rdata")?;
+        Ok(memchr::memmem::find_iter(d, needle).map(|o| s.rva + o).collect())
+    }
+
+    /// `lea reg, [rip+x]` sites resolving to `target`.
+    pub fn lea_refs(&self, target: usize) -> Result<Vec<usize>> {
+        let (s, d) = self.section(".text")?;
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+        let step = d.len().div_ceil(threads);
+        let mut out = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..threads).map(|t| sc.spawn(move || {
+                let (a, b) = (t * step, ((t + 1) * step).min(d.len().saturating_sub(7)));
+                (a..b).filter(|&i| (d[i] & 0xfb) == 0x48 && d[i + 1] == 0x8d && d[i + 2] & 0xc7 == 5
+                    && (s.rva + i + 7) as i64 + i32::from_le_bytes(d[i + 3..i + 7].try_into().unwrap()) as i64 == target as i64)
+                    .map(|i| s.rva + i).collect::<Vec<_>>()
+            })).collect();
+            hs.into_iter().flat_map(|h| h.join().unwrap()).collect::<Vec<_>>()
+        });
+        out.sort_unstable();
+        Ok(out)
+    }
+
+    /// `call rel32` sites that target `f`.
+    pub fn callers(&self, f: usize) -> Result<Vec<usize>> {
+        let (s, d) = self.section(".text")?;
+        Ok(memchr::memchr_iter(0xe8, d).filter(|&i| i + 5 <= d.len()
+            && (s.rva + i + 5) as i64 + i32::from_le_bytes(d[i + 1..i + 5].try_into().unwrap()) as i64 == f as i64)
+            .map(|i| s.rva + i).collect())
+    }
+
+    /// Start of the function containing `rva`, from the exception directory.
+    pub fn function_start(&self, rva: usize) -> Result<usize> {
+        let (_, d) = self.section(".pdata")?;
+        let (mut lo, mut hi) = (0, d.len() / 12);
+        while lo < hi {
+            let m = (lo + hi) / 2;
+            if u32_at(d, m * 12).unwrap() <= rva { lo = m + 1 } else { hi = m }
+        }
+        if lo == 0 { bail!("no function covers {rva:#x}") }
+        Ok(u32_at(d, (lo - 1) * 12).unwrap())
+    }
+
+    /// The function part covering `rva`.
+    fn function_range(&self, rva: usize) -> Result<(usize, usize)> {
+        let a = self.function_start(rva)?;
+        let (_, d) = self.section(".pdata")?;
+        let (mut lo, mut hi) = (0, d.len() / 12);
+        while lo < hi { let m = (lo + hi) / 2; if u32_at(d, m * 12).unwrap() < a { lo = m + 1 } else { hi = m } }
+        Ok((a, u32_at(d, lo * 12 + 4).context("truncated function table")?))
+    }
+
+    /// `movss xmmN, [rip+x]` loading exactly `value`: (instruction, its displacement, N).
+    fn float_loads(&self, value: f32) -> Result<Vec<(usize, usize, u8)>> {
+        let (s, d) = self.section(".text")?;
+        let (r, rd) = self.section(".rdata")?;
+        Ok(memchr::memmem::find_iter(d, &[0x0f, 0x10]).filter_map(|i| {
+            let rex = i >= 1 && d[i - 1] == 0x44;
+            let start = i.checked_sub(1 + rex as usize)?;
+            let m = *d.get(i + 2)?;
+            if d[start] != 0xf3 || m & 0xc7 != 5 { return None }
+            let to = (s.rva + i + 7) as i64 + i32::from_le_bytes(d.get(i + 3..i + 7)?.try_into().ok()?) as i64 - r.rva as i64;
+            let b = rd.get(usize::try_from(to).ok()?..)?.get(..4)?;
+            (b == value.to_le_bytes()).then_some((s.rva + start, s.rva + i + 3, (m >> 3 & 7) + if rex { 8 } else { 0 }))
+        }).collect())
+    }
+
+    /// VolumeBooster: the user and stream volume sliders end at 200, and so does what they set.
+    pub fn volume_patches(&self) -> Result<Vec<Patch>> {
+        let new = self.find_rdata(&crate::volume::MAX.to_le_bytes())?.into_iter().find(|a| a % 4 == 0).context("volume: no constant to use")?;
+        let loads = self.float_loads(crate::volume::NORMAL_MAX)?;
+        let patch = |at: usize| Patch { what: "volume limit", rva: at, old: self.bytes(at, 4).unwrap().into(), new: ((new as i64 - at as i64 - 4) as i32).to_le_bytes().into() };
+        // The setters: min(200), and shortly after that a division by 100.0 (the loudness curve).
+        let clamps: Vec<Patch> = loads.iter().filter(|l| self.bytes(l.1 + 4, 3).is_some_and(|b| b[..2] == [0xf3, 0x0f] && b[2] == 0x5d)
+            && self.bytes(l.1 + 4, 64).is_some_and(|b| b.windows(4).enumerate().any(|(i, w)| w == [0xf2, 0x0f, 0x5e, 0x05] && {
+                let at = l.1 + 4 + i + 8;
+                let to = at as i64 + i32::from_le_bytes(b.get(i + 4..i + 8).map_or([0; 4], |x| x.try_into().unwrap())) as i64;
+                self.bytes(to as usize, 8) == Some(&100f64.to_le_bytes())
+            }))).map(|l| patch(l.1)).collect();
+        // The sliders: whatever the code naming "User Volume" calls, and the small wrappers passing 200 as the maximum.
+        let mut parts = vec![];
+        for a in self.find_rdata(b"User VolumeUSER_VOLUMEuser-volume")? { for off in [0, 11, 22] { for r in self.lea_refs(a + off)? { let f = self.function_range(r)?; if !parts.contains(&f) { parts.push(f) } } } }
+        let mut callees = std::collections::HashSet::new();
+        for (a, b) in parts {
+            let d = self.bytes(a, b - a).unwrap_or_default();
+            for i in memchr::memchr_iter(0xe8, d) { if let Some(x) = d.get(i + 1..i + 5) { callees.insert((a + i + 5) as i64 + i32::from_le_bytes(x.try_into().unwrap()) as i64); } }
+        }
+        let sliders: Vec<Patch> = loads.iter().filter(|l| l.2 == 2 && self.function_range(l.0).is_ok_and(|(a, b)| callees.contains(&(a as i64)) || b - a < 64)).map(|l| patch(l.1)).collect();
+        if !(1..=4).contains(&clamps.len()) || !(1..=6).contains(&sliders.len()) { bail!("volume limit: found {} setters and {} sliders", clamps.len(), sliders.len()) }
+        Ok([clamps, sliders].concat())
+    }
+
+    /// DisableCallIdle: when the timer for being alone in a call fires, Discord checks that you still
+    /// are. Make that check say no.
+    pub fn call_idle_patch(&self) -> Result<Vec<Patch>> {
+        let mut out = vec![];
+        for a in self.find_rdata(b"call_idle_disconnect")? { for r in self.lea_refs(a)? {
+            let (f, _) = self.function_range(r)?;
+            let d = self.bytes(f, r - f).unwrap_or_default();
+            // call; (nop); cmp rax, 1; jne
+            for i in memchr::memmem::find_iter(d, &[0x48, 0x83, 0xf8, 0x01, 0x0f, 0x85]) {
+                if i >= 6 && (d[i - 5] == 0xe8 || d[i - 6] == 0xe8) { out.push(Patch { what: "call idle", rva: f + i + 4, old: vec![0x0f, 0x85], new: vec![0x90, 0xe9] }) }
+            }
+        } }
+        if out.len() != 1 { bail!("call idle: found {} checks", out.len()) }
+        Ok(out)
+    }
+
+    /// DisableHardwareAcceleration: Direct3D's names for "decode H.264/H.265/AV1/VP9 on the GPU".
+    /// With names no driver knows, the engine finds no hardware decoder and uses its software ones.
+    pub fn video_decoder_patches(&self) -> Result<Vec<Patch>> {
+        let id = |a: u32, b: u16, c: u16, d: [u8; 8]| [&a.to_le_bytes()[..], &b.to_le_bytes(), &c.to_le_bytes(), &d].concat();
+        let ids = [id(0x1b81be68, 0xa0c7, 0x11d3, [0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5]), id(0x5b11d51b, 0x2f4c, 0x4452, [0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0]),
+            id(0xb8be4ccb, 0xcf53, 0x46ba, [0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a]), id(0x463707f8, 0xa1d0, 0x4585, [0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e])];
+        let mut out = vec![];
+        for i in ids { for rva in self.find_rdata(&i)? { let mut new = i.clone(); new[8..].fill(0xcc); out.push(Patch { what: "video decoders", rva, old: i.clone(), new }) } }
+        if out.is_empty() { bail!("no video decoder ids") }
+        Ok(out)
+    }
+
+    pub fn bytes(&self, rva: usize, len: usize) -> Option<&[u8]> {
+        let s = self.sections.iter().find(|s| rva >= s.rva && rva + len <= s.rva + s.raw_size)?;
+        self.map.get(rva - s.rva + s.raw..rva - s.rva + s.raw + len)
+    }
+
+    /// The client reads its server addresses from `LIBDISCORD_*` variables, but shipped builds pass
+    /// `allow_overrides = false`. Find that argument and make it `true`.
+    pub fn endpoint_override_patch(&self) -> Result<Patch> {
+        let anchors = self.find_rdata(b"LIBDISCORD_ENV")?;
+        let mut hits = vec![];
+        for a in anchors {
+            for r in self.lea_refs(a)? {
+                for c in self.callers(self.function_start(r)?)? {
+                    // xor r8d,r8d right before the call == `false`
+                    let old = [0x45u8, 0x31, 0xc0];
+                    if self.bytes(c - 3, 3) == Some(&old) {
+                        let p = Patch { what: "endpoint overrides", rva: c - 3, old: old.into(), new: vec![0x41, 0xb0, 0x01] };
+                        if !hits.contains(&p) { hits.push(p) }
+                    }
+                }
+            }
+        }
+        match hits.len() {
+            1 => Ok(hits.remove(0)),
+            n => bail!("expected one endpoint gate, found {n}; this Discord build needs a cutecord update"),
+        }
+    }
+
+    /// Crash reports go straight to Sentry, not through the API. Same-length, never-resolving hostnames
+    /// keep them on this PC, along with the client-integrity report they carry.
+    pub fn crash_report_patches(&self) -> Result<Vec<Patch>> {
+        let (s, d) = self.section(".rdata")?;
+        let re = regex::bytes::Regex::new(r"o\d+\.ingest(\.[a-z]{2})?\.sentry\.io").unwrap();
+        let out: Vec<Patch> = re.find_iter(d).map(|m| {
+            let mut new = vec![b'x'; m.len()];
+            let end = m.len() - b".invalid".len();
+            new[end..].copy_from_slice(b".invalid");
+            Patch { what: "crash reports", rva: s.rva + m.start(), old: m.as_bytes().into(), new }
+        }).collect();
+        if out.is_empty() { bail!("no crash report address found") }
+        Ok(out)
+    }
+
+    /// The loading lines sit in one run of text: `...LOADING_LINE_14<text>LOADING_LINE_15<text>...`,
+    /// each followed by its key. Texts are replaced in place, padded to their old length.
+    pub fn loading_line_patches(&self, quotes: &[String]) -> Result<Vec<Patch>> {
+        if quotes.is_empty() { return Ok(vec![]) }
+        let (s, d) = self.section(".rdata")?;
+        let key = regex::bytes::Regex::new(r"(?:ACCESSIBILITY_)?LOADING_(?:LINE|TIP|KEYBIND_TIP)_\d+").unwrap();
+        let mut out = vec![];
+        let mut seen = std::collections::HashSet::new();
+        let keys: Vec<_> = key.find_iter(d).map(|m| (m.start(), m.end())).collect();
+        for w in keys.windows(2) {
+            let (a, b) = (w[0].1, w[1].0);
+            let Some(text) = d.get(a..b) else { continue };
+            // Only plain sentences: anything with placeholders or hooks is parsed by the client.
+            let plain = (12..200).contains(&text.len()) && std::str::from_utf8(text).is_ok_and(|t| !t.contains(['{', '$', '[', '\0', '_']) && t.contains(' '));
+            if !plain || !seen.insert(a) { continue }
+            let fits: Vec<&String> = quotes.iter().filter(|q| q.len() <= text.len() && !q.contains(['{', '}', '$', '[', '<', '\''])).collect();
+            let Some(q) = fits.get(out.len() % fits.len().max(1)) else { continue };
+            let mut new = q.as_bytes().to_vec();
+            new.resize(text.len(), b' ');
+            out.push(Patch { what: "loading line", rva: s.rva + a, old: text.into(), new });
+        }
+        if out.is_empty() { bail!("no loading lines found") }
+        Ok(out)
+    }
+
+    /// Discord's settings have a staff category with a "Build Overrides" page that is empty in release
+    /// builds. They become the "cutecord" category and its "Plugins" page.
+    pub fn settings_label_patches(&self) -> Result<Vec<Patch>> {
+        let (s, d) = self.section(".rdata")?;
+        let mut out = vec![];
+        for (old, before, new) in [("Staff Only", "USER_SETTINGS_STAFF_ONLY_SECTION", "cutecord"), ("Build Overrides", "", crate::page::TAB)] {
+            let find = [before, old].concat();
+            let hits: Vec<usize> = memchr::memmem::find_iter(d, find.as_bytes()).map(|i| i + before.len()).collect();
+            if hits.is_empty() || hits.len() > 8 { bail!("settings label {old:?}: found {} times", hits.len()) }
+            let mut n = new.as_bytes().to_vec();
+            n.resize(old.len(), b' ');
+            out.extend(hits.into_iter().map(|i| Patch { what: "settings label", rva: s.rva + i, old: old.into(), new: n.clone() }));
+        }
+        Ok(out)
+    }
+
+    /// Names of the experiments that decide who may use the native client.
+    pub fn rollout_experiments(&self) -> Result<Vec<String>> {
+        let (_, d) = self.section(".rdata")?;
+        let re = regex::bytes::Regex::new(r"20\d\d-\d\d-phoenix-(?:rollout|app-access)(?:-desktop)?").unwrap();
+        let v: std::collections::BTreeSet<String> = re.find_iter(d).map(|m| String::from_utf8_lossy(m.as_bytes()).into()).collect();
+        if v.is_empty() { bail!("no rollout experiment found") }
+        Ok(v.into_iter().collect())
+    }
+
+    /// Test profile only: point the known-folder ids at throwaway locations so a test instance can
+    /// never see the real profile.
+    pub fn sandbox_patches(&self) -> Result<Vec<Patch>> {
+        const LOCAL: [u8; 16] = [0x85, 0x27, 0xb3, 0xf1, 0xba, 0x6f, 0xcf, 0x4f, 0x9d, 0x55, 0x7b, 0x8e, 0x7f, 0x15, 0x70, 0x91];
+        const ROAMING: [u8; 16] = [0xdb, 0x85, 0xb6, 0x3e, 0xf9, 0x65, 0xf6, 0x4c, 0xa0, 0x3a, 0xe3, 0xef, 0x65, 0x72, 0x9f, 0x3d];
+        const LOCAL_LOW: [u8; 16] = [0xa4, 0xa1, 0x20, 0xa5, 0x80, 0x17, 0xf6, 0x4f, 0xbd, 0x18, 0x16, 0x73, 0x43, 0xc5, 0xaf, 0x16];
+        const INET_CACHE: [u8; 16] = [0xe8, 0x81, 0x24, 0x35, 0xbe, 0x33, 0x51, 0x42, 0xba, 0x85, 0x60, 0x07, 0xca, 0xed, 0xcf, 0x9d];
+        let mut out = vec![];
+        for (what, from, to) in [("test local folder", LOCAL, LOCAL_LOW), ("test roaming folder", ROAMING, INET_CACHE)] {
+            let hits = self.find_rdata(&from)?;
+            if hits.is_empty() { bail!("{what}: id not found") }
+            out.extend(hits.into_iter().map(|rva| Patch { what, rva, old: from.into(), new: to.into() }));
+        }
+        Ok(out)
+    }
+}

@@ -1,0 +1,28 @@
+//! Plugins are transformations of Discord's own data. They match objects by shape ("has a username
+//! and an id"), not by endpoint, so new endpoints and fields keep working without changes here.
+pub mod access;
+pub mod channels;
+pub mod commands;
+pub mod messages;
+pub mod outgoing;
+pub mod people;
+
+use crate::{settings::Settings, state::{Json, State}};
+use serde_json::Value;
+
+/// Applies every shape-based plugin to a whole JSON tree. `guild` is the server it belongs to, if known.
+pub fn rewrite(v: &mut Value, s: &Settings, st: &mut State, guild: Option<&str>) {
+    match v {
+        Value::Array(a) => a.iter_mut().for_each(|x| rewrite(x, s, st, guild)),
+        Value::Object(_) => {
+            let own = v.s("guild_id").map(str::to_string);
+            let guild = own.as_deref().or(guild);
+            if v.s("username").is_some() { st.note_user(v) }
+            if messages::is_message(v) { messages::incoming(v, s, st) }
+            people::names(v, s, st);
+            people::presence(v, s, st);
+            if let Some(o) = v.as_object_mut() { for (_, x) in o.iter_mut() { if x.is_object() || x.is_array() { rewrite(x, s, st, guild) } } }
+        }
+        _ => {}
+    }
+}
