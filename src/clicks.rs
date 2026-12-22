@@ -9,7 +9,9 @@ pub const ROOM: usize = 0x1000;
 pub const COPY: u32 = 0x8000 + 62;
 /// The thread message for ViewRaw's button, with the message and whether it was the right mouse button.
 pub const RAW: u32 = 0x8000 + 59;
-/// What kind of button ViewRaw's is. Discord's own in that bar are numbered from 0.
+/// The thread message for MessageLogger's "Clear history" button, with the message.
+pub const CLEAR: u32 = 0x8000 + 56;
+/// What kind of button ViewRaw's is, and MessageLogger's after it. Discord's own in that bar are numbered from 0.
 #[cfg(test)] pub const KIND: u8 = 0x5c;
 
 // These replace the calls that deliver a message action (r8: the action; or r9: an Rc of it).
@@ -52,12 +54,16 @@ cc_click_two:
     mov r11, [r10+8]
     cmp r11, [rip+cc_click_slots+56]
     jne 3f
+    cmp byte ptr [r10+0x18], 0x5d
+    je 6f
     cmp byte ptr [r10+0x18], 0x5c
     jne 9f
     xor r9d, r9d
     jmp 4f
 3:  cmp r11, [rip+cc_click_slots+64]
     jne 9f
+    cmp byte ptr [r10+0x28], 0x5d
+    je 7f
     cmp byte ptr [r10+0x28], 0x5c
     jne 9f
     mov r9d, 1
@@ -70,6 +76,12 @@ cc_click_two:
     call [rax]
     xor eax, eax
     add rsp, 0x28
+    ret
+6:  xor r9d, r9d
+    mov edx, 0x8038
+    mov r8, [r10+0x10]
+    jmp 5b
+7:  xor eax, eax
     ret
 9:  jmp rax
 .p2align 3
@@ -223,6 +235,9 @@ mod tests {
             (action(&[(0, 0xab), (1, press), (2, 99), (3, 2), (5, kind)]), None),
             (action(&[(0, 0xab), (1, menu), (2, 99), (5, kind)]), Some((RAW, 99, 1))),
             (action(&[(0, 0xab), (1, menu), (2, 99), (3, kind)]), None),
+            (action(&[(0, 0xab), (1, press), (2, 99), (3, kind + 1)]), Some((CLEAR, 99, 0))),
+            // Nothing happens on a right click on that one.
+            (action(&[(0, 0xab), (1, menu), (2, 99), (5, kind + 1)]), Some((0, 0, 0))),
             (action(&[(0, 0xab), (1, 0x8000000000000001), (2, 99), (3, kind), (5, kind)]), None),
         ];
         unsafe {
@@ -243,7 +258,7 @@ mod tests {
                     // Every register but the volatile ones is afterwards what it was.
                     assert_eq!(out[1..], regs[1..]);
                     let did = std::mem::take(&mut *DID.lock().unwrap());
-                    assert_eq!((out[0], did), match told { Some((n, a, b)) => (0, vec![format!("tell 42: {n:x} {a} {b}")]), None => (3, vec![format!("passed 1 2 {r8:x} {r9:x}")]) });
+                    assert_eq!((out[0], did), match told { Some((0, ..)) => (0, vec![]), Some((n, a, b)) => (0, vec![format!("tell 42: {n:x} {a} {b}")]), None => (3, vec![format!("passed 1 2 {r8:x} {r9:x}")]) });
                 }
             }
         }

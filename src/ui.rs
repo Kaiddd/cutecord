@@ -83,6 +83,7 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                 cave::CLICK if m.hwnd.is_invalid() => if let Some(t) = app.clicked_voice(m.wParam.0 as u64, Duration::from_millis(GetDoubleClickTime() as u64)) { pop::send(app, Show::Sorry(t.into())) },
                 clicks::COPY if m.hwnd.is_invalid() => copyfile::pressed(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
                 wholefile::CLICK if m.hwnd.is_invalid() => wholefile::pressed(app, m.wParam.0),
+                clicks::CLEAR if m.hwnd.is_invalid() => rawbar::clear(app, m.wParam.0 as u64),
                 clicks::RAW if m.hwnd.is_invalid() => rawbar::pressed(app, m.wParam.0 as u64, m.lParam.0 == 1),
                 HIDE if m.hwnd.is_invalid() => { page::with(|p| p.hide()); }
                 WM_TIMER if m.hwnd.is_invalid() => if !IsWindow(Some(hwnd)).as_bool() || app.pid.load(Ordering::Relaxed) != pid { break },

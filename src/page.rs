@@ -797,6 +797,7 @@ impl Build<'_> {
         self.y += 4.;
         self.text("Manage plugin UI elements", 20., 600, Ink::Text, 24.)?;
         let mut raw = vec![];
+        if self.s.plugins.message_logger { raw.push(("MessageLogger", Svg::History, "history_button")) }
         if self.s.plugins.view_raw { raw.push(("ViewRaw", Svg::Raw, "raw_button")) }
         for (title, about, all) in [("Chatbar Buttons", "These are the buttons on the right side of the chat input bar", vec![]), ("Message Popover Buttons", "These are the floating buttons on the right when you hover over a message", raw)] {
             self.text(title, 20., 600, Ink::Text, 8.)?;

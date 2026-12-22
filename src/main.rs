@@ -187,11 +187,11 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
         (s.plugins.message_logger, "MessageLogger", new(grey::find)),
         (s.plugins.role_color_everywhere, "RoleColorEverywhere", new(colors::find)),
         (s.plugins.show_me_your_name, "ShowMeYourName", new(author::find)),
-        (s.plugins.copy_file_contents || s.plugins.view_raw, if s.plugins.view_raw { "ViewRaw" } else { "CopyFileContents" }, new(clicks::find)),
+        (s.plugins.copy_file_contents || s.plugins.view_raw || s.plugins.message_logger, if s.plugins.view_raw { "ViewRaw" } else if s.plugins.message_logger { "MessageLogger" } else { "CopyFileContents" }, new(clicks::find)),
         // Not without a way to know that they're pressed.
         (s.plugins.copy_file_contents, "CopyFileContents", new(copyfile::find)),
         (s.plugins.copy_file_contents, "CopyFileContents (whole files)", new(wholefile::find)),
-        (s.plugins.view_raw, "ViewRaw", new(rawbar::find)),
+        (s.plugins.view_raw || s.plugins.message_logger, if s.plugins.view_raw { "ViewRaw" } else { "MessageLogger" }, new(rawbar::find)),
         (s.plugins.no_reply_mention, "NoReplyMention", new(reply::find)),
         (s.plugins.sort_friend_requests && s.request_dates, "SortFriendRequests", new(since::find)),
         (s.plugins.fix_images_quality, "FixImagesQuality", new(sized::find)),

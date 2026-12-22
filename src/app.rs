@@ -45,6 +45,8 @@ pub struct App {
     /// The same for wholefile.rs.
     pub whole: AtomicUsize,
     pub raw_button: AtomicUsize,
+    /// The messages Discord knows to have a history, for the button that clears it.
+    history: Mutex<Vec<u64>>,
     /// UserVoiceShow: whose icon was clicked last, and when, and the channel to join once it's open, with its name.
     clicked: Mutex<Option<(u64, Instant)>>,
     pub joining: Mutex<Option<(String, Instant)>>,
@@ -122,7 +124,7 @@ impl App {
         Ok(Arc::new(Self {
             pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            servers: Default::default(), report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), fakes: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
+            history: Default::default(), servers: Default::default(), report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), fakes: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
@@ -202,11 +204,19 @@ impl App {
     /// RoleColorEverywhere: mentions have the colours of this server.
     fn on_screen(&self, g: Option<String>, st: &mut State) { st.screen = g.unwrap_or_default(); self.recolor(st) }
     fn recolor(&self, st: &mut State) {
+        self.tell_history(st, self.pid.load(Ordering::Relaxed));
         if !st.newly_lost.is_empty() { self.grey.lock().unwrap_or_else(|e| e.into_inner()).add(&std::mem::take(&mut st.newly_lost)) }
         if !st.new_fakes.is_empty() { let mut f = self.fakes.lock().unwrap_or_else(|e| e.into_inner()); for id in std::mem::take(&mut st.new_fakes) { f.highlight(&id, st.fakes[&id]) } }
         self.reply.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());
         self.colors.lock().unwrap_or_else(|e| e.into_inner()).update(st);
         self.author.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());
+    }
+
+    fn tell_history(&self, st: &State, pid: u32) {
+        let at = self.raw_button.load(Ordering::Relaxed);
+        if at == 0 { return }
+        let (now, mut was) = (rawbar::history(st), self.history.lock().unwrap_or_else(|e| e.into_inner()));
+        if *was != now && pid != 0 { rawbar::tell_history(pid, at, &now); *was = now }
     }
 
     /// Notes what's open as Discord says it. Threads next to a channel have a header too, so those don't count.
@@ -303,9 +313,10 @@ impl App {
     /// Shows a message as Discord has it: without its edits, or not at all if it's deleted.
     pub fn forget_message(&self, ch: &str, id: &str) {
         let mut st = self.st();
-        if let Some(e) = self.dismiss(ch, id, &mut st) { drop(st); return self.emit_all(e) }
+        if let Some(e) = self.dismiss(ch, id, &mut st) { self.tell_history(&st, self.pid.load(Ordering::Relaxed)); drop(st); return self.emit_all(e) }
         st.edits.remove(id);
         st.lost.remove(id);
+        self.tell_history(&st, self.pid.load(Ordering::Relaxed));
         drop(st);
         self.show_message(ch, id);
     }
@@ -355,10 +366,13 @@ impl App {
         self.rt.spawn(async move { if let Some(p) = crate::tools::picture(&app, &url, 64).await { app.faces.lock().unwrap().insert(url, Some(p)); } });
         false
     }
-    /// Tells ViewRaw's button about the settings and our icon.
+    /// Tells the buttons over messages about the settings and our icons.
     pub fn raw_button(&self, s: &Settings, pid: u32) {
-        let icon = self.icons.lock().unwrap().as_ref().and_then(|t| t.number("raw"));
-        rawbar::tell(pid, self.raw_button.load(Ordering::Relaxed), icon, s);
+        let icons = { let t = self.icons.lock().unwrap(); ["raw", "history"].map(|n| t.as_ref().and_then(|t| t.number(n))) };
+        rawbar::tell(pid, self.raw_button.load(Ordering::Relaxed), icons, s);
+        // Discord may have started again.
+        self.history.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.tell_history(&self.st(), pid);
     }
     /// Has Discord draw a message again.
     pub fn redraw(&self, ch: &str, id: &str) {
