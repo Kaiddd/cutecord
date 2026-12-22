@@ -1,4 +1,5 @@
-//! SortFriendRequests' dates: behind the name in the row of a friend request, when it was sent.
+//! SortFriendRequests' dates: behind the name in the row of a friend request, when it was sent. Only for those that
+//! can't be before the buttons there, like in Vencord (`cave::Table::date`).
 //!
 //! Discord draws that name with one of two functions, which get its text and own it. Our code runs in place of both:
 //! for a request in the memory shared with cutecord it gives them a new text, made with Discord's own allocator, and
@@ -179,6 +180,8 @@ impl Dates {
         let Ok(id) = id.parse() else { return };
         for (o, b) in self.change(id, since.map(|s| format!(" · {}", crate::server::day(s)))) { launch::poke(self.pid, self.at + o, &b) }
     }
+    #[cfg(test)]
+    pub fn has(&self, id: u64) -> bool { self.ids.contains(&id) }
     /// What to write where, in this order: Discord finds an id only after its date is there.
     fn change(&mut self, id: u64, date: Option<String>) -> Vec<(usize, Vec<u8>)> {
         if self.at == 0 || id == 0 { return vec![] }

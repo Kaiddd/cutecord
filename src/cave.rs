@@ -17,8 +17,8 @@ use std::{collections::HashMap, ffi::c_void};
 
 const WHAT: &str = "icons next to names";
 /// The code is the first pages, what it reads and writes comes after.
-const CODE: usize = 0x3000;
-const TABLE: usize = CODE + 0x1000;
+const CODE: usize = 0x4000;
+const TABLE: usize = CODE + 0x2000;
 /// The channels where somebody is typing: how many, then their ids.
 const TYPING: usize = CODE + 0x100;
 const MOST: usize = 247;
@@ -145,8 +145,8 @@ std::arch::global_asm!(r#"
 .globl cute_cave_server
 .p2align 4
 cute_cave:
-.set D, cute_cave + 0x3000
-.set T, cute_cave + 0x204000
+.set D, cute_cave + 0x4000
+.set T, cute_cave + 0x206000
 
 // Calls r11 with the caller's arguments, of which up to four are on the stack; keeps rcx in rbx.
 .macro forward
@@ -227,7 +227,7 @@ cute_cave_find:
     mov r11d, 32
 1:  mov r10, r9
     shl r10, 7
-    lea rax, [rip + D + 0x1000]
+    lea rax, [rip + D + 0x2000]
     add r10, rax
     cmp [r10], r8
     je 3f
@@ -1121,7 +1121,94 @@ cute_cave_kept:
     pop rsi
     ret
 
-// Puts the list of buttons at r8 into the box at rdx with the function in r11 (rcx: for the result), after somebody's voice icon.
+// Puts the child at rdx into the list at rcx, before all others.
+cute_cave_first:
+    push rsi
+    push rdi
+    sub rsp, 0x28
+    mov rdi, rcx
+    mov rsi, rdx
+    mov rax, [rdi + 16]
+    cmp rax, [rdi]
+    jne 1f
+    call [rip + D + 0xe68]
+1:  mov rax, [rdi + 16]
+    inc qword ptr [rdi + 16]
+    mov rcx, [rdi + 8]
+    // They move by one: 32 bytes.
+    shl rax, 5
+    jz 3f
+2:  movups xmm0, [rcx + rax - 0x20]
+    movups xmm1, [rcx + rax - 0x10]
+    movups [rcx + rax], xmm0
+    movups [rcx + rax + 0x10], xmm1
+    sub rax, 0x20
+    jnz 2b
+3:  movups xmm0, [rsi]
+    movups xmm1, [rsi + 0x10]
+    movups [rcx], xmm0
+    movups [rcx + 0x10], xmm1
+    add rsp, 0x28
+    pop rdi
+    pop rsi
+    ret
+
+// Makes a date as a child at rcx, for the app in r8. At rdx there's the date and what it says when it's pointed at, each after its length;
+// r9 is a number that nothing else in the row has.
+cute_cave_date:
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    sub rsp, 0x1d8
+    mov rbx, rcx
+    mov rsi, rdx
+    mov rdi, r9
+    mov rcx, r8
+    call cute_cave_theme
+    mov rcx, [rip + D + 0x1000]
+    mov eax, [rax + rcx]
+    // "body-xs/normal"
+    lea rcx, [rsp + 0x140]
+    lea rdx, [rsi + 4]
+    mov r8d, [rsi]
+    mov r9d, 12
+    call cute_cave_text
+    // A line has it in the middle: the buttons are as high as the row.
+    lea rcx, [rsp + 0xb0]
+    xor edx, edx
+    call cute_cave_line
+    lea rcx, [rsp + 0xb0]
+    lea rdx, [rsp + 0x140]
+    call cute_cave_into
+    lea r12, [rsp + 0x20]
+    mov rcx, r12
+    lea rdx, [rsp + 0xb0]
+    mov r8, rdi
+    call cute_cave_id
+    // Never narrower than the date.
+    mov rcx, r12
+    call [rip + D + 0x9b8]
+    mov rcx, [rip + D + 0xe28]
+    mov edx, 1
+    mov [rax + rcx], rdx
+    mov [rax + rcx + 8], rdx
+    mov eax, [rsi]
+    lea rdx, [rsi + rax + 8]
+    mov r8d, [rsi + rax + 4]
+    call cute_cave_says
+    mov rcx, rbx
+    mov rdx, r12
+    call [rip + D + 0x9b0]
+    add rsp, 0x1d8
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+
+// Puts the list of buttons at r8 into the box at rdx with the function in r11 (rcx: for the result), after somebody's voice icon and,
+// before that, the date of their friend request.
 // The row's function has who it is and the app.
 cute_cave_friend:
     push rbx
@@ -1165,28 +1252,37 @@ cute_cave_friend:
     mov rax, [rip + D + 0xe60]
     mov r8, [rbp + rax]
     call cute_cave_tip
-    mov rax, [rdi + 16]
-    cmp rax, [rdi]
-    jne 4f
     mov rcx, rdi
-    call [rip + D + 0xe68]
-4:  mov rax, [rdi + 16]
-    inc qword ptr [rdi + 16]
-    shl rax, 5
-    mov rcx, [rdi + 8]
-    // All others move by one: 32 bytes.
-    jz 7f
-6:  movups xmm0, [rcx + rax - 0x20]
-    movups xmm1, [rcx + rax - 0x10]
-    movups [rcx + rax], xmm0
-    movups [rcx + rax + 0x10], xmm1
-    sub rax, 0x20
-    jnz 6b
-7:  movups xmm0, [rsp + 0x20]
-    movups xmm1, [rsp + 0x30]
-    movups [rcx], xmm0
-    movups [rcx + 0x10], xmm1
-5:  mov rcx, rbx
+    lea rdx, [rsp + 0x20]
+    call cute_cave_first
+    // Before that, when they or you sent a friend request: the table's row for that has bits of its own in the id.
+5:  cmp qword ptr [rip + D + 0x1000], 0
+    je 8f
+    mov rax, [rip + D + 0xe58]
+    mov r10, [rbp + rax]
+    mov r12d, 3
+    shl r12, 62
+    or r12, r10
+    mov r10, r12
+    call cute_cave_find
+    test r10, r10
+    jz 8f
+    mov eax, [r10 + 124]
+    and eax, 0xfff
+    lea rdx, [rip + T]
+    mov eax, [rdx + rax * 4]
+    test eax, eax
+    jz 8f
+    lea rdx, [rdx + rax + 4]
+    lea rcx, [rsp + 0x20]
+    mov rax, [rip + D + 0xe60]
+    mov r8, [rbp + rax]
+    mov r9, r12
+    call cute_cave_date
+    mov rcx, rdi
+    lea rdx, [rsp + 0x20]
+    call cute_cave_first
+8:  mov rcx, rbx
     mov rdx, rsi
     mov r8, rdi
     call r13
@@ -3418,6 +3514,20 @@ impl Cave {
         self.calls.push(call(pe, at, all, With::Friend, 0)?);
         Ok(())
     }
+    /// SortFriendRequests: a date before the buttons in the list of friends, with the colour of text there that's less important.
+    pub fn dates(&mut self, pe: &Pe) -> Result<()> {
+        let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1).or(self.values.iter().find(|v| v.0 == o).map(|v| v.1 as usize));
+        let (Some(colour), true) = (has(0xab8), [0x58, 0x78, 0x998, 0x9b0, 0x9b8, 0xaa0, 0xde0, 0xe28, 0xe68].iter().all(|o| has(*o).is_some())) else { bail!("{WHAT}: the list of friends, texts or tooltips not found") };
+        let (a, d) = friend(pe)?;
+        // The name's, and after it that of what's below: mov r8d, [rax + colour]; ..; call
+        let loads = Regex::new(r"(?s-u)\x44\x8b\x80(....)")?;
+        let texts: Vec<i32> = loads.captures_iter(d).filter(|m| { let at = a + m.get(0).unwrap().end(); calls(pe, at, at + 70).first().is_some_and(|c| c.1 == colour) }).map(|m| int(&m[1])).collect();
+        let [name, muted] = texts[..] else { bail!("{WHAT}: the list of friends looks different: texts {texts:x?}") };
+        // Colours are in the order of their names: "text-muted", and a few later "text-strong".
+        if !(4..0x80).contains(&(name - muted)) { bail!("{WHAT}: the list of friends looks different: texts {texts:x?}") }
+        self.values.push((0x1000, muted as u64));
+        Ok(())
+    }
     /// CallTimer: how long you've been in a call, below the channel's name in the voice panel.
     pub fn panel(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "icons next to names: voice panel looks different";
@@ -4023,7 +4133,8 @@ fn several<'a>(t: impl IntoIterator<Item = &'a String>) -> Vec<u8> { t.into_iter
 
 /// The table in Discord's memory.
 pub struct Table { process: *mut c_void, base: usize, at: usize, numbers: HashMap<String, u16>, rows: HashMap<u64, usize>, used: Vec<u64>, plugins: Vec<bool>, texts: Texts, counts: HashMap<u64, Option<(Option<u64>, u64)>>, /// Whether channels can look like mentions.
-    mentions: bool, /// Whether the voice panel has a timer of its own.
+    mentions: bool, /// How many friend requests have had a date, if there's a place for them.
+    dates: Option<usize>, /// Whether the voice panel has a timer of its own.
     pub panel: bool, joins: bool, calls: bool, profiles: bool, covers: bool }
 /// The texts in Discord's memory, by what they are about: their places and what they say; and where the next one goes.
 #[derive(Default)]
@@ -4055,7 +4166,7 @@ impl Texts {
 }
 unsafe impl Send for Table {}
 impl Table {
-    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![], texts: Texts::default(), counts: HashMap::new(), mentions: c.values.iter().any(|v| v.0 == 0xcf0), panel: c.calls.iter().any(|c| matches!(c.with, With::Panel)), joins: c.calls.iter().any(|c| matches!(c.with, With::Go)), calls: c.functions.iter().any(|f| f.0 == 8), profiles: c.functions.iter().any(|f| f.0 == 0x908), covers: c.calls.iter().any(|c| matches!(c.with, With::Picture)) }.start() }
+    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![], texts: Texts::default(), counts: HashMap::new(), mentions: c.values.iter().any(|v| v.0 == 0xcf0), dates: c.values.iter().any(|v| v.0 == 0x1000).then_some(0), panel: c.calls.iter().any(|c| matches!(c.with, With::Panel)), joins: c.calls.iter().any(|c| matches!(c.with, With::Go)), calls: c.functions.iter().any(|f| f.0 == 8), profiles: c.functions.iter().any(|f| f.0 == 0x908), covers: c.calls.iter().any(|c| matches!(c.with, With::Picture)) }.start() }
     fn start(mut self) -> Self { let t = self.texts.start(); self.say(t); self }
     fn say(&self, t: Vec<(usize, Vec<u8>)>) { for (at, b) in t { self.write(self.base + SLOTS + at, &b) } }
     /// What icons about a voice channel say when they're pointed at.
@@ -4107,6 +4218,24 @@ impl Table {
         self.say(w);
         self.set(id, &[Icon { name: "disc", places: SERVER, size: 18, color: 0x45a366 }, Icon { name: "ring", places: SERVER, size: 15, color: 0x80848e }], Some(id), 0);
     }
+    /// SortFriendRequests: when somebody's friend request was sent, or that there's none anymore. Whether its row shows that now.
+    pub fn date(&mut self, user: u64, since: Option<u64>) -> bool {
+        // Bits that no id has.
+        let id = user | 3 << 62;
+        let (known, Some(n)) = (self.rows.contains_key(&id), self.dates) else { return false };
+        let Some(since) = since.filter(|_| user != 0) else { self.set(id, &[], None, 0); return false };
+        // The table is for others, too.
+        if !known && n >= 512 { return false }
+        let w = self.texts.put_in(id, several(&[crate::server::day(since), crate::server::moment(since, "F").unwrap_or_default()]));
+        self.say(w);
+        self.set(id, &[], Some(id), since as u32);
+        let shown = self.rows.contains_key(&id) && self.texts.all.contains_key(&id);
+        if shown && !known { self.dates = Some(n + 1) }
+        shown
+    }
+    /// One in this process with a place for dates.
+    #[cfg(test)]
+    pub fn dated(at: usize) -> Self { Self::new(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() }, if at != 0 { at } else { vec![0u8; LEN].leak().as_ptr() as usize }, &Cave { values: vec![(0x1000, 0)], ..Default::default() }) }
     /// The server whose tooltip was drawn since this was asked last.
     pub fn pointed(&self) -> Option<u64> {
         let (at, mut id) = (self.base + CODE + 0xff0, 0u64);
@@ -4975,8 +5104,8 @@ mod tests {
         let id = 600_000_000_000_000_021u64;
         // What Discord's functions do here, with places of their own for a style, what a box has, and a list.
         #[repr(C, align(16))]
-        struct Things { style: [u8; 0x280], has: [u8; 0x500], theme: [u64; 4], colours: [u32; 64], app: u64, boxes: u64, shown: Vec<[u64; 4]> }
-        static mut T: Things = Things { style: [0; 0x280], has: [0; 0x500], theme: [0; 4], colours: [0; 64], app: 0, boxes: 0, shown: vec![] };
+        struct Things { style: [u8; 0x280], has: [u8; 0x500], theme: [u64; 4], colours: [u32; 64], app: u64, boxes: u64, ink: u32, said: Vec<String>, shown: Vec<[u64; 4]> }
+        static mut T: Things = Things { style: [0; 0x280], has: [0; 0x500], theme: [0; 4], colours: [0; 64], app: 0, boxes: 0, ink: 0, said: vec![], shown: vec![] };
         #[allow(static_mut_refs)] fn t() -> &'static mut Things { unsafe { &mut T } }
         extern "C" fn same(a: u64) -> u64 { a }
         extern "C" fn nothing() {}
@@ -4986,8 +5115,10 @@ mod tests {
         unsafe extern "C" fn new(to: *mut u8) { unsafe { std::ptr::write_bytes(to, 0xee, 0x280) } }
         unsafe extern "C" fn colour(to: *mut u32, c: u32) { for i in 0..4 { unsafe { *to.add(i) = c + i as u32 } } }
         extern "C" fn memory(size: usize, _: usize) -> *mut u64 { vec![0u64; size.div_ceil(8)].leak().as_mut_ptr() }
-        unsafe extern "C" fn text(to: *mut [u64; 3], from: u64, n: u64) { unsafe { *to = [from, n, 0x18] } }
-        unsafe extern "C" fn child(to: *mut [u64; 4], _: u64) { t().boxes += 1; unsafe { *to = [0xb0b, 1, 2, 3] } }
+        unsafe extern "C" fn text(to: *mut [u64; 3], from: u64, n: u64) { unsafe { *to = [from, n, 0x18]; t().said.push(String::from_utf8(std::slice::from_raw_parts(from as *const u8, n as usize).into()).unwrap()) } }
+        extern "C" fn ink(to: u64, _: u64, c: u32) -> u64 { t().ink = c; to }
+        // What has a text in a colour is a date.
+        unsafe extern "C" fn child(to: *mut [u64; 4], _: u64) { t().boxes += 1; unsafe { *to = [if std::mem::take(&mut t().ink) == 0 { 0xb0b } else { 0xda7e }, 1, 2, 3] } }
         unsafe extern "C" fn grow(list: *mut [u64; 3]) { unsafe { let l = &mut *list; let v = vec![[0u64; 4]; l[0] as usize + 4].leak(); std::ptr::copy_nonoverlapping(l[1] as *const [u64; 4], v.as_mut_ptr(), l[2] as usize); *l = [v.len() as u64, v.as_ptr() as u64, l[2]] } }
         unsafe extern "C" fn all(r: u64, b: u64, list: *const [u64; 3]) -> u64 { assert_eq!((r, b), (0x1111, 0x2222)); t().shown = unsafe { std::slice::from_raw_parts((*list)[1] as *const [u64; 4], (*list)[2] as usize) }.to_vec(); r }
         macro_rules! f { ($x:expr) => { unsafe { std::mem::transmute::<*const (), unsafe extern "C" fn()>($x as *const ()) } } }
@@ -4995,8 +5126,8 @@ mod tests {
             (0xa70, f!(nothing)), (0xde0, f!(theme)), (0xe00, f!(colour)), (0xe08, f!(new)), (0xe20, f!(has)), (0xe68, f!(grow))];
         let with = [1u64, id];
         let frame = [0u64, id, 0x77, with.as_ptr() as u64];
-        let f = [f, vec![(0x58, f!(same)), (0x68, f!(same)), (0x78, f!(same))]].concat();
-        let mut h = Here::new(&f, &[(0x958, 24), (0x9c0, 0x27d), (0xde8, 0x10), (0xdf0, 0x14), (0xdf8, 0x88), (0xe10, 0x498), (0xe18, 0x408), (0xe28, 0xf0), (0xe30, 0x238), (0xe38, 0x130), (0xe40, 0x150), (0xe48, 0x18), (0xe50, 0x1c), (0xe58, 8), (0xe60, 16), (0xe70, 0x1e8)], &[(With::Friend, f!(all), 0), (With::Dm, f!(same), 0)]);
+        let f = [f, vec![(0x58, f!(same)), (0x68, f!(same)), (0x78, f!(same)), (0xaa0, f!(text)), (0xaa8, f!(same)), (0xab0, f!(same)), (0xab8, f!(ink))]].concat();
+        let mut h = Here::new(&f, &[(0x1000, 0x20), (0x958, 24), (0x9c0, 0x27d), (0xde8, 0x10), (0xdf0, 0x14), (0xdf8, 0x88), (0xe10, 0x498), (0xe18, 0x408), (0xe28, 0xf0), (0xe30, 0x238), (0xe38, 0x130), (0xe40, 0x150), (0xe48, 0x18), (0xe50, 0x1c), (0xe58, 8), (0xe60, 16), (0xe70, 0x1e8)], &[(With::Friend, f!(all), 0), (With::Dm, f!(same), 0)]);
         let (entry, dm) = (h.entries[0], h.entries.remove(1));
         h.with_rbx(entry, frame.as_ptr() as u64);
         for i in 0..64 { t().colours[i] = i as u32 * 0x100 }
@@ -5030,6 +5161,14 @@ mod tests {
             assert!(word(kept(0x498), 0x88) == 1 && own(kept(0x498), 0x8c, 0x500) && kept(0x498)[0x150] == 0xee && kept(0x498)[0x27f] == 0xee);
             assert!(own(kept(0x420), 0x158, 0x700) && kept(0x420)[0x88] == 0xee && unsafe { std::slice::from_raw_parts(long(0x408) as *const u8, long(0x410) as usize) } == b"friend-row");
         }
+        // With a friend request, too: its date comes first.
+        let mut table = Table::dated(h.at);
+        assert!(table.date(id, Some(1_700_000_000)));
+        t().said.clear();
+        for room in [2, 3, 4, 8] { assert_eq!(run(&mut h, room), [[0xda7e, 1, 2, 3], [0xb0b, 1, 2, 3], had[0], had[1]]) }
+        assert_eq!(t().said[t().said.len() - 2..], [crate::server::day(1_700_000_000), crate::server::moment(1_700_000_000, "F").unwrap()]);
+        table.date(id, None);
+        assert_eq!(run(&mut h, 2), [[0xb0b, 1, 2, 3], had[0], had[1]]);
         // Elsewhere it's only an icon with those colours.
         h.entries.push(h.at + addr(&raw const cute_cave_draw) - addr(&raw const cute_cave));
         (t().style, t().has) = ([0; 0x280], [0; 0x500]);
@@ -5046,6 +5185,55 @@ mod tests {
             assert_eq!(h.run(3, [0x1111, 0x2222, 0x3333, 0, 0, 0, 0, 0]).0, 0x1111);
             assert!(t().app == app && t().boxes == 2 && (t().style[0x88] == 1) == (app != 0));
         }
+    }
+
+    #[test]
+    fn friend_requests_have_a_date_before_the_buttons() {
+        let _one = ONE.lock().unwrap();
+        let id = 600_000_000_000_000_033u64;
+        static mut THEME: [u64; 4] = [0; 4];
+        static mut SHOWN: Vec<[u64; 4]> = vec![];
+        extern "C" fn theme(app: u64) -> *const u64 { assert_eq!(app, 0x77); &raw const THEME as _ }
+        unsafe extern "C" fn child(to: *mut [u64; 4], _: u64) { unsafe { *to = [0xda7e, 1, 2, 3] } }
+        unsafe extern "C" fn all(r: u64, b: u64, list: *const [u64; 3]) -> u64 { assert_eq!((r, b), (0x1111, 0x2222)); unsafe { SHOWN = std::slice::from_raw_parts((*list)[1] as *const [u64; 4], (*list)[2] as usize).to_vec() }; r }
+        macro_rules! f { ($x:expr) => { unsafe { std::mem::transmute::<*const (), unsafe extern "C" fn()>($x as *const ()) } } }
+        // 1 makes a box or drops something, 2 an id, 3 a text, 4 a tooltip, 5 a colour, 7 adds a child, 8 a text, 9 is a text style, 10 a style.
+        let f: Vec<(usize, unsafe extern "C" fn())> = vec![(0x48, cave_test_1), (0x50, cave_test_1), (0x58, cave_test_1), (0x60, cave_test_1), (0x68, cave_test_1), (0x70, cave_test_7), (0x78, cave_test_1), (0x990, cave_test_2), (0x998, cave_test_4), (0x9a8, cave_test_3), (0x9b0, f!(child)), (0x9b8, cave_test_room),
+            (0xa70, cave_test_1), (0xaa0, cave_test_3), (0xaa8, cave_test_8), (0xab0, cave_test_9), (0xab8, cave_test_5), (0xde0, f!(theme)), (0xe68, cave_test_1)];
+        let colours: Vec<u32> = (0..16).map(|i| 0x1000 + i).collect();
+        let frame = [0u64, id, 0x77];
+        let mut h = Here::new(&f, &[(0x1000, 0x20), (0x9c8, 0x10), (0xe28, 0x40), (0xe58, 8), (0xe60, 16)], &[(With::Friend, f!(all), 0)]);
+        h.with_rbx(h.entries[0], frame.as_ptr() as u64);
+        unsafe { THEME = [0, 0, 0, colours.as_ptr() as u64] }
+        let had = [[1u64, 1, 1, 1], [2, 2, 2, 2]];
+        let run = |h: &mut Here, n: usize| {
+            let mut v = vec![[0u64; 4]; 3]; v[..n].copy_from_slice(&had[..n]);
+            let mut list = [3, v.as_mut_ptr() as u64, n as u64];
+            let (r, l) = h.run(1, [0x1111, 0x2222, &raw mut list as u64, 0, 0, 0, 0, 0]);
+            assert_eq!(r, 0x1111);
+            #[allow(static_mut_refs)] (unsafe { SHOWN.clone() }, l)
+        };
+        let mut t = Table::dated(h.at);
+        // Nobody who asked, or not anymore: as without us.
+        assert!(!t.date(id, None) && run(&mut h, 2) == (had.to_vec(), vec![]));
+        assert!(t.date(id + 1, Some(5)) && run(&mut h, 2) == (had.to_vec(), vec![]));
+        for (secs, n) in [(1_700_000_000, 2), (1_500_000_000, 0), (1_500_000_000, 1)] {
+            assert!(t.date(id, Some(secs)));
+            let (shown, l) = run(&mut h, n);
+            assert_eq!(shown, [&[[0xda7e, 1, 2, 3]], &had[..n]].concat());
+            let who = |w: u64| l.iter().filter(|c| c[0] == w).collect::<Vec<_>>();
+            let said: Vec<String> = who(3).iter().map(|c| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() }).collect();
+            assert_eq!(said, [crate::server::day(secs), crate::server::moment(secs, "F").unwrap()]);
+            // In small letters with the theme's colour, one tooltip and one id, and as wide as it is.
+            assert!(who(9)[0][3] as u32 == 12 && who(5)[0][3] as u32 == 0x1008 && who(4).len() == 1 && who(2).len() == 1);
+            assert_eq!(unsafe { let b = std::ptr::read_volatile(&raw const cave_test_bytes); [b[8], b[9]] }, [1, 1]);
+        }
+        t.date(id, None);
+        assert_eq!(run(&mut h, 2), (had.to_vec(), vec![]));
+        // Most of the table is for others, but who had a place keeps it.
+        assert!((0..510).all(|i| t.date(1000 + i, Some(5))) && !t.date(5000, Some(5)) && t.date(id, Some(5)) && !t.date(0, Some(5)));
+        t.dates = None;
+        assert!(!t.date(id, Some(5)));
     }
 
     #[test]
@@ -5262,6 +5450,8 @@ mod tests {
         assert_eq!(c.values.iter().filter(|v| matches!(v.0, 0xfd0 | 0xfd8)).count(), 2);
         c.friends(&pe).unwrap();
         c.mentions(&pe).unwrap();
+        c.dates(&pe).unwrap();
+        println!("dates {:x?}", c.values.last());
         assert!(["VoiceNormal", "Stage", "Lock"].iter().all(|n| c.numbers.contains_key(*n)));
         c.openings(&pe).unwrap();
         c.chats(&pe).unwrap();
