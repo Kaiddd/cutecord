@@ -292,6 +292,16 @@ async fn api_response(app: &App, s: &Settings, method: &Method, segs: &[String],
     let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
     if let (&Method::GET, ["channels", ch, "messages"]) = (method, &segs[..]) {
         if s.plugins.message_logger { messages::history(&mut v, ch, query, &app.st()) }
+        if s.plugins.valid_reply {
+            // Like below: a few, and not for long.
+            let missing = messages::unloaded(&v, &app.st());
+            let _ = tokio::time::timeout(Duration::from_millis(2500), async {
+                for (ch, id) in missing.iter().take(5) {
+                    let Some(r) = app.lookup_json(&format!("/channels/{ch}/messages?limit=1&around={id}")).await else { continue };
+                    messages::load(&mut v, id, r.get(0).filter(|m| m.s("id") == Some(id)).unwrap_or(&Value::Null));
+                }
+            }).await;
+        }
     }
     if s.plugins.valid_user {
         let ids: Vec<String> = { let st = app.st(); let one = [v.clone()]; let l: &[Value] = v.as_array().map_or(&one, |a| a); let mut ids: Vec<String> = l.iter().filter(|m| messages::is_message(m)).flat_map(|m| messages::unknown_mentions(m, &st)).collect(); ids.dedup(); ids };
