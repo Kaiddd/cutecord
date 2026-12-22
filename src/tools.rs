@@ -190,7 +190,7 @@ pub fn most(s: &crate::settings::Settings) -> usize {
     let n = |l: &[(bool, usize)]| l.iter().filter(|e| e.0).map(|e| e.1).sum::<usize>();
     // A message has text or a voice message, hardly ever a file of each.
     let message = n(&[(p.copy_file_contents || p.voice_download, 1), (p.view_raw, 1), (p.edit_messages, 1), (p.message_logger, 2), (s.red_deletes(), 1)]);
-    let user = n(&[(p.view_icons, 4), (p.copy_user_urls, 1), (p.view_raw, 1)]);
+    let user = n(&[(p.view_icons, 4), (p.copy_user_urls, 1), (p.message_logger, 1), (p.view_raw, 1)]);
     message.max(user).max(n(&[(p.server_info, 1), (p.view_icons, 2), (p.view_raw, 1)]))
 }
 
@@ -207,7 +207,7 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
         }
         Target::User(id) => {
             let u = st.users.get(id);
-            vec![(p.view_icons && u.is_some(), Do::Avatar), (p.view_icons && st.server_avatar(id).is_some(), Do::ServerAvatar), (p.view_icons && u.is_some_and(|u| u.decoration.is_some()), Do::Decoration), (p.view_icons && st.banners.contains_key(id), Do::Banner), (p.copy_user_urls, Do::CopyUrl), (p.view_raw && st.raw_users.contains_key(id), Do::Raw)]
+            vec![(p.view_icons && u.is_some(), Do::Avatar), (p.view_icons && st.server_avatar(id).is_some(), Do::ServerAvatar), (p.view_icons && u.is_some_and(|u| u.decoration.is_some()), Do::Decoration), (p.view_icons && st.banners.contains_key(id), Do::Banner), (p.copy_user_urls, Do::CopyUrl), (p.message_logger && chat(id, &st).is_some_and(|c| !st.log_of(c).is_empty()), Do::ForgetAll), (p.view_raw && st.raw_users.contains_key(id), Do::Raw)]
         }
         Target::Channel(id) => vec![(p.view_icons && st.groups.contains_key(id), Do::Avatar), (p.message_logger && !st.log_of(id).is_empty(), Do::ForgetAll), (p.view_raw && channel(&st, id).is_some(), Do::Raw)],
         Target::Log(_) => vec![(p.message_logger, Do::ForgetAll)],
@@ -219,6 +219,12 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
         }
     };
     list.into_iter().filter(|e| e.0).map(|e| e.1).collect()
+}
+/// The chat somebody's menu belongs to: the open channel of a server, or what's written with them. In a group it could be
+/// either of the two.
+fn chat<'a>(who: &str, st: &'a State) -> Option<&'a String> {
+    let with = || st.with.iter().find(|(_, u)| *u == who).map(|w| w.0);
+    match &st.open { Some(c) if st.channel_guild.contains_key(c) => Some(c), Some(c) if st.groups.contains_key(c) => with().is_none().then_some(c), Some(c) => with().or(Some(c)), None => with() }
 }
 /// Whether it's red in the menu, like in Vencord.
 pub fn danger(d: Do) -> bool { matches!(d, Do::Forget | Do::ForgetAll) }
@@ -272,6 +278,7 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
             history(&app.st(), id, &known).map_or_else(|| say("This message isn't loaded anymore"), |d| Show::Dialog(Dialog { pictures, ..d }))
         }
         (Do::Forget, Target::Message { channel, id }) => { app.forget_message(channel, id); Show::Nothing }
+        (Do::ForgetAll, Target::User(id)) => { let c = chat(id, &app.st()).cloned(); if let Some(c) = c { app.forget_channel(&c) } Show::Nothing }
         (Do::ForgetAll, Target::Channel(id) | Target::Log(id)) => { app.forget_channel(id); Show::Nothing }
         (_, Target::Message { id, .. }) => {
             let Some(m) = app.st().messages.get(id).map(|c| c.msg.clone()) else { return say("This message isn't loaded anymore") };
@@ -509,6 +516,16 @@ mod tests {
         let list = vec![n(Role::Row, "", "", 0, 0, 200, 30), n(Role::Text, "", "Bobby, Eve", 30, 5, 80, 20), n(Role::Row, "", "", 0, 30, 200, 30), n(Role::Text, "", "general", 30, 35, 80, 20)];
         assert_eq!([10, 40].map(|y| target(Of::Channel, &list, (50, y), &st)), ["70", "71"].map(|i| Some(Target::Channel(i.into()))));
         assert_eq!(name(Do::Avatar, &Target::Channel("70".into())), "View Icon");
+    }
+    #[test]
+    fn a_log_from_somebodys_menu() {
+        let mut st = State::default();
+        for (c, u) in [("70", "2"), ("71", "3")] { st.with.insert(c.into(), u.into()); }
+        st.groups.insert("80".into(), Value::Null);
+        st.channel_guild.insert("10".into(), "9".into());
+        let mut of = |open: Option<&str>| { st.open = open.map(Into::into); ["2", "4"].map(|u| chat(u, &st).cloned().unwrap_or_default()) };
+        // A server's channel, a chat with somebody, a group, and the list of friends.
+        assert_eq!((of(Some("10")), of(Some("71")), of(Some("80")), of(None)), (["10".into(), "10".into()], ["70".into(), "71".into()], [String::new(), "80".into()], ["70".into(), String::new()]));
     }
     #[test]
     fn pictures_on_profiles() {
