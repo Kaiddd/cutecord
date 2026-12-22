@@ -7,7 +7,7 @@ use crate::{launch, proxy::App, scan::{Patch, Pe}, sidebar::Extension, state::*}
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use windows_sys::Win32::{System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::*};
-use std::{collections::HashMap, sync::{atomic::Ordering, Arc}, time::Duration};
+use std::{collections::HashMap, sync::{atomic::Ordering, Arc}};
 
 /// The shared memory: who to tell, how the avatars look, then the reactions (key, list) and what they point to.
 pub const ROOM: usize = 8 << 20;
@@ -307,7 +307,6 @@ fn want(app: &Arc<App>, k: u64) {
             let next = { let mut s = app2.reacted.lock().unwrap(); let n = s.waiting.pop(); if n.is_none() { s.busy = false } n };
             let Some(k) = next else { return };
             look_up(&app2, k).await;
-            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     });
 }
@@ -325,10 +324,13 @@ async fn look_up(app: &Arc<App>, k: u64) {
     let path = match (e.s("name").unwrap_or("_"), e.s("id")) { (n, Some(i)) => format!("{n}:{i}"), (n, None) => n.into() };
     let path: String = path.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
     let mut users = vec![];
-    if let Some(l) = app.lookup_json(&format!("/channels/{ch}/messages/{id}/reactions/{path}?limit=100&type={}", burst as u8)).await {
-        let mut st = app.st();
-        for u in l.as_array().into_iter().flatten() { st.note_user(u); if let Some(i) = u.s("id") { users.push(i.to_string()) } }
-    }
+    let found = app.lookup_json(&format!("/channels/{ch}/messages/{id}/reactions/{path}?limit=100&type={}", burst as u8)).await;
+    let Some(l) = found else {
+        // Again when something about the message changes, not right away.
+        if let Some(r) = app.reacted.lock().unwrap().reactions.get_mut(&k) { r.asked = false }
+        return;
+    };
+    { let mut st = app.st(); for u in l.as_array().into_iter().flatten() { st.note_user(u); if let Some(i) = u.s("id") { users.push(i.to_string()) } } }
     { let mut s = app.reacted.lock().unwrap(); let Some(r) = s.reactions.get_mut(&k) else { return }; for u in std::mem::take(&mut r.users) { if !users.contains(&u) { users.push(u) } } r.users = users; }
     show(app, k);
     app.redraw(&ch, &id);

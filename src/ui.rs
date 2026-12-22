@@ -363,7 +363,9 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                     if front && menus.shown.is_none() && shown.is_none() {
                         let p = crate::win::cursor();
                         if (p.0, p.1) != mouse { (mouse, moved) = ((p.0, p.1), true) }
-                        else if std::mem::take(&mut moved) { if let Some(t) = tree() { menus.remember(app, &t) } }
+                        else if std::mem::take(&mut moved) {
+                            if let Some(t) = tree() { menus.remember(app, &t); if let Some((_, (ch, id))) = tools::message(&menus.before, mouse) { app.rest_on(ch, id) } }
+                        }
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),

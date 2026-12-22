@@ -177,9 +177,12 @@ pub struct State {
     pub dots: BTreeSet<String>,
     /// The muted channels of each server.
     pub muted: HashMap<String, HashSet<String>>,
+    /// The people and messages that were asked for already.
     pub unknown_users: HashSet<String>,
+    /// ValidReply: the messages that turned out to be gone.
+    pub gone: HashSet<String>,
     /// Request headers used for the few lookups cutecord makes itself. Never written anywhere.
-    pub auth: Vec<(String, String)>,
+    pub auth: axum::http::HeaderMap,
     pub resume_host: Option<String>,
     /// Local (ephemeral) messages cutecord made: id -> channel
     pub local: HashMap<String, String>,

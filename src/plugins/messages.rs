@@ -45,7 +45,8 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
     if s.plugins.valid_reply && m.get("referenced_message").map_or(m["type"] == 19, Value::is_null) {
         let r = m.get("message_reference").and_then(|r| r.s("message_id")).and_then(|r| st.messages.get(r)).map(|c| c.msg.clone());
         // Left undecorated: the tree walk reaches it next and treats it like any other message.
-        if let Some(r) = r { m["referenced_message"] = r }
+        // Null, for one that's gone, makes Discord say it was deleted.
+        if let Some(r) = r.or_else(|| m["message_reference"].s("message_id").filter(|r| st.gone.contains(*r)).map(|_| Value::Null)) { m["referenced_message"] = r }
     }
     if s.plugins.fake_nitro { super::outgoing::unfake(m, s) }
     decorate(m, s, st);
@@ -130,21 +131,12 @@ pub fn history(list: &mut Value, channel: &str, query: &str, st: &State) {
     a.sort_by_key(|m| std::cmp::Reverse(id(m)));
 }
 
-/// "Message could not be loaded": replies Discord sent without the message they answer. Channel and id of those.
-pub fn unloaded(v: &Value, st: &State) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = vec![];
-    for m in v.as_array().into_iter().flatten().filter(|m| is_message(m) && m["type"] == 19 && m.get("referenced_message").is_none()) {
-        let r = &m["message_reference"];
-        let (Some(ch), Some(id)) = (r.s("channel_id").or(m.s("channel_id")), r.s("message_id")) else { continue };
-        if !st.messages.contains_key(id) && !out.iter().any(|o| o.1 == id) { out.push((ch.into(), id.into())) }
-    }
-    out
-}
-/// Fills one in. Null, for one that's gone, makes Discord say it was deleted.
-pub fn load(v: &mut Value, id: &str, found: &Value) {
-    for m in v.as_array_mut().into_iter().flatten() {
-        if m["type"] == 19 && m.get("referenced_message").is_none() && m["message_reference"].s("message_id") == Some(id) { m["referenced_message"] = found.clone() }
-    }
+/// "Message could not be loaded": a reply Discord sent without the message it answers. Channel and id of that one.
+pub fn unloaded(m: &Value, st: &State) -> Option<(String, String)> {
+    if m["type"] != 19 || m.get("referenced_message").is_some() { return None }
+    let r = &m["message_reference"];
+    let (ch, id) = (r.s("channel_id").or(m.s("channel_id"))?, r.s("message_id")?);
+    (!st.messages.contains_key(id) && !st.gone.contains(id)).then(|| (ch.into(), id.into()))
 }
 
 /// Mentioned users that the message doesn't describe and the client may not know.
@@ -293,16 +285,18 @@ mod tests {
         assert!(dismiss("100", &mut st) && st.plain.is_empty());
     }
     #[test]
-    fn replies_that_were_not_loaded_are_asked_for_once() {
+    fn replies_that_were_not_loaded_are_filled_in() {
         let (s, mut st) = (Settings::default(), State::default());
         let reply = |to: &str| { let mut m = msg(5, "x", false); m["type"] = 19.into(); m["message_reference"] = json!({ "message_id": to, "channel_id": "9" }); m };
         incoming(&mut msg(3, "here", false), &s, &mut st);
         let mut gone = reply("4");
         gone["referenced_message"] = Value::Null;
         let mut page = json!([reply("1"), reply("1"), reply("2"), reply("3"), gone, msg(6, "y", false)]);
-        assert_eq!(unloaded(&page, &st), [("9".to_string(), "1".to_string()), ("9".into(), "2".into())]);
-        load(&mut page, "1", &msg(1, "found", false));
-        load(&mut page, "2", &Value::Null);
+        let missing = |st: &State| page.as_array().unwrap().iter().filter_map(|m| unloaded(m, st)).collect::<Vec<_>>();
+        assert_eq!(missing(&st), ["1", "1", "2"].map(|i| ("9".to_string(), i.to_string())));
+        st.cache_message(&msg(1, "found", false));
+        st.gone.insert("2".into());
+        assert!(missing(&st).is_empty());
         crate::plugins::rewrite(&mut page, &s, &mut st, None);
         let shown: Vec<_> = page.as_array().unwrap().iter().map(|m| m["referenced_message"].s("content").unwrap_or("-")).collect();
         assert_eq!(shown, ["found", "found", "-", "here", "-", "-"]);

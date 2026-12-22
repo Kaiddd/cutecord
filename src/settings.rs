@@ -54,8 +54,8 @@ plugins! {
     text_replace "TextReplace" ["Chat", "Customisation", "Utility"] true "Replace text in your messages.";
     typing_indicator "TypingIndicator" ["Notifications", "Appearance", "Servers"] true "Adds an indicator if someone is typing on a channel.";
     user_voice_show "UserVoiceShow" ["Voice", "Appearance", "Friends"] true "Shows an indicator when a user is in a Voice Channel";
-    valid_reply "ValidReply" ["Chat", "Utility"] true "Fixes \"Message could not be loaded\" on replies";
-    valid_user "ValidUser" ["Chat", "Utility"] true "Fix mentions for unknown users showing up as '@unknown-user'";
+    valid_reply "ValidReply" ["Chat", "Utility"] true "Fixes \"Message could not be loaded\" on a reply when the mouse rests on it";
+    valid_user "ValidUser" ["Chat", "Utility"] true "Fix mentions for unknown users showing up as '@unknown-user' (rest the mouse on the message to fix it)";
     view_icons "ViewIcons" ["Media", "Servers", "Appearance"] true "Adds View Avatar/Server Avatar/Banner/Avatar Decoration to the user context menu.";
     view_raw "ViewRaw" ["Chat", "Developers"] true "Copy and view the raw content/data of any message or user";
     voice_download "VoiceDownload" ["Voice", "Media"] true restart "Adds a download to voice messages.";

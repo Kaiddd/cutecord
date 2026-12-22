@@ -10,6 +10,7 @@ mod logged;
 mod colors;
 mod draw;
 mod favorites;
+mod pace;
 mod page;
 mod pop;
 mod plugins;

@@ -77,9 +77,12 @@ fn people<'a>(st: &'a State, name: &str) -> Vec<&'a str> {
     st.users.iter().filter(|(_, x)| x.username == u).map(|(i, _)| i.as_str()).collect()
 }
 
+/// The message at a place: its element, channel and id.
+pub fn message(nodes: &[Node], (x, y): (i32, i32)) -> Option<(&Node, (&str, &str))> { nodes.iter().filter(|n| n.has(x, y)).find_map(|n| Some((n, n.id.strip_prefix("chat-messages-")?.rsplit_once('-')?))) }
+
 /// What was right-clicked, from the tree as it was before the menu opened.
 pub fn target(of: Of, nodes: &[Node], (x, y): (i32, i32), st: &State) -> Option<Target> {
-    let msg = nodes.iter().filter(|n| n.has(x, y)).find_map(|n| Some((n, n.id.strip_prefix("chat-messages-")?.rsplit_once('-')?)));
+    let msg = message(nodes, (x, y));
     let row = || nodes.iter().filter(|n| n.kind == Role::Row && n.has(x, y)).min_by_key(|n| n.area());
     match (of, msg) {
         (Of::Message, Some((_, (channel, id)))) => Some(Target::Message { channel: channel.into(), id: id.into() }),
