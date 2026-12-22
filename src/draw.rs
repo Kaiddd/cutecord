@@ -55,7 +55,8 @@ pub enum Act {
     /// Tab n of a dialog; one of its pictures, larger.
     Tab(usize), View(usize),
     /// Somebody's profile; what else an author of a plugin made, and Vencord's sources.
-    Profile(u64), Author(&'static str), Vencord,
+    Profile(u64), Author(&'static str), Vencord, /// The site and the GitHub account of the author whose window is open.
+    Site, Github,
 }
 /// A text field.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -81,7 +82,8 @@ pub enum Shape { Text(Ink), Card, Warning, Chip, Line, Switch(bool), Button(bool
     Mark, Hit, /// A link's underline while it's pointed at. / A quote's line.
     Under, Quote, Blank, /// The same, for a row that's lighter when it's pointed at.
     Lit, /// The lock on a hidden channel's page. / A round picture's stand-in with the first letter of a name. / A tag with fully round ends.
-    Lock, Initial, Tag,
+    Lock, Initial, Tag, /// What's behind an author's name.
+    Plate,
     /// MemberCount's: a dot, a ring, a microphone, and text, each in its colour.
     Dot([f32; 3]), /// Somebody who's only there on their phone.
     Phone([f32; 3]), Ring([f32; 3]), Mic([f32; 3]), Tint([f32; 3]) }
@@ -177,6 +179,8 @@ fn commands(path: &str) -> Vec<(char, Vec<f32>)> {
 #[derive(Clone)]
 pub struct Picture { pub w: u32, pub h: u32, px: Vec<u8> }
 impl Picture {
+    #[cfg(test)]
+    pub fn blank() -> Self { Self { w: 1, h: 1, px: vec![255; 4] } }
     /// Any format Windows knows, scaled down to at most `max` pixels a side. Of an animation, the first frame.
     pub fn decode(data: &[u8], max: u32) -> Result<Self> {
         unsafe {
@@ -484,6 +488,7 @@ impl Draw {
                         rt.FillGeometry(&self.outline(lock::HOLE)?, &flat(0x270813)?, None);
                         rt.SetTransform(&old);
                     }
+                    Shape::Plate => rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.h / 2.), &brush(if light { [0.89; 3] } else { [0.07; 3] }, 1.)?),
                     Shape::Initial | Shape::Tag => {
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.h / 2.), &brush(ink, 0.12)?);
                         if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, 0.7)?) }

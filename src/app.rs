@@ -1,7 +1,7 @@
 //! What the plugins share, and what they do with what passes through Discord: its messages (`dispatch`), what the
 //! client says (`client_frame`), and its requests (`request`, `api_response`). Discord's own code connects and asks;
 //! `link.rs` only shows cutecord what's in it. If anything here can't handle something, it stays as it is.
-use crate::{author, colors, copyfile, favorites, gradient, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
+use crate::{author, authors::Person, colors, copyfile, favorites, gradient, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::{collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::{Duration, Instant}};
@@ -40,6 +40,8 @@ pub struct App {
     pub copied: Mutex<copyfile::Copied>,
     /// Small pictures of people on the page of a hidden voice channel, by address. None: on its way, or there's none.
     pub faces: Mutex<HashMap<String, Option<crate::draw::Picture>>>,
+    /// Authors of plugins whose window was open: what Discord says about them, `None` while it's asked.
+    pub authors: Mutex<HashMap<&'static str, Option<crate::authors::Person>>>,
     /// Where the memory shared with clicks.rs' and rawbar.rs' code is (0: not there).
     pub clicks: AtomicUsize,
     /// The same for wholefile.rs.
@@ -127,7 +129,7 @@ impl App {
         Ok(Arc::new(Self {
             pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            history: Default::default(), servers: Default::default(), report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), fakes: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
+            history: Default::default(), authors: Default::default(), servers: Default::default(), report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), fakes: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
@@ -386,6 +388,47 @@ impl App {
         let (app, url) = (self.clone(), url.to_string());
         self.rt.spawn(async move { if let Some(p) = crate::tools::picture(&app, &url, 64).await { app.faces.lock().unwrap().insert(url, Some(p)); } });
         false
+    }
+    /// What an author is called on Discord, or in the sources while that isn't known.
+    pub fn name_of(&self, author: &str) -> String { self.authors.lock().unwrap().get(author).and_then(|p| p.as_ref()?.name.clone()).unwrap_or_else(|| author.into()) }
+    pub fn links_of(&self, author: &str) -> Option<crate::authors::Links> { self.authors.lock().unwrap().get(author)?.as_ref()?.links.clone() }
+    /// The authors in a window that just opened, or the one whose own window did (`all`). Whatever isn't known yet is asked for as
+    /// in Vencord, one after the other and never twice; `done` is called when there's something new to show.
+    pub fn meet(self: &Arc<Self>, who: &'static [&'static str], all: bool, done: impl Fn() + Send + 'static) {
+        let app = self.clone();
+        self.rt.spawn(async move {
+            for a in who.iter().take(6) {
+                let id = crate::authors::id(a);
+                let new = { let mut l = app.authors.lock().unwrap(); let new = !l.contains_key(a); if new { l.insert(a, None); } new };
+                if new {
+                    let known = |st: &State| id.and_then(|i| st.users.get(&i.to_string()).map(|u| Person::new(Some(u.username.clone()), i, u.avatar.as_deref())));
+                    let mut p = known(&app.st());
+                    if let (None, Some(i)) = (&p, id) {
+                        match app.ask("GET", &format!("/users/{i}")).await {
+                            Some((c, v)) if ok(c) => { app.st().note_user(&v); p = known(&app.st()) }
+                            Some(_) => {}
+                            // It didn't go out. The next time the window opens is soon enough.
+                            None => { app.authors.lock().unwrap().remove(a); break }
+                        }
+                    }
+                    let p = p.unwrap_or_else(|| Person::new(None, 0, None));
+                    let url = p.picture.clone();
+                    app.authors.lock().unwrap().insert(a, Some(p));
+                    let there = app.faces.lock().unwrap().get(&url).is_some_and(Option::is_some);
+                    if !there { if let Some(f) = crate::tools::picture(&app, &url, 64).await { app.faces.lock().unwrap().insert(url, Some(f)); } }
+                    done();
+                }
+                let (true, Some(i)) = (all, id) else { continue };
+                // Without a name there's no such account.
+                if !app.authors.lock().unwrap().get(a).is_some_and(|p| p.as_ref().is_some_and(|p| p.name.is_some() && p.links.is_none())) { continue }
+                let links = |l| if let Some(Some(p)) = app.authors.lock().unwrap().get_mut(a) { p.links = Some(l) };
+                links(Default::default());
+                match app.ask("GET", &format!("/users/{i}/profile?with_mutual_guilds=false&with_mutual_friends_count=false")).await {
+                    Some((c, v)) => if ok(c) { links(crate::authors::links(&v)); done() },
+                    None => if let Some(Some(p)) = app.authors.lock().unwrap().get_mut(a) { p.links = None },
+                }
+            }
+        });
     }
     /// Tells the buttons over messages about the settings and our icons.
     pub fn raw_button(&self, s: &Settings, pid: u32) {
@@ -885,6 +928,32 @@ mod tests {
         assert_eq!(asked, ["DELETE /channels/9/messages/1", "DELETE /channels/9/messages/7"]);
     }
     use super::*;
+    #[tokio::test]
+    async fn authors_are_asked_about_once() {
+        let app = App::new(quiet()).unwrap();
+        app.st().me = "1".into();
+        let seen: Arc<Mutex<Vec<String>>> = Default::default();
+        let log = seen.clone();
+        *app.discord.lock().unwrap() = Some(Box::new(move |how, at| {
+            log.lock().unwrap().push(format!("{how} {at}"));
+            if at.contains("/profile") { return (200, json!({ "connected_accounts": [{ "type": "github", "name": "ann" }] })) }
+            if at.ends_with("150745989836308480") { return (404, Value::Null) }
+            (200, json!({ "id": at.rsplit('/').next(), "username": "ann", "avatar": null }))
+        }));
+        // Discord has told about this one already.
+        app.st().note_user(&json!({ "id": "343383572805058560", "username": "ven", "avatar": null }));
+        app.faces.lock().unwrap().extend((0..6).map(|n| (format!("https://cdn.discordapp.com/embed/avatars/{n}.png"), Some(crate::draw::Picture::blank()))));
+        let wait = || async { let mut n = usize::MAX; loop { tokio::time::sleep(Duration::from_millis(700)).await; let l = seen.lock().unwrap().len(); if l == n { break } n = l } };
+        for all in [false, false, true, true] {
+            app.meet(if all { &["Nuckyz"] } else { &["Cynosphere", "V", "Nuckyz", "rini"] }, all, || {});
+            if all { wait().await }
+        }
+        assert_eq!(*seen.lock().unwrap(), ["GET /users/150745989836308480", "GET /users/235834946571337729", "GET /users/235834946571337729/profile?with_mutual_guilds=false&with_mutual_friends_count=false"]);
+        let l = app.authors.lock().unwrap();
+        let name = |a: &str| l[a].as_ref().unwrap().name.clone();
+        assert_eq!((name("V"), name("Cynosphere"), name("rini"), name("Nuckyz")), (Some("ven".into()), None, None, Some("ann".into())));
+        assert_eq!(l["Nuckyz"].as_ref().unwrap().links.as_ref().unwrap().github.as_deref(), Some("ann"));
+    }
     #[test]
     fn tracking_is_recognised_under_any_version() {
         for p in ["science", "metrics/v2", "metrics", "debug-logs/x"] { assert!(is_tracking(&p.split('/').collect::<Vec<_>>()), "{p}") }

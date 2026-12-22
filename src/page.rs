@@ -34,6 +34,8 @@ pub struct Page {
     was: Option<Settings>,
     /// Where the page sits relative to Discord's window, to follow it while it's dragged.
     offset: (i32, i32), rect: RECT, pub visible: bool,
+    /// The avatars on it.
+    pictures: RefCell<Vec<crate::draw::Picture>>,
     /// Which of the pages in `sidebar::ENTRIES` this is.
     tab: usize,
 }
@@ -55,7 +57,7 @@ pub fn create(app: Arc<App>, owner: HWND) -> Result<()> {
         let page = Page {
             d, app, hwnd, owner, rt: None,
             base: Layer::default(), dialog: None, back: vec![], menu: None, width: 0., view: 0., hover: None, drag: None,
-            edit: None, search: String::new(), filter: 0, tags: vec![], new: new_plugins(), slide: None, grip: None, open: vec![], find: Default::default(), attempt: String::new(), was: None, offset: (0, 0), rect: RECT::default(), visible: false, tab: 0,
+            edit: None, search: String::new(), filter: 0, tags: vec![], new: new_plugins(), slide: None, grip: None, open: vec![], find: Default::default(), attempt: String::new(), was: None, offset: (0, 0), rect: RECT::default(), visible: false, pictures: Default::default(), tab: 0,
         };
         PAGE.with(|p| *p.borrow_mut() = Some(page));
         Ok(())
@@ -130,6 +132,7 @@ impl Page {
 
     fn build(&mut self) -> Result<()> {
         let s = self.app.s();
+        self.pictures.borrow_mut().clear();
         let cw = 740f32.min(self.width - 48.);
         let mut b = Build { page: self, s: &s, x: (self.width - cw) / 2., y: 24., w: cw, items: vec![] };
         b.tab(self.tab)?;
@@ -146,6 +149,7 @@ impl Page {
             l.scroll = l.scroll.clamp(0., l.end());
             self.dialog = Some((id, l));
         }
+        self.d.set_pictures(self.pictures.borrow().clone());
         match self.menu.take() {
             // Several tags can be picked in a row.
             Some((Act::TagMenu, l)) => { self.drop_down(Act::TagMenu)?; if let Some((_, n)) = &mut self.menu { n.scroll = l.scroll } }
@@ -190,6 +194,8 @@ impl Page {
                 let p = D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_UNKNOWN, alphaMode: D2D1_ALPHA_MODE_UNKNOWN }, dpiX: d, dpiY: d, ..Default::default() };
                 let h = D2D1_HWND_RENDER_TARGET_PROPERTIES { hwnd: self.hwnd, pixelSize: D2D_SIZE_U { width: c.right as u32, height: c.bottom as u32 }, presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY };
                 self.rt = Some(self.d2.CreateHwndRenderTarget(&p, &h)?);
+                // Pictures belong to what they were drawn on.
+                self.d.set_pictures(self.pictures.borrow().clone());
             }
             let rt = self.rt.clone().unwrap();
             rt.BeginDraw();
@@ -215,11 +221,13 @@ impl Page {
     }
     /// What the thing under the mouse is for, above it.
     fn tip(&self, rt: &ID2D1RenderTarget) -> Result<()> {
+        let name;
         let t = match self.hover {
             Some(Act::Favorite(p)) => if self.app.s().favorites.iter().any(|f| f == p) { "Unfavorite plugin" } else { "Favorite plugin - pins it to the top of the plugin list" },
             Some(Act::Website(_)) => "View more info",
             Some(Act::Source) if self.dialog.is_some() => "View source code",
-            Some(Act::Author(n)) => n,
+            Some(Act::Author(n)) => { name = self.app.name_of(n); &name }
+            Some(Act::Site | Act::Github) => { name = self.dialog.as_ref().and_then(|d| self.app.links_of(d.0)).and_then(|l| if self.hover == Some(Act::Site) { l.site } else { l.github }).unwrap_or_default(); &name }
             Some(Act::Required(_)) if self.dialog.as_ref().is_none_or(|d| info(d.0).is_none()) => "This plugin is required for cutecord to function.",
             _ => return Ok(()),
         };
@@ -289,6 +297,11 @@ impl Page {
             Act::Restart => { self.was = None; self.hide(); self.app.restart.store(true, Ordering::Relaxed) }
             Act::Details(p) | Act::Required(p) => { (self.open, self.find, self.attempt) = Default::default(); self.enter(p) }
             Act::Author(n) => self.enter(n),
+            Act::Site | Act::Github => {
+                let Some(l) = self.dialog.as_ref().and_then(|d| self.app.links_of(d.0)) else { return };
+                if let Some(u) = if a == Act::Site { l.site.map(|s| format!("https://{s}")) } else { l.github.map(|g| format!("https://github.com/{g}")) } { crate::win::open(&u) }
+                return
+            }
             Act::Vencord => return crate::win::open("https://vencord.dev/source"),
             Act::Close => { self.leave(); self.done() }
             Act::Choose(_) | Act::FilterMenu | Act::TagMenu => { let _ = self.drop_down(a); return }
@@ -306,7 +319,13 @@ impl Page {
     }
 
     /// Opens a window over the one that's there, and closes the topmost.
-    fn enter(&mut self, id: &'static str) { self.back.extend(self.dialog.take()); self.dialog = Some((id, Layer::default())) }
+    fn enter(&mut self, id: &'static str) {
+        self.back.extend(self.dialog.take());
+        self.dialog = Some((id, Layer::default()));
+        let page = self.hwnd.0 as isize;
+        let done = move || unsafe { let _ = PostMessageW(Some(HWND(page as _)), REFRESH, WPARAM(0), LPARAM(0)); };
+        match info(id) { Some(p) => self.app.meet(crate::authors::of(p.id), false, done), None if id == ELEMENTS => {} None => self.app.meet(crate::authors::only(id), true, done) }
+    }
     fn leave(&mut self) { self.dialog = self.back.pop(); if self.dialog.is_some() { let _ = self.build(); } }
     fn stored(&self, k: Key) -> String {
         let s = self.app.s();
@@ -775,8 +794,14 @@ impl Build<'_> {
         Ok(())
     }
 
-    /// The stand-in for somebody's avatar.
+    /// Somebody's avatar, or a stand-in until it's there.
     fn face(&mut self, name: &str, act: Option<Act>, x: f32, y: f32, size: f32) -> Result<()> {
+        let url = self.page.app.authors.lock().unwrap().get(name).and_then(|p| p.as_ref().map(|p| p.picture.clone()));
+        if let Some(p) = url.and_then(|u| self.page.app.faces.lock().unwrap().get(&u).cloned().flatten()) {
+            let n = { let mut l = self.page.pictures.borrow_mut(); l.push(p); l.len() - 1 };
+            self.add(Shape::Image(n, size / 2.), act, None, x, y, size, size);
+            return Ok(())
+        }
         let (l, ..) = self.page.text(&name.chars().take(1).collect::<String>().to_uppercase(), size / 2., 500, size, 1)?;
         self.add(Shape::Initial, act, Some(l), x, y, size, size);
         Ok(())
@@ -817,10 +842,16 @@ impl Build<'_> {
     }
     /// An author's window: everything they made, as on the page.
     fn author(&mut self, name: &'static str) -> Result<()> {
+        let at = self.items.len();
         self.face(name, None, self.x, self.y, 32.)?;
-        let (l, _, h) = self.page.text(name, 20., 600, self.w - 100., 1)?;
-        self.add(Shape::Text(Ink::Text), None, Some(l), self.x + 40., self.y + (32. - h) / 2., self.w - 100., h);
+        // Their name is on a plate that goes on behind the avatar.
+        let (l, w, h) = self.page.text(&self.page.app.name_of(name), 20., 600, self.w - 180., 1)?;
+        self.items.insert(at, Item { shape: Shape::Plate, act: None, layout: None, x: self.x, y: self.y, w: 32. + 10. + w + 16., h: 32., dim: false, marks: vec![] });
+        self.add(Shape::Text(Ink::Text), None, Some(l), self.x + 42., self.y + (32. - h) / 2., self.w - 180., h);
         self.icon(CLOSE, Act::Close, self.x + self.w - 24., self.y + 4.)?;
+        let links = self.page.app.links_of(name).unwrap_or_default();
+        let mut x = self.x + self.w - 40.;
+        for (g, a) in [links.github.map(|_| (Svg::Github, Act::Github)), links.site.map(|_| (Svg::Website, Act::Site))].into_iter().flatten() { x -= 32.; self.add(Shape::Round(g), Some(a), None, x, self.y, 32., 32.); x -= 3.; }
         self.y += 32. + 8.;
         let all = crate::authors::plugins(name);
         let link = if crate::authors::vencord(name) { Act::Vencord } else { Act::Source };
@@ -1016,7 +1047,26 @@ mod tests {
                     assert!(p.dialog.as_ref().unwrap().1.items.iter().filter(|i| matches!(i.act, Some(Act::Author(_)))).count() == 5);
                     p.hover = Some(Act::Author("Nuckyz"));
                 }),
+                // The same once Discord has said who they are.
+                ("people", 1, |p| {
+                    let face = "https://cdn.discordapp.com/embed/avatars/0.png";
+                    p.app.faces.lock().unwrap().insert(face.into(), Some(crate::draw::Picture::blank()));
+                    let mut a = crate::authors::Person::new(Some("ann.example".into()), 0, None);
+                    p.app.authors.lock().unwrap().insert("Nuckyz", Some(a.clone()));
+                    a.links = Some(crate::authors::Links { site: Some("ann.example".into()), github: Some("ann".into()) });
+                    p.app.authors.lock().unwrap().insert("Cynosphere", Some(a));
+                    p.build().unwrap();
+                    let pictures = |p: &Page| p.dialog.as_ref().unwrap().1.items.iter().filter(|i| matches!(i.shape, Shape::Image(..))).count();
+                    assert_eq!(pictures(p), 2);
+                }),
+                ("person", 1, |p| {
+                    p.act(Act::Author("Cynosphere"), 0., 0.);
+                    let l = &p.dialog.as_ref().unwrap().1;
+                    assert!([Act::Site, Act::Github].iter().all(|a| l.items.iter().any(|i| i.act == Some(*a))));
+                    p.hover = Some(Act::Github);
+                }),
                 ("rules", 1, |p| {
+                    p.leave();
                     p.act(Act::Close, 0., 0.);
                     p.act(Act::Details("text_replace"), 0., 0.);
                     p.app.settings.write().unwrap().text_replace = vec![Rule { find: "teh".into(), replace: "the".into(), ..Default::default() }, Rule { find: "(".into(), regex: true, ..Default::default() }, Rule { name: "Shrug".into(), find: "x".into(), ..Default::default() }];
@@ -1049,11 +1099,13 @@ mod tests {
                 let mem = CreateCompatibleDC(None);
                 let old = SelectObject(mem, bmp.into());
                 with(|p| {
+                    p.d.set_pictures(p.pictures.borrow().clone());
                     let rt = p.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE }, dpiX: 96. * p.scale, dpiY: 96. * p.scale, ..Default::default() }).unwrap();
                     rt.BindDC(mem, &RECT { left: 0, top: 0, right: W, bottom: H }).unwrap();
                     rt.BeginDraw();
                     p.paint(&rt).unwrap();
                     rt.EndDraw(None, None).unwrap();
+                    p.d.set_pictures(p.pictures.borrow().clone());
                 }).unwrap();
                 let _ = GdiFlush();
                 let px = std::slice::from_raw_parts(bits as *const u8, (W * H * 4) as usize).to_vec();
