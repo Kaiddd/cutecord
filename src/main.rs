@@ -54,7 +54,7 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     };
     let mut cave = cave::Cave::default();
     let tools = cave.tools(&pe);
-    for (what, find) in [("Icons next to names", cave::Cave::names as fn(&mut cave::Cave, &scan::Pe) -> Result<()>), ("Typing dots", cave::Cave::dots)] {
+    for (what, find) in [("Icons next to names", cave::Cave::names as fn(&mut cave::Cave, &scan::Pe) -> Result<()>), ("Channel rows", cave::Cave::text_rows), ("Typing dots", cave::Cave::dots)] {
         let before = cave.changes();
         report.push((what.into(), match &tools { Ok(()) => find(&mut cave, &pe).map(|_| cave.changes() - before).map_err(|e| format!("{e:#}")), Err(e) => Err(format!("{e:#}")) }));
         if let Some((_, Err(e))) = report.last() { eprintln!("skipped: {e}") }

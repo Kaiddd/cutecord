@@ -67,13 +67,19 @@ impl App {
 
     /// Tells Discord about icons that changed, before it hears why and draws the row again.
     pub fn show_icons(&self, s: &Settings) {
+        let mut events = channels::recheck_hidden(s, &mut self.st());
+        self.fill_icons(s, &mut events);
+        // Only now, when what the client draws again is up to date.
+        self.emit_all(events);
+    }
+    fn fill_icons(&self, s: &Settings, events: &mut Vec<Value>) {
         let mut t = self.icons.lock().unwrap_or_else(|e| e.into_inner());
         let Some(t) = t.as_mut() else { return };
         let mut st = self.st();
         // Switching a plugin changes everyone's.
-        if t.show(&[s.plugins.platform_indicators, s.plugins.user_voice_show]) { let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).cloned().collect(); st.changed.extend(all); }
-        for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { t.set(n, &people::icons(&id, s, &st)) } }
-        if let Some((ids, events)) = channels::typing(s, &mut st) { t.typing(&ids); drop(st); self.emit_all(events) }
+        if t.show(&[s.plugins.platform_indicators, s.plugins.user_voice_show, s.show_mode == "eye"]) { let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).chain(&st.listed).cloned().collect(); st.changed.extend(all); }
+        for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { t.set(n, &if st.channel_guild.contains_key(&id) { channels::icons(&id, s, &st) } else { people::icons(&id, s, &st) }) } }
+        if let Some((ids, e)) = channels::typing(s, &mut st) { t.typing(&ids); events.extend(e) }
     }
 
     /// Whether a message is a real one that can be replied to or edited.
