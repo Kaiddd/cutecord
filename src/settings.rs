@@ -135,6 +135,7 @@ pub const OPTIONS: &[Opt] = &[
     opt("name_mode", "show_me_your_name", "Mode", Kind::Choice(&[("user-nick", "Username then nickname"), ("nick-user", "Nickname then username"), ("user", "Username only"), ("nick", "Nickname only")]), "How to display usernames and nicks"),
     opt("friend_nicknames", "show_me_your_name", "Friend Nicknames", Kind::Choice(&[("dms", "Show friend nicknames only in direct messages"), ("always", "Prefer friend nicknames over server nicknames"), ("fallback", "Prefer server nicknames over friend nicknames")]), "How to prioritise friend nicknames over server nicknames"),
     opt("display_names", "show_me_your_name", "Display Names", Kind::Switch, "Use display names in place of usernames"),
+    opt("names_in_replies", "show_me_your_name", "In Replies", Kind::Switch, "Also apply functionality to reply previews"),
     opt("channel_filter", "show_hidden_channels", "Channel Filter", Kind::Choice(&[("all", "All hidden channels"), ("voice", "Only voice and stage channels"), ("voice_with_users", "Only voice and stage channels with users connected")]), "Which hidden channels to show. Other hidden channels only show their name and topic if Discord didn't hide them, but in voice channels you can still see who's connected."),
     opt("show_mode", "show_hidden_channels", "Show Mode", Kind::Choice(&[("lock", "Plain style with Lock Icon instead"), ("eye", "Muted style with hidden eye icon on the right")]), "The mode used to display hidden channels."),
     opt("show_timeouts", "show_hidden_things", "Show Timeouts", Kind::Switch, "Show member timeout icons in chat."),
@@ -174,6 +175,7 @@ pub struct Settings {
     pub name_mode: String,
     pub friend_nicknames: String,
     pub display_names: bool,
+    pub names_in_replies: bool,
     pub timer_format: String,
     pub channel_filter: String,
     pub show_mode: String,
@@ -257,7 +259,7 @@ fn mode<'a, D: serde::Deserializer<'a>>(d: D) -> Result<String, D::Error> {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            plugins: Default::default(), name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, timer_format: "stopwatch".into(), original_images_in_chat: false, count_in_list: true, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "note".into(), log_deletes: true, log_edits: true, log_attachments: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
+            plugins: Default::default(), name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, names_in_replies: false, timer_format: "stopwatch".into(), original_images_in_chat: false, count_in_list: true, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "note".into(), log_deletes: true, log_edits: true, log_attachments: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
             channel_filter: "all".into(), show_mode: "lock".into(), platform_in_list: true, platform_in_messages: true, voice_in_profile: true, voice_in_member_list: true, voice_in_messages: true, typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,

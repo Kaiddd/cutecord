@@ -22,8 +22,9 @@ const LONGEST: usize = 200;
 
 // The shared memory: +0 on, +1 mode, +2 which username, +3 friends' names; +0x10 author, +0x18 name, +0x20 message;
 // +0x28 length of the first name (0: as it is), +0x30 of the second (0: none), +0x38 of both together (0: as it is);
-// +0x100 the first, +0x300 the second, +0x500 both.
-// The slots: the shared memory, Discord's functions as in `PARTS` and `HELPERS`, then `NUMBERS`, and `PROBE`.
+// +0x100 the first, +0x300 the second, +0x500 both. +4 whether replies have them too, +0x720 the length of the second
+// name in the reply that's drawn, +0x740 that name.
+// The slots: the shared memory, Discord's functions as in `PARTS` and `HELPERS`, then `NUMBERS`, `PROBE`, and `REPLIES`.
 core::arch::global_asm!(r#"
 .globl cc_author
 .globl cc_author_name
@@ -32,6 +33,10 @@ core::arch::global_asm!(r#"
 .globl cc_author_probe
 .globl cc_author_style1
 .globl cc_author_style2
+.globl cc_reply_copy
+.globl cc_reply_at
+.globl cc_reply_plain
+.globl cc_reply_styled
 .globl cc_author_slots
 .globl cc_author_end
 .p2align 4
@@ -171,6 +176,136 @@ cc_author_probe:
     lea r8, [rsp+0x20]
     call [rip+cc_author_slots+136]
     add rsp, 0x40
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+// Both make the name in a reply, with what's replied to in rbx: (out, &name), and with an @ (out, how, [(&&name, ..)]).
+// They get another name to copy. What the parts above remember is put back, since a message may be half drawn.
+cc_reply_copy:
+    lea rax, [rip+cc_author_slots+144]
+    mov r11, rdx
+    jmp 2f
+cc_reply_at:
+    lea rax, [rip+cc_author_slots+152]
+    mov r11, [r8]
+    mov r11, [r11]
+2:  mov r10, [rip+cc_author_slots]
+    mov qword ptr [r10+0x720], 0
+    cmp byte ptr [r10+4], 0
+    je 3f
+    cmp byte ptr [rbx], 1
+    je 4f
+3:  jmp [rax]
+4:  push rsi
+    push rdi
+    push r12
+    push r13
+    sub rsp, 0x738
+    mov r12, rcx
+    mov r13, rax
+    mov [rsp+0x50], rdx
+    mov [rsp+0x58], r8
+    lea rsi, [r10+0x10]
+    lea rdi, [rsp+0x90]
+    mov ecx, 0xd2
+    rep movsq
+    mov rdx, [r11+8]
+    sub rdx, 16
+    mov r8, [r11+16]
+    mov [r10+0x18], rdx
+    mov rax, [rbx+8]
+    mov [r10+0x10], rax
+    call 5f
+    mov r10, [rip+cc_author_slots]
+    mov rcx, [r10+0x28]
+    test rcx, rcx
+    je 7f
+    mov [rsp+0x20], rcx
+    lea rax, [r10+0x100]
+    mov [rsp+0x28], rax
+    mov [rsp+0x30], rcx
+    lea rax, [rsp+0x20]
+    lea rcx, [rip+cc_author_slots+144]
+    cmp r13, rcx
+    jne 6f
+    mov [rsp+0x50], rax
+    jmp 7f
+6:  mov [rsp+0x38], rax
+    lea rax, [rsp+0x38]
+    mov [rsp+0x40], rax
+    mov rax, [rsp+0x58]
+    mov rax, [rax+8]
+    mov [rsp+0x48], rax
+    lea rax, [rsp+0x40]
+    mov [rsp+0x58], rax
+7:  mov rcx, r12
+    mov rdx, [rsp+0x50]
+    mov r8, [rsp+0x58]
+    call [r13]
+    mov r10, [rip+cc_author_slots]
+    mov rcx, [r10+0x30]
+    mov [r10+0x720], rcx
+    lea rsi, [r10+0x300]
+    lea rdi, [r10+0x740]
+    rep movsb
+    lea rsi, [rsp+0x90]
+    lea rdi, [r10+0x10]
+    mov ecx, 0xd2
+    rep movsq
+    add rsp, 0x738
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    ret
+// (element, the name), as a text or an element, with the theme in rsi: puts the only thing into that element. With a
+// second name, that comes next to it.
+cc_reply_plain:
+    lea rax, [rip+cc_author_slots+160]
+    jmp 2f
+cc_reply_styled:
+    lea rax, [rip+cc_author_slots+32]
+2:  mov r10, [rip+cc_author_slots]
+    cmp qword ptr [r10+0x720], 0
+    jne 3f
+    jmp [rax]
+3:  push rbx
+    push rsi
+    push rdi
+    sub rsp, 0x50
+    mov rbx, rax
+    mov [rsp+0x40], rdx
+    mov rax, [rip+cc_author_slots+128]
+    mov edi, [rsi+rax]
+    call [rip+cc_author_slots+96]
+    mov rcx, rax
+    call [rip+cc_author_slots+104]
+    mov rcx, rax
+    mov rdx, [rsp+0x40]
+    call [rbx]
+    mov rsi, rax
+    call [rip+cc_author_slots+56]
+    mov rcx, rax
+    mov dl, 1
+    call [rip+cc_author_slots+64]
+    mov rcx, rax
+    mov edx, edi
+    call [rip+cc_author_slots+72]
+    mov rdi, rax
+    mov r10, [rip+cc_author_slots]
+    lea rcx, [rsp+0x20]
+    lea rdx, [r10+0x740]
+    mov r8, [r10+0x720]
+    mov qword ptr [r10+0x720], 0
+    call [rip+cc_author_slots+80]
+    mov rcx, rdi
+    lea rdx, [rsp+0x20]
+    call [rip+cc_author_slots+24]
+    mov rcx, rsi
+    mov rdx, rax
+    call [rip+cc_author_slots+32]
+    add rsp, 0x50
     pop rdi
     pop rsi
     pop rbx
@@ -371,18 +506,22 @@ cc_author_style2:
 5:  test esp, esp
     ret
 .p2align 3
-cc_author_slots: .fill 18, 8, 0
+cc_author_slots: .fill 21, 8, 0
 cc_author_end:
 "#);
 extern "C" {
     fn cc_author(); fn cc_author_name(); fn cc_author_text(); fn cc_author_child(); fn cc_author_style1(); fn cc_author_style2(); fn cc_author_probe();
+    fn cc_reply_copy(); fn cc_reply_at(); fn cc_reply_plain(); fn cc_reply_styled();
     static cc_author_slots: u8; static cc_author_end: u8;
 }
 /// Our code by the slot of the function of Discord's it stands in for.
-const PARTS: [unsafe extern "C" fn(); 7] = [cc_author, cc_author_name, cc_author_text, cc_author_child, cc_author_style1, cc_author_style2, cc_author_probe];
-fn slot(part: usize) -> usize { if part == PROBE { NUMBERS + 3 } else { 1 + part } }
+const PARTS: [unsafe extern "C" fn(); 11] = [cc_author, cc_author_name, cc_author_text, cc_author_child, cc_author_style1, cc_author_style2, cc_author_probe, cc_reply_copy, cc_reply_at, cc_reply_plain, cc_reply_styled];
+fn slot(part: usize) -> usize { match part { STYLED => 4, PROBE.. => NUMBERS + 3 + part - PROBE, _ => 1 + part } }
 /// The part for the copy that's measured, which has the last slot.
 const PROBE: usize = 6;
+/// The parts for replies: the name, with an @, as a text, and in a style, which has the slot of what adds an element.
+const REPLIES: usize = 7;
+const STYLED: usize = 10;
 /// The other functions: a new element, what kind it is, its colour, a new text, memory for a name, and what puts
 /// the things in an element next to each other, and in the middle of the line.
 const HELPERS: usize = 7;
@@ -393,7 +532,7 @@ fn at(p: *const u8) -> usize { p as usize - cc_author as *const () as usize }
 fn code() -> (Vec<u8>, usize) { unsafe { (std::slice::from_raw_parts(cc_author as *const () as *const u8, at(&raw const cc_author_end)).to_vec(), at(&raw const cc_author_slots)) } }
 
 /// The calls (which part of ours, where the call is), the helpers and the numbers.
-struct Header { calls: Vec<(usize, usize)>, helpers: [usize; 7], numbers: [usize; 3] }
+struct Header { calls: Vec<(usize, usize)>, helpers: [usize; 7], numbers: [usize; 3], strong: usize }
 
 struct Look<'a> { pe: &'a Pe }
 impl<'a> Look<'a> {
@@ -474,7 +613,33 @@ impl<'a> Look<'a> {
 
         let mut calls = vec![(2, text), (3, child), (3, styled), (4, first), (5, second), (PROBE, measured)];
         calls.extend(by.into_iter().map(|c| (1, c)).chain(drawn.into_iter().map(|c| (0, c))));
-        Ok(Header { calls, helpers: [self.target(new[0].0)?, self.target(new[1].0)?, color, smol, self.target(memory)?, flex, center], numbers: [offset, message, muted] })
+        Ok(Header { calls, helpers: [self.target(new[0].0)?, self.target(new[1].0)?, color, smol, self.target(memory)?, flex, center], numbers: [offset, message, muted], strong })
+    }
+    /// The calls for the name in the line above a reply, all in one function. Its text is put into nothing else there: no
+    /// copy of it is measured.
+    fn replies(&self, h: &Header) -> Result<Vec<(usize, usize)>> {
+        let pe = self.pe;
+        let f = one(&pe.users_of(b"\x0breply-name-\xc0")?, "names in replies")?;
+        // cmp byte [rbx + with an @], 0; je; lea rax, [&name]; lea r8, [..]; mov [r8], rax; lea rax, [how]; mov [r8 + 8], rax; ..;
+        // lea rdx, ["@{}"]; lea rcx, [..]; call; nop; ..; movaps [text], xmm0; ..; jmp; ..; lea rcx, [text]; mov rdx, rdi; call
+        let v = self.one(f, r"\x80\xbb....\x00\x74.\x48\x8d\x85(....)\x4c\x8d\x45.\x49\x89\x00\x48\x8d\x05....\x49\x89\x40\x08.{0,20}?\x48\x8d\x15(....)\x48\x8d\x8d....(\xe8)....\x90\x0f\x10\x85....\x0f\x29\x85(....).{14}\xeb..{0,20}?\x48\x8d\x8d(....)\x48\x89\xfa(\xe8)", "ways to make names")?;
+        let [cell, how, at, text, same, copy] = v[..] else { bail!("no names") };
+        if text.1 != same.1 || pe.bytes((how.0 + 4).wrapping_add(number(how.1) as i32 as isize as usize), 3) != Some(b"\x01@\xc0") { bail!("other ways to make names") }
+        // lea rdi, [rbx + name]; mov [&name], rdi
+        self.one(f, &format!(r"\x48\x8d\x7b.\x48\x89\xbd({})", hex(number(cell.1))), "names to show")?;
+        // The author: cmp byte [rbx], 0; je; ..; mov r14, [rbx + 8]. The theme: mov edx, [rsi + normal text]
+        self.one(f, r"(\x80\x3b\x00)\x0f\x84.{4,60}?\x4c\x8b\x73\x08", "authors")?;
+        if self.all(f, &format!(r"\x8b\x96({})", hex(h.strong)))?.is_empty() { bail!("the theme is somewhere else") }
+        // cmp qword [rbx + style], -1; je; .., then one of: mov rcx, r13; call child (made before);
+        let made = self.one(f, r"\x48\x85\xd2\x0f\x84.{4,30}?\x4c\x89\xe9(\xe8)....\x90\x44\x8a", "made names")?[0].0;
+        // call row; ..; mov r15, rax; ..; call styled; ..; mov rcx, r15; mov rdx, rax; call child; ..; mov rcx, r13; mov rdx, rax; call child;
+        let s = self.one(f, r"\x66\x89\x7c\x24\x20\xc7\x44\x24\x28\x00\x00\x90\x41.{18}\xe8....\x90.{0,20}?\x4c\x89\xf9\x48\x89\xc2(\xe8)....\x90.{0,20}?\x4c\x89\xe9\x48\x89\xc2(\xe8)", "styled names")?;
+        // call row; nop; ..; lea rdx, [..]; mov [rdx + 16], rcx; movaps xmm0, [text]; movaps [rdx], xmm0; ..; mov rcx, rax; call text;
+        // ..; mov rcx, r13; mov rdx, rax; call child
+        let p = self.one(f, &format!(r"\x48\x89\x4a\x10\x0f\x28\x85{}\x0f\x29\x02(?:\xc6\x85.....)+\x48\x89\xc1(\xe8)....\x90.{{0,20}}?\x4c\x89\xe9\x48\x89\xc2(\xe8)", hex(number(text.1))), "plain names")?;
+        let child = self.target(h.calls.iter().find(|c| c.0 == 3).context("no names")?.1)?;
+        for c in [made, s[0].0, s[1].0, p[1].0] { if self.target(c)? != child { bail!("other elements") } }
+        Ok(vec![(REPLIES, copy.0), (REPLIES + 1, at.0), (REPLIES + 2, p[0].0), (STYLED, s[0].0), (STYLED, made)])
     }
 }
 fn number(b: &[u8]) -> usize { u32::from_le_bytes(b.try_into().unwrap()) as usize }
@@ -483,7 +648,9 @@ fn one(v: &[usize], what: &str) -> Result<usize> { if let [x] = v { Ok(*x) } els
 
 pub fn find(pe: &Pe) -> Result<Extension> {
     let l = Look { pe };
-    let h = l.header().context("names of authors")?;
+    let mut h = l.header().context("names of authors")?;
+    // Without these, only replies stay as they are.
+    match l.replies(&h) { Ok(c) => h.calls.extend(c), Err(e) => eprintln!("ShowMeYourName in replies: {e:#}") }
     let (mut code, slots) = code();
     for (i, n) in h.numbers.iter().enumerate() { code[slots + (NUMBERS + i) * 8..][..8].copy_from_slice(&(*n as u64).to_le_bytes()) }
     let mut functions: Vec<(usize, usize)> = h.helpers.iter().enumerate().map(|(i, f)| (slots + (HELPERS + i) * 8, *f)).collect();
@@ -497,7 +664,7 @@ pub fn find(pe: &Pe) -> Result<Extension> {
 
 /// What's in the shared memory. `at` is 0 without the hook.
 #[derive(Default)]
-pub struct Names { at: usize, pid: u32, used: HashSet<usize>, known: HashMap<u64, (usize, Vec<u8>)>, end: usize, look: [u8; 4], streamer: bool, dm: bool }
+pub struct Names { at: usize, pid: u32, used: HashSet<usize>, known: HashMap<u64, (usize, Vec<u8>)>, end: usize, look: [u8; 5], streamer: bool, dm: bool }
 
 impl Names {
     pub fn new(at: usize, pid: u32) -> Self { Self { at, pid, ..Default::default() } }
@@ -530,10 +697,10 @@ impl Names {
     }
     pub fn streamer(&mut self, on: bool, s: &Settings) { self.streamer = on; self.style(s) }
 }
-fn look(s: &Settings, streamer: bool, dm: bool) -> [u8; 4] {
+fn look(s: &Settings, streamer: bool, dm: bool) -> [u8; 5] {
     let mode = ["user-nick", "nick-user", "user", "nick"].iter().position(|m| *m == s.name_mode).unwrap_or(0);
     let friends = match &*s.friend_nicknames { "always" => 1, "fallback" => 2, _ => dm as u8 };
-    [s.plugins.show_me_your_name as u8, mode as u8, s.display_names as u8 + 2 * streamer as u8, friends]
+    [s.plugins.show_me_your_name as u8, mode as u8, s.display_names as u8 + 2 * streamer as u8, friends, s.names_in_replies as u8]
 }
 /// Somebody's names: how long each is, then all of them. The username, the display name, both as streamer mode shows
 /// them, and what you call that friend. Webhooks have another name in every message.
@@ -566,7 +733,7 @@ mod tests {
     .globl cc_author_call
     .p2align 4
     cc_author_stands:
-    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17
+    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20
     .p2align 4
         mov [rsp+16], rdx
         mov eax, \n
@@ -597,7 +764,7 @@ mod tests {
         movaps xmm4, xmm0
         movaps xmm5, xmm0
         ret
-    // (function, ten arguments, rbx, &how many registers changed)
+    // (&(function, rsi), ten arguments, rbx, &how many registers changed)
     cc_author_call:
         push rbx
         push rsi
@@ -607,10 +774,12 @@ mod tests {
         push r13
         push r14
         push r15
-        sub rsp, 0x68
+        sub rsp, 0x78
+        mov rax, [rcx+8]
+        mov [rsp+0x68], rax
         mov [rsp+0x58], r8
         mov [rsp+0x60], r9
-        mov rax, rcx
+        mov rax, [rcx]
         mov rbx, r8
         mov r10, rdx
         lea rsi, [rdx+32]
@@ -621,7 +790,7 @@ mod tests {
         mov rdx, [r10+8]
         mov r8, [r10+16]
         mov r9, [r10+24]
-        mov esi, 0x51
+        mov rsi, [rsp+0x68]
         mov edi, 0x52
         mov ebp, 0x53
         mov r12d, 0x54
@@ -637,7 +806,7 @@ mod tests {
         add ecx, edx
     .endm
         cc_same rbx, [rsp+0x58]
-        cc_same rsi, 0x51
+        cc_same rsi, [rsp+0x68]
         cc_same rdi, 0x52
         cc_same rbp, 0x53
         cc_same r12, 0x54
@@ -646,7 +815,7 @@ mod tests {
         cc_same r15, 0x57
         mov rdx, [rsp+0x60]
         mov [rdx], rcx
-        add rsp, 0x68
+        add rsp, 0x78
         pop r15
         pop r14
         pop r13
@@ -682,6 +851,7 @@ mod tests {
         assert_eq!(*p, 0x19);
         text(((p.add(8) as *const u64).read_unaligned() + 16) as *const u8, (p.add(16) as *const u64).read_unaligned())
     }
+    unsafe fn string(p: *const u64) -> String { text(*p.add(1) as _, *p.add(2)) }
     unsafe extern "win64" fn stand(a: *const u64, which: u32) -> u64 {
         assert_eq!(a as usize % 16, 0, "the stack isn't aligned in {which}");
         let mut args = [0; 10];
@@ -691,6 +861,9 @@ mod tests {
             3 => t = read(args[1] as _),
             17 => t = read(args[2] as _),
             5 | 6 => t = text((args[2] + 16) as _, args[3]),
+            18 => t = string(args[1] as _),
+            19 => { let a = args[2] as *const [u64; 2]; assert_eq!(((*a)[1], args[1]), (0x456, 0x123)); t = format!("@{}", string(*((*a)[0] as *const *const u64))) }
+            20 => t = string(args[1] as _),
             7 => r = 900 + 10 * SEEN.with_borrow(|s| s.iter().filter(|s| s.0 == 7).count() as u64),
             8 => assert_eq!(args[1] as u8, 1),
             10 => { t = text(args[1] as _, args[2]); small(args[0] as _, &t) }
@@ -708,7 +881,7 @@ mod tests {
             use windows_sys::Win32::System::Memory::*;
             let (mut c, slots) = code();
             let room = vec![0u64; ROOM / 8];
-            let mut n = [0u64; 18];
+            let mut n = [0u64; 21];
             for (i, n) in n.iter_mut().enumerate() { *n = (&raw const cc_author_stands) as u64 + i as u64 * 16 }
             (n[0], n[14], n[15], n[16]) = (room.as_ptr() as u64, 8, 32, 12);
             for (i, n) in n.iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&n.to_le_bytes()) }
@@ -719,9 +892,11 @@ mod tests {
             }
         }
         fn write(&mut self, o: usize, b: &[u8]) { unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), (self.room.as_mut_ptr() as *mut u8).add(o), b.len()) } }
-        fn call(&self, part: usize, a: [u64; 10]) -> (u64, Vec<Seen>) {
+        fn call(&self, part: usize, a: [u64; 10]) -> (u64, Vec<Seen>) { self.call_with(part, a, self.theme.as_ptr() as u64, 0x51) }
+        fn call_with(&self, part: usize, a: [u64; 10], rbx: u64, rsi: u64) -> (u64, Vec<Seen>) {
             let mut changed = 9;
-            let r = unsafe { cc_author_call(self.at.add(at(PARTS[part] as *const () as _)), a.as_ptr(), self.theme.as_ptr() as u64, &mut changed) };
+            let f = [self.at as u64 + at(PARTS[part] as *const () as _) as u64, rsi];
+            let r = unsafe { cc_author_call(f.as_ptr() as _, a.as_ptr(), rbx, &mut changed) };
             assert_eq!(changed, 0);
             (r, SEEN.take())
         }
@@ -794,6 +969,37 @@ mod tests {
             assert_eq!(self.call(3, a).1.len(), 1);
             out
         }
+        /// Draws the name in a reply, in one of the three ways (a text, an element, one that was made before).
+        fn reply(&self, id: Option<u64>, name: &str, at: bool, way: usize) -> String {
+            let (before, data) = (self.room[2..0xd4].to_vec(), [0xff00 + id.is_some() as u64, id.unwrap_or(5)]);
+            let s = [name.len() as u64, name.as_ptr() as u64, name.len() as u64];
+            let (cell, theme) = (s.as_ptr() as u64, self.theme.as_ptr() as u64);
+            let args = [&raw const cell as u64, 0x456];
+            let a = if at { [700, 0x123, args.as_ptr() as u64, 4, 5, 6, 7, 8, 9, 10] } else { [700, cell, 3, 4, 5, 6, 7, 8, 9, 10] };
+            let (r, seen) = self.call_with(REPLIES + at as usize, a, data.as_ptr() as u64, 0x51);
+            assert_eq!((r, seen.len(), seen[0].0, seen[0].1[0]), (700, 1, 18 + at as usize, 700));
+            // Nothing changed for the author that's being drawn.
+            assert_eq!(self.room[2..0xd4], before);
+            let mut out = seen[0].2.clone();
+            let t = [out.len() as u64, out.as_ptr() as u64, out.len() as u64];
+            let (part, what) = if way == 0 { (REPLIES + 2, t.as_ptr() as u64) } else { (STYLED, 500) };
+            let mut b = a;
+            (b[0], b[1]) = (400, what);
+            let (r, seen) = self.call_with(part, b, 0, theme);
+            assert_eq!(r, 400);
+            let adds = if way == 0 { 20 } else { 4 };
+            if seen.len() == 1 { assert_eq!((seen[0].0, &seen[0].1[..2]), (adds, &[400, what][..])) } else {
+                // The element (400) becomes a line with the name and then the second one (900).
+                assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [12, 13, adds, 7, 8, 9, 10, 3, 4]);
+                assert_eq!([0, 1, 2, 8].map(|i| seen[i].1[0]), [400; 4]);
+                assert_eq!((seen[2].1[1], seen[8].1[1]), (what, 900));
+                assert_eq!((seen[4].1[0], seen[5].1[0], seen[5].1[1] as u32, seen[7].1[0]), (900, 900, MUTED, 900));
+                out += &format!("|{}", seen[7].2);
+            }
+            // Nothing is left for the next one.
+            assert_eq!(self.call_with(part, b, 0, theme).1.len(), 1);
+            out
+        }
     }
 
     fn user(username: &str, name: &str) -> User { User { username: username.into(), name: Some(name.to_string()).filter(|n| !n.is_empty()), ..Default::default() } }
@@ -844,6 +1050,28 @@ mod tests {
         a[0] = 77;
         c.call(1, a);
         assert_eq!(c.room[5..7], [0, 0]);
+    }
+    #[test]
+    fn replies_have_them_only_when_asked_for() {
+        let (mut c, mut n) = (Code::new(), Names::default());
+        for (id, u) in [(BOB, user("bob", "Bobby")), (3, user("kaede", "Kaede"))] { for (o, b) in n.set(id, names(&u, None).unwrap()).unwrap() { c.write(o, &b) } }
+        let long = "A nickname that is longer than what fits".repeat(5);
+        for (on, replies, mode) in [(true, true, "user-nick"), (true, true, "nick-user"), (true, true, "user"), (true, true, "nick"), (true, false, "user-nick"), (false, true, "user-nick")] {
+            let mut s = Settings { name_mode: mode.into(), names_in_replies: replies, ..Default::default() };
+            s.plugins.show_me_your_name = on;
+            c.write(0, &look(&s, false, false));
+            for (at, way) in (0..6).map(|i| (i > 2, i % 3)) {
+                // An author who's half drawn meanwhile.
+                c.write(0x10, &[7; 0x690]);
+                for (id, name, both) in [(Some(BOB), "Boss", true), (Some(BOB), &*long, true), (Some(BOB), "BOB", false), (Some(3), "Kaede", false), (Some(99), "Boss", false), (None, "Boss", false)] {
+                    let want = match mode { _ if !on || !replies || !both && mode != "user" => name.into(), "user-nick" => format!("bob|\u{a0}({name})"), "nick-user" => format!("{name}|\u{a0}(bob)"), "nick" => name.into(),
+                        _ => match id { Some(BOB) => "bob".into(), Some(3) => "kaede".into(), _ => name.to_string() } };
+                    assert_eq!(c.reply(id, name, at, way), format!("{}{want}", if at { "@" } else { "" }), "{mode} {id:?}");
+                }
+                c.write(0x10, &[0; 0x690]);
+                assert_eq!(c.draw(BOB, "Boss", false).contains("bob"), on && mode != "nick");
+            }
+        }
     }
     #[test]
     fn everybody_is_found_and_new_names_do_not_move_old_ones() {
@@ -898,7 +1126,8 @@ mod tests {
     fn real_client() {
         let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
         let pe = Pe::open(Path::new(&p)).unwrap();
-        let h = Look { pe: &pe }.header().unwrap();
+        let mut h = Look { pe: &pe }.header().unwrap();
+        h.calls.extend(Look { pe: &pe }.replies(&h).unwrap());
         println!("{:x?} {:x?} {:x?}", h.calls.iter().map(|(p, c)| (*p, *c, Look { pe: &pe }.target(*c).unwrap())).collect::<Vec<_>>(), h.helpers, h.numbers);
         let mut x = find(&pe).unwrap();
         // For running it in an emulator.
