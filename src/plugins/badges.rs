@@ -8,6 +8,8 @@ const VENCORD_OWNER: Badge = Badge { id: "vencord_owner", name: "Vencord Owner",
 
 /// Contributed? Add your Discord user id here.
 const PEOPLE: &[(&str, &[Badge])] = &[
+    // Kaiddd
+    ("1492642701320126504", &[OWNER, CONTRIBUTOR]),
     // Ven
     ("343383572805058560", &[VENCORD_OWNER]),
 ];
@@ -31,5 +33,8 @@ mod tests {
         profile(&mut b, "2");
         assert_eq!((a["badges"][0]["description"].as_str(), a["badges"][1]["id"].as_str()), (Some("Vencord Owner"), Some("staff")));
         assert_eq!(b, own);
+        let mut c = own.clone();
+        profile(&mut c, "1492642701320126504");
+        assert_eq!(c["badges"].as_array().unwrap().iter().map(|b| b["id"].as_str().unwrap()).collect::<Vec<_>>(), ["cutecord_owner", "cutecord_contributor", "staff"]);
     }
 }
