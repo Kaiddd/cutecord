@@ -1,6 +1,6 @@
 //! The loopback proxy between Discord and discord.com. Addresses carry a random key, so nothing else
 //! on this PC can use it. If anything here can't handle some traffic, that traffic passes unchanged.
-use crate::{author, codec::Codec, colors, copyfile, favorites, launch, logged, pop::{self, Answer, Show}, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
+use crate::{author, codec::Codec, colors, copyfile, favorites, launch, logged, pop::{self, Answer, Show}, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
 use anyhow::Result;
 use axum::{body::Body, extract::{ws::{self, WebSocket}, FromRequestParts, Request, State as Ax, WebSocketUpgrade}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}, Router};
 use bytes::Bytes;
@@ -50,6 +50,8 @@ pub struct App {
     pub author: Mutex<author::Names>,
     /// NoReplyMention: whom Discord mentions in new replies.
     pub reply: Mutex<reply::Replies>,
+    /// SortFriendRequests: the dates of friend requests.
+    pub since: Mutex<since::Dates>,
     /// FakeNitro without better streams: what to change in Discord while Nitro is only pretended, and whether it is.
     pub stream: Mutex<(Vec<crate::scan::Patch>, bool)>,
     /// Discord's own font files, from the installed client.
@@ -79,12 +81,20 @@ fn kept(was: &str, d: &Value, st: &State) -> Option<(String, String)> {
 }
 
 impl App {
+    /// Notes when a friend request was sent, or that somebody is something else now.
+    fn request(&self, r: &Value) {
+        let (Some(id), Some(t)) = (r.s("id").or(r.s("user_id")), r["type"].as_u64()) else { return };
+        let asked = matches!(t, 3 | 4);
+        // An update may only say something else about it.
+        if asked && r.s("since").is_none() { return }
+        self.since.lock().unwrap().set(id, r.s("since").filter(|_| asked).and_then(secs_from_iso));
+    }
     pub fn new(settings: Settings, port: u16) -> Result<Shared> {
         let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
         Ok(Arc::new(Self {
             up: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), stream: Default::default(), copied: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), copied: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.
@@ -581,7 +591,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     for e in g.as_array().unwrap_or(&g["entries"].as_array().unwrap_or(&vec![])) { channels::note_muted(e, st) }
     // Friends may have lost their nicknames meanwhile.
     for id in std::mem::take(&mut st.nicknames).into_keys() { st.renamed.insert(id); }
-    for r in d.list("relationships") { st.note_relation(r) }
+    for r in d.list("relationships") { st.note_relation(r); app.request(r) }
     st.dms = d.list("private_channels").iter().filter_map(|c| c.s("id").map(Into::into)).collect();
     if let Some(u) = d.s("resume_gateway_url") { st.resume_host = Some(u.trim_end_matches('/').into()); d["resume_gateway_url"] = format!("ws://127.0.0.1:{}/{}/resume", app.port, app.key).into() }
     let mine: Vec<Vec<String>> = d.list("merged_members").iter().map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).map(role_ids).unwrap_or_default()).collect();
@@ -655,8 +665,8 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 if s.plugins.experiments { for k in ["flags", "public_flags"] { d[k] = (d[k].as_u64().unwrap_or(0) | 1).into() } }
             }
             "USER_GUILD_SETTINGS_UPDATE" => channels::note_muted(d, st),
-            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => st.note_relation(d),
-            "RELATIONSHIP_REMOVE" => if let Some(id) = d.s("id") { st.relations.remove(id); st.call(id, None) },
+            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => { st.note_relation(d); app.request(d) }
+            "RELATIONSHIP_REMOVE" => if let Some(id) = d.s("id") { st.relations.remove(id); st.call(id, None); app.since.lock().unwrap().set(id, None) },
             "VOICE_STATE_UPDATE" => st.note_voice(d),
             "SESSIONS_REPLACE" => people::sessions(d.as_array().map_or(&[], |a| a), st),
             "TYPING_START" => channels::typing_start(d, st),

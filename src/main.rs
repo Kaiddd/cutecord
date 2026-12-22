@@ -20,6 +20,7 @@ mod room;
 mod safe;
 mod scan;
 mod server;
+mod since;
 mod settings;
 mod sidebar;
 mod state;
@@ -111,7 +112,7 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, cave: Option<cave::Cave>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
-    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, kept: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, reply: Option<sidebar::Extension>, /// Makes a Nitro that's only pretended count for nothing in streams.
+    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, kept: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, reply: Option<sidebar::Extension>, since: Option<sidebar::Extension>, /// Makes a Nitro that's only pretended count for nothing in streams.
     stream: Vec<scan::Patch>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
@@ -139,9 +140,10 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let author = new(s.plugins.show_me_your_name, "ShowMeYourName", author::find);
     let copy = new(s.plugins.copy_file_contents, "CopyFileContents", copyfile::find);
     let reply = new(s.plugins.no_reply_mention, "NoReplyMention", reply::find);
+    let since = new(s.plugins.sort_friend_requests && s.request_dates, "SortFriendRequests", since::find);
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
     let stream = if s.plugins.fake_nitro && !s.fake_nitro_stream_quality { pe.stream_patches().map(|[_, none]| none).unwrap_or_default() } else { vec![] };
-    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, colors, author, copy, reply, stream, video };
+    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, colors, author, copy, reply, since, stream, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -214,6 +216,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             let mut replies = reply::Replies::new(hook(f.reply.take(), reply::ROOM)?.unwrap_or(0), p.pid);
             { let mut st = app.st(); st.reply_default = replies.on(); replies.update(&st, &s); }
             *app.reply.lock().unwrap() = replies;
+            *app.since.lock().unwrap() = since::Dates::new(hook(f.since.take(), since::ROOM)?.unwrap_or(0), p.pid);
             *app.stream.lock().unwrap() = (std::mem::take(&mut f.stream), false);
             let room = f.room.as_ref().map(|r| (r, pop::room(tools::most(&s))));
             *app.icons.lock().unwrap() = launch::begin(&p, &f.patches, f.section.as_ref(), room, f.cave.as_ref())?;
@@ -273,7 +276,7 @@ fn main() {
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
             match video_module(&e) { Ok((n, p)) => println!("  video decoders: {} in {n}", p.len()), Err(e) => println!("  {e:#}") }
-            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("MessageLogger", kept::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find), ("CopyFileContents", copyfile::find), ("NoReplyMention", reply::find)] {
+            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("MessageLogger", kept::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find), ("CopyFileContents", copyfile::find), ("NoReplyMention", reply::find), ("SortFriendRequests", since::find)] {
                 match scan::Pe::open(&e).and_then(|pe| find(&pe)) { Ok(x) => println!("  {name}: {}", x.changes()), Err(e) => println!("  {e:#}") }
             }
             println!("  rollout experiments: {}", scan::Pe::open(&e)?.rollout_experiments().unwrap_or_default().join(", "));
@@ -315,7 +318,7 @@ mod tests {
         add("section", section.unwrap().place(base, to).unwrap().1);
         add("room", room.unwrap().place(base, to, (100., 100.)).unwrap().1);
         add("cave", cave.unwrap().place(base, to).unwrap().1);
-        for (name, find) in [("favorites", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("voice", voice::find), ("reacted", reacted::find), ("logged", logged::find), ("kept", kept::find), ("colors", colors::find), ("author", author::find), ("copy", copyfile::find), ("reply", reply::find)] {
+        for (name, find) in [("favorites", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("voice", voice::find), ("reacted", reacted::find), ("logged", logged::find), ("kept", kept::find), ("colors", colors::find), ("author", author::find), ("copy", copyfile::find), ("reply", reply::find), ("since", since::find)] {
             add(name, find(&pe).unwrap().place(base, to).unwrap().1);
         }
         all.sort_unstable();

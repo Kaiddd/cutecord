@@ -7,18 +7,21 @@ use std::collections::HashMap;
 const PEOPLE: [(&str, fn(u64, bool) -> bool); 3] = [("Friends", |t, _| t == 1), ("Blocked Users", |t, _| t == 2), ("Ignored Users", |_, i| i)];
 
 /// A moment as Windows writes it here: "1/31/2017 3:20 PM".
-fn local(secs: u64) -> String {
+fn local(secs: u64) -> String { let (d, t) = parts(secs); format!("{d} {t}").trim_end().into() }
+/// Only the day.
+pub fn day(secs: u64) -> String { parts(secs).0 }
+fn parts(secs: u64) -> (String, String) {
     use windows_sys::Win32::{Foundation::{FILETIME, SYSTEMTIME}, Globalization::*, System::Time::*};
     unsafe {
         let t = (secs + 11_644_473_600) * 10_000_000;
         let f = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
         let (mut utc, mut here): (SYSTEMTIME, SYSTEMTIME) = std::mem::zeroed();
         let (mut d, mut c) = ([0u16; 80], [0u16; 80]);
-        if FileTimeToSystemTime(&f, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut here) == 0 { return iso_from_secs(secs)[..10].into() }
+        if FileTimeToSystemTime(&f, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut here) == 0 { return (iso_from_secs(secs)[..10].into(), String::new()) }
         let n = GetDateFormatEx(std::ptr::null(), DATE_SHORTDATE, &here, std::ptr::null(), d.as_mut_ptr(), 80, std::ptr::null());
         let m = GetTimeFormatEx(std::ptr::null(), TIME_NOSECONDS, &here, std::ptr::null(), c.as_mut_ptr(), 80);
         let s = |b: &[u16], n: i32| String::from_utf16_lossy(&b[..(n - 1).max(0) as usize]);
-        format!("{} {}", s(&d, n), s(&c, m))
+        (s(&d, n), s(&c, m))
     }
 }
 
