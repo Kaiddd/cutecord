@@ -4,13 +4,27 @@ use windows_numerics::{Matrix3x2, Vector2};
 use std::cell::RefCell;
 
 /// Glyphs of Windows' icon font.
-pub const COG: &str = "\u{E713}";
 pub const INFO: &str = "\u{E946}";
 pub const CLOSE: &str = "\u{E711}";
 pub const DOWN: &str = "\u{E70D}";
-pub const TRASH: &str = "\u{E74D}";
-pub const FIND: &str = "\u{E721}";
+pub const RIGHT: &str = "\u{E76C}";
 pub const DONE: &str = "\u{E73E}";
+
+/// Vencord's icons, in a box of 24.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Svg { Cog, Info, Star(bool), Github, Website, Restart, Folder, Log }
+const COG_PATH: &str = "M10.56 1.1c-.46.05-.7.53-.64.98.18 1.16-.19 2.2-.98 2.53-.8.33-1.79-.15-2.49-1.1-.27-.36-.78-.52-1.14-.24-.77.59-1.45 1.27-2.04 2.04-.28.36-.12.87.24 1.14.96.7 1.43 1.7 1.1 2.49-.33.8-1.37 1.16-2.53.98-.45-.07-.93.18-.99.64a11.1 11.1 0 0 0 0 2.88c.06.46.54.7.99.64 1.16-.18 2.2.19 2.53.98.33.8-.14 1.79-1.1 2.49-.36.27-.52.78-.24 1.14.59.77 1.27 1.45 2.04 2.04.36.28.87.12 1.14-.24.7-.95 1.7-1.43 2.49-1.1.8.33 1.16 1.37.98 2.53-.07.45.18.93.64.99a11.1 11.1 0 0 0 2.88 0c.46-.06.7-.54.64-.99-.18-1.16.19-2.2.98-2.53.8-.33 1.79.14 2.49 1.1.27.36.78.52 1.14.24.77-.59 1.45-1.27 2.04-2.04.28-.36.12-.87-.24-1.14-.96-.7-1.43-1.7-1.1-2.49.33-.8 1.37-1.16 2.53-.98.45.07.93-.18.99-.64a11.1 11.1 0 0 0 0-2.88c-.06-.46-.54-.7-.99-.64-1.16.18-2.2-.19-2.53-.98-.33-.8.14-1.79 1.1-2.49.36-.27.52-.78.24-1.14a11.07 11.07 0 0 0-2.04-2.04c-.36-.28-.87-.12-1.14.24-.7.96-1.7 1.43-2.49 1.1-.8-.33-1.16-1.37-.98-2.53.07-.45-.18-.93-.64-.99a11.1 11.1 0 0 0-2.88 0ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z";
+const INFO_PATH: &str = "M23 12a11 11 0 1 1-22 0 11 11 0 0 1 22 0Zm-9.5-4.75a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Zm-.77 3.96a1 1 0 1 0-1.96-.42l-1.04 4.86a2.77 2.77 0 0 0 4.31 2.83l.24-.17a1 1 0 1 0-1.16-1.62l-.24.17a.77.77 0 0 1-1.2-.79l1.05-4.86Z";
+const STAR_PATH: &str = "M10.81 2.86c.38-1.15 2-1.15 2.38 0l1.89 5.83h6.12c1.2 0 1.71 1.54.73 2.25l-4.95 3.6 1.9 5.82a1.25 1.25 0 0 1-1.93 1.4L12 18.16l-4.95 3.6c-.98.7-2.3-.25-1.92-1.4l1.89-5.82-4.95-3.6a1.25 1.25 0 0 1 .73-2.25h6.12l1.9-5.83Z";
+const LINE_STAR_PATH: &str = "M2.07 10.94a1.25 1.25 0 0 1 .73-2.25h6.12l1.9-5.83c.37-1.15 2-1.15 2.37 0l1.89 5.83h6.12c1.2 0 1.71 1.54.73 2.25l-4.95 3.6 1.9 5.82a1.25 1.25 0 0 1-1.93 1.4L12 18.16l-4.95 3.6c-.98.7-2.3-.25-1.92-1.4l1.89-5.82-4.95-3.6Zm11.55-.25h5.26l-4.25 3.09 1.62 5-4.25-3.1-4.25 3.1 1.62-5-4.25-3.1h5.26l1.62-5 1.62 5Z";
+const GITHUB_PATH: &str = "M12 0C5.37 0 0 5.37 0 12c0 5.3 3.438 9.8 8.205 11.385.6.11.82-.26.82-.577v-2.17c-3.338.726-4.042-1.61-4.042-1.61-.546-1.387-1.333-1.757-1.333-1.757-1.09-.745.083-.73.083-.73 1.205.084 1.84 1.237 1.84 1.237 1.07 1.835 2.807 1.305 3.492.998.108-.775.42-1.305.763-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.467-2.38 1.235-3.22-.123-.303-.535-1.523.117-3.176 0 0 1.008-.322 3.3 1.23.957-.266 1.98-.398 3-.403 1.02.005 2.043.137 3 .403 2.29-1.552 3.297-1.23 3.297-1.23.653 1.653.24 2.873.118 3.176.77.84 1.233 1.91 1.233 3.22 0 4.61-2.803 5.625-5.475 5.92.43.37.823 1.102.823 2.222v3.293c0 .32.218.694.825.577C20.565 21.797 24 17.298 24 12c0-6.63-5.37-12-12-12z";
+const WEBSITE_PATH: &str = "M12 2C6.486 2 2 6.486 2 12s4.486 10 10 10 10-4.486 10-10S17.514 2 12 2zM4 12c0-.899.156-1.762.431-2.569L6 11l2 2v2l2 2 1 1v1.931C7.061 19.436 4 16.072 4 12zm14.33 4.873C17.677 16.347 16.687 16 16 16v-1a2 2 0 0 0-2-2h-4v-3a2 2 0 0 0 2-2V7h1a2 2 0 0 0 2-2v-.411C17.928 5.778 20 8.65 20 12a7.947 7.947 0 0 1-1.67 4.873z";
+const RESTART_PATH: &str = "M4 12a8 8 0 0 1 14.93-4H15a1 1 0 1 0 0 2h6a1 1 0 0 0 1-1V3a1 1 0 1 0-2 0v3a9.98 9.98 0 0 0-18 6 10 10 0 0 0 16.29 7.78 1 1 0 0 0-1.26-1.56A8 8 0 0 1 4 12Z";
+const FOLDER_PATH: &str = "M2 5a3 3 0 0 1 3-3h3.93a2 2 0 0 1 1.66.9L12 5h7a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V5Z";
+const LOG_PATH: &str = "M3.11 8H6v10.82c0 .86.37 1.68 1 2.27.46.43 1.02.71 1.63.84A1 1 0 0 0 9 22h10a4 4 0 0 0 4-4v-1a2 2 0 0 0-2-2h-1V5a3 3 0 0 0-3-3H4.67c-.87 0-1.7.32-2.34.9-.63.6-1 1.42-1 2.28 0 .71.3 1.35.52 1.75a5.35 5.35 0 0 0 .48.7l.01.01h.01L3.11 7l-.76.65a1 1 0 0 0 .76.35Zm1.56-4c-.38 0-.72.14-.97.37-.24.23-.37.52-.37.81a1.69 1.69 0 0 0 .3.82H6v-.83c0-.29-.13-.58-.37-.8C5.4 4.14 5.04 4 4.67 4Zm5 13a3.58 3.58 0 0 1 0 3H19a2 2 0 0 0 2-2v-1H9.66ZM3.86 6.35ZM11 8a1 1 0 1 0 0 2h5a1 1 0 1 0 0-2h-5Zm-1 5a1 1 0 0 1 1-1h5a1 1 0 1 1 0 2h-5a1 1 0 0 1-1-1Z";
+impl Svg {
+    fn path(self) -> &'static str { match self { Svg::Cog => COG_PATH, Svg::Info => INFO_PATH, Svg::Star(true) => STAR_PATH, Svg::Star(false) => LINE_STAR_PATH, Svg::Github => GITHUB_PATH, Svg::Website => WEBSITE_PATH, Svg::Restart => RESTART_PATH, Svg::Folder => FOLDER_PATH, Svg::Log => LOG_PATH } }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Act {
@@ -19,7 +33,10 @@ pub enum Act {
     Details(&'static str), Close,
     /// Opens a dropdown; picks entry n of the open one.
     Choose(&'static str), FilterMenu, Pick(usize),
-    Edit(Key), AddRule, DropRule(usize), RuleRegex(usize), AddLine, DropLine(usize), Website(&'static str),
+    TagMenu, Edit(Key), Website(&'static str), Favorite(&'static str), /// A plugin that can't be turned off.
+    Required(&'static str), Slide(&'static str),
+    /// TextReplace: a new rule, of the kind with regular expressions or not; delete; open or close, or drag.
+    AddRule(bool), DropRule(usize), Rule(usize),
     /// In cutecord's menus and dialogs: a menu entry; button n.
     Tool(crate::tools::Do), Press(usize),
     /// Tab n of a dialog.
@@ -28,12 +45,17 @@ pub enum Act {
 /// A text field.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Key { /// What a message says, over several lines.
-    Message, Search, Option(&'static str), Rule(usize, u8), Line(usize) }
+    Message, Search, Option(&'static str), Rule(usize, u8), /// TextReplace: what to try the rules on, and the search for one.
+    Try, Find(bool) }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Ink { Text, Muted, Link }
+pub enum Ink { Text, Muted, Link, Red }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Shape { Text(Ink), Card, Warning, Chip, Line, Switch(bool), Button(bool), Icon, Field(Key), Code,
+    /// A red and a yellow button; a pill with an icon; the badge of new plugins; an icon, and one on a round background.
+    Danger, Idle, Pill(Svg), New, Svg(Svg), Round(Svg),
+    /// Something to slide along `n` steps, at step `.1`. / Where a dragged rule goes.
+    Slider(usize, usize), Drop,
     /// Picture n, with rounded corners.
     Image(usize, f32), Select, Entry(bool),
     /// The line under an open tab; something to click without a look of its own.
@@ -102,6 +124,27 @@ fn fonts(dw: &IDWriteFactory, files: &[Vec<u8>]) -> Result<IDWriteFontCollection
 /// Vencord's voice icon, in a box of 32.
 const MIC: &str = "M15.6668 3C14.2523 3 12.8958 3.5619 11.8956 4.5621C10.8954 5.56229 10.3335 6.91884 10.3335 8.33333V13.6666C10.3335 15.0811 10.8954 16.4378 11.8956 17.438C12.8958 18.4381 14.2523 19 15.6668 19C17.0813 19 18.4378 18.4381 19.438 17.438C20.4382 16.4378 21.0001 15.0811 21.0001 13.6666V8.33333C21.0001 6.91884 20.4382 5.56229 19.438 4.5621C18.4378 3.5619 17.0813 3 15.6668 3Z M7.66667 13.6666C7.66667 13.313 7.52619 12.9739 7.27614 12.7238C7.02609 12.4738 6.68695 12.3333 6.33333 12.3333C5.97971 12.3333 5.64057 12.4738 5.39052 12.7238C5.14047 12.9739 5 13.313 5 13.6666C4.99911 16.2653 5.94692 18.7749 7.66545 20.7243C9.38399 22.6736 11.7551 23.9285 14.3334 24.2533V27H11.6667C11.3131 27 10.9739 27.1404 10.7239 27.3905C10.4738 27.6405 10.3334 27.9797 10.3334 28.3333C10.3334 28.6869 10.4738 29.0261 10.7239 29.2761C10.9739 29.5262 11.3131 29.6666 11.6667 29.6666H19.6667C20.0203 29.6666 20.3595 29.5262 20.6095 29.2761C20.8596 29.0261 21 28.6869 21 28.3333C21 27.9797 20.8596 27.6405 20.6095 27.3905C20.3595 27.1404 20.0203 27 19.6667 27H17V24.2533C19.5783 23.9285 21.9494 22.6736 23.6679 20.7243C25.3864 18.7749 26.3343 16.2653 26.3334 13.6666C26.3334 13.313 26.1929 12.9739 25.9428 12.7238C25.6928 12.4738 25.3536 12.3333 25 12.3333C24.6464 12.3333 24.3073 12.4738 24.0572 12.7238C23.8072 12.9739 23.6667 13.313 23.6667 13.6666C23.6667 15.7884 22.8238 17.8232 21.3235 19.3235C19.8233 20.8238 17.7884 21.6666 15.6667 21.6666C13.545 21.6666 11.5101 20.8238 10.0098 19.3235C8.50952 17.8232 7.66667 15.7884 7.66667 13.6666Z";
 
+/// An SVG path's commands, one for every set of numbers they take.
+fn commands(path: &str) -> Vec<(char, Vec<f32>)> {
+    let (mut out, mut c, b, mut i) = (vec![], 'M', path.as_bytes(), 0);
+    let mut n: Vec<f32> = vec![];
+    while i < b.len() {
+        if b[i].is_ascii_alphabetic() { c = b[i] as char; i += 1; n.clear(); if matches!(c, 'Z' | 'z') { out.push((c, vec![])) } continue }
+        if !matches!(b[i], b'0'..=b'9' | b'.' | b'-') { i += 1; continue }
+        let from = i;
+        // An arc's fourth and fifth number are single digits, often without anything between them.
+        if matches!(c, 'A' | 'a') && matches!(n.len(), 3 | 4) { i += 1 } else {
+            let mut dot = b[i] == b'.';
+            i += 1;
+            while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.' && !dot) { dot |= b[i] == b'.'; i += 1 }
+        }
+        n.push(path[from..i].parse().unwrap_or(0.));
+        let takes = match c.to_ascii_uppercase() { 'H' | 'V' => 1, 'C' => 6, 'S' => 4, 'A' => 7, _ => 2 };
+        if n.len() == takes { out.push((c, std::mem::take(&mut n))); c = match c { 'M' => 'L', 'm' => 'l', c => c } }
+    }
+    out
+}
+
 /// A decoded picture: size, and premultiplied BGRA.
 #[derive(Clone)]
 pub struct Picture { pub w: u32, pub h: u32, px: Vec<u8> }
@@ -131,12 +174,12 @@ impl Picture {
 }
 
 /// What it takes to draw, for one window.
-pub struct Draw { pub d2: ID2D1Factory, dw: IDWriteFactory, fonts: Option<IDWriteFontCollection>, pub scale: f32, pub bg: [f32; 3], pictures: RefCell<Vec<(Picture, Option<ID2D1Bitmap>)>> }
+pub struct Draw { pub d2: ID2D1Factory, dw: IDWriteFactory, fonts: Option<IDWriteFontCollection>, pub scale: f32, pub bg: [f32; 3], shapes: RefCell<std::collections::HashMap<*const u8, ID2D1PathGeometry>>, pictures: RefCell<Vec<(Picture, Option<ID2D1Bitmap>)>> }
 impl Draw {
     pub fn new(files: &[Vec<u8>]) -> Result<Self> {
         unsafe {
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED)?;
-            Ok(Self { fonts: fonts(&dw, files).ok(), dw, d2: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, scale: 1., bg: [0.125, 0.125, 0.141], pictures: Default::default() })
+            Ok(Self { fonts: fonts(&dw, files).ok(), dw, d2: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, scale: 1., bg: [0.125, 0.125, 0.141], shapes: Default::default(), pictures: Default::default() })
         }
     }
     pub fn set_pictures(&self, p: Vec<Picture>) { *self.pictures.borrow_mut() = p.into_iter().map(|p| (p, None)).collect() }
@@ -177,30 +220,54 @@ impl Draw {
         }
     }
 
-    /// An SVG path made of absolute M, L, H, V, C and Z.
-    fn outline(&self, path: &str) -> Result<ID2D1PathGeometry> {
+    /// An SVG path, kept for the next time.
+    fn outline(&self, path: &'static str) -> Result<ID2D1PathGeometry> {
+        if let Some(g) = self.shapes.borrow().get(&path.as_ptr()) { return Ok(g.clone()) }
         unsafe {
             let g = self.d2.CreatePathGeometry()?;
             let s = g.Open()?;
-            s.SetFillMode(D2D1_FILL_MODE_WINDING);
-            let (mut at, mut open) = (Vector2 { X: 0., Y: 0. }, false);
-            for part in path.split_inclusive(|c: char| c.is_ascii_alphabetic()).scan(' ', |cmd, p| { let now = *cmd; let next = p.chars().last()?; *cmd = next; Some((now, p.trim_end_matches(|c: char| c.is_ascii_alphabetic()))) }).chain([('Z', "")]) {
-                let n: Vec<f32> = part.1.split([' ', ',']).filter_map(|x| x.parse().ok()).collect();
-                let p = |i: usize| Vector2 { X: n[i], Y: n[i + 1] };
-                match (part.0, n.len()) {
-                    ('M', 2) => { at = p(0); s.BeginFigure(at, D2D1_FIGURE_BEGIN_FILLED); open = true }
-                    ('L', 2) => { at = p(0); s.AddLine(at) }
-                    ('H', 1) => { at.X = n[0]; s.AddLine(at) }
-                    ('V', 1) => { at.Y = n[0]; s.AddLine(at) }
-                    ('C', 6) => { at = p(4); s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(0), point2: p(2), point3: at }) }
-                    ('Z', _) if std::mem::take(&mut open) => s.EndFigure(D2D1_FIGURE_END_CLOSED),
-                    _ => {}
+            s.SetFillMode(D2D1_FILL_MODE_ALTERNATE);
+            let (mut at, mut start, mut bend, mut open) = ([0f32; 2], [0f32; 2], None, false);
+            for (c, n) in commands(path) {
+                let rel = c.is_ascii_lowercase();
+                let from = at;
+                let p = |i: usize| if rel { [from[0] + n[i], from[1] + n[i + 1]] } else { [n[i], n[i + 1]] };
+                let v = |p: [f32; 2]| Vector2 { X: p[0], Y: p[1] };
+                let last = bend.take();
+                if !open && !matches!(c, 'M' | 'm' | 'Z' | 'z') { s.BeginFigure(v(at), D2D1_FIGURE_BEGIN_FILLED); open = true }
+                match c.to_ascii_uppercase() {
+                    'M' => { if open { s.EndFigure(D2D1_FIGURE_END_CLOSED) } at = p(0); start = at; s.BeginFigure(v(at), D2D1_FIGURE_BEGIN_FILLED); open = true }
+                    'L' => { at = p(0); s.AddLine(v(at)) }
+                    'H' => { at[0] = n[0] + if rel { at[0] } else { 0. }; s.AddLine(v(at)) }
+                    'V' => { at[1] = n[0] + if rel { at[1] } else { 0. }; s.AddLine(v(at)) }
+                    'C' | 'S' => {
+                        let (a, b, end) = if n.len() == 6 { (p(0), p(2), p(4)) } else { (last.map_or(at, |l: [f32; 2]| [2. * at[0] - l[0], 2. * at[1] - l[1]]), p(0), p(2)) };
+                        s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v(a), point2: v(b), point3: v(end) });
+                        (at, bend) = (end, Some(b));
+                    }
+                    'A' => { at = p(5); s.AddArc(&D2D1_ARC_SEGMENT { point: v(at), size: D2D_SIZE_F { width: n[0], height: n[1] }, rotationAngle: n[2], sweepDirection: if n[4] > 0. { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE }, arcSize: if n[3] > 0. { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL } }) }
+                    _ => { if std::mem::take(&mut open) { s.EndFigure(D2D1_FIGURE_END_CLOSED) } at = start }
                 }
             }
+            if open { s.EndFigure(D2D1_FIGURE_END_CLOSED) }
             s.Close()?;
+            self.shapes.borrow_mut().insert(path.as_ptr(), g.clone());
             Ok(g)
         }
     }
+    /// Fills an SVG path that's meant for a box of `of`, starting at `from`, into a box of `w`.
+    fn svg(&self, rt: &ID2D1RenderTarget, path: &'static str, (from, of): (f32, f32), x: f32, y: f32, w: f32, b: &ID2D1SolidColorBrush) -> Result<()> {
+        let g = self.outline(path)?;
+        let (mut old, k) = (Matrix3x2::default(), w / of);
+        unsafe {
+            rt.GetTransform(&mut old);
+            rt.SetTransform(&Matrix3x2 { M11: k, M12: 0., M21: 0., M22: k, M31: x - from * k, M32: y - from * k });
+            rt.FillGeometry(&g, b, None);
+            rt.SetTransform(&old);
+        }
+        Ok(())
+    }
+    fn glyph(&self, rt: &ID2D1RenderTarget, i: Svg, x: f32, y: f32, w: f32, b: &ID2D1SolidColorBrush) -> Result<()> { self.svg(rt, i.path(), if i == Svg::Github { (-3., 30.) } else { (0., 24.) }, x, y, w, b) }
 
     /// The lines of a message being edited.
     pub fn lines(&self, e: &Edit, w: f32) -> Result<(IDWriteTextLayout, f32)> { let (t, _, h) = self.text(&e.text(), 16., 400, w, 0)?; Ok((t, h)) }
@@ -233,39 +300,61 @@ impl Draw {
                 let size = |t: &IDWriteTextLayout| { let mut m = DWRITE_TEXT_METRICS::default(); let _ = t.GetMetrics(&mut m); (m.width, m.height) };
                 match i.shape {
                     Shape::Line => rt.FillRectangle(&rect(x, y, i.w, 1.), &brush(ink, 0.10)?),
-                    Shape::Text(k) => if let Some(t) = &i.layout { put(t, x, y, &match k { Ink::Text => brush(ink, fade)?, Ink::Muted => brush(ink, 0.7 * fade)?, Ink::Link => brush(link, fade)? }) },
+                    Shape::Text(k) => if let Some(t) = &i.layout { put(t, x, y, &match k { Ink::Text => brush(ink, fade)?, Ink::Muted => brush(ink, 0.7 * fade)?, Ink::Link => brush(link, fade)?, Ink::Red => brush([1., 0.36, 0.36], fade)? }) },
                     Shape::Card | Shape::Warning => {
                         let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 8.);
                         rt.FillRoundedRectangle(&r, &if i.shape == Shape::Warning { brush([0.94, 0.70, 0.2], 0.12)? } else { brush(self.raised(0.022), 1.)? });
                         rt.DrawRoundedRectangle(&r, &if i.shape == Shape::Warning { brush([0.94, 0.70, 0.2], 0.55)? } else { brush(ink, 0.08)? }, 1., None);
                     }
                     Shape::Chip => {
-                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 4.), &brush(ink, 0.10)?);
+                        rt.DrawRoundedRectangle(&round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., i.h / 2.), &brush(ink, 0.16)?, 1., None);
                         if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, 0.85)?) }
                     }
+                    Shape::New => {
+                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush([0.929, 0.259, 0.271], 1.)?);
+                        if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush([1.; 3], 1.)?) }
+                    }
+                    Shape::Danger | Shape::Idle => {
+                        let c = if i.shape == Shape::Danger { [0.824, 0.176, 0.224] } else { [0.792, 0.588, 0.329] };
+                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush(c.map(|c| if on { c * 0.85 } else { c }), 1.)?);
+                        if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush([1.; 3], 1.)?) }
+                    }
+                    Shape::Pill(g) => {
+                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush(ink, if on { 0.17 } else { 0.10 })?);
+                        self.glyph(rt, g, x + 9., y + (i.h - 24.) / 2., 24., &brush(ink, 0.95)?)?;
+                        if let Some(t) = &i.layout { put(t, x + 41., y + (i.h - size(t).1) / 2., &brush(ink, 0.95)?) }
+                    }
+                    Shape::Svg(g) => self.glyph(rt, g, x, y, i.w, &brush(ink, if on { 1. } else { 0.6 })?)?,
+                    Shape::Round(g) => {
+                        let r = i.w / 2.;
+                        rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + r, Y: y + r }, radiusX: r, radiusY: r }, &brush(if light { [0.89; 3] } else { [0.07; 3] }, 1.)?);
+                        let c = if matches!(g, Svg::Star(true)) || on && matches!(g, Svg::Star(_)) { [0.984, 0.741, 0.137] } else { ink };
+                        self.glyph(rt, g, x + 4., y + 4., i.w - 8., &brush(c, 1.)?)?;
+                    }
+                    Shape::Slider(n, now) => {
+                        let (w, y) = (i.w, y + i.h / 2.);
+                        let to = w * now as f32 / (n.max(2) - 1) as f32;
+                        rt.FillRoundedRectangle(&round(x, y - 4., w, 8., 4.), &brush(ink, 0.22)?);
+                        rt.FillRoundedRectangle(&round(x, y - 4., to, 8., 4.), &brush(blurple, 1.)?);
+                        rt.FillRoundedRectangle(&round(x + to - 5., y - 12., 10., 24., 3.), &brush([1.; 3], 1.)?);
+                        rt.DrawRoundedRectangle(&round(x + to - 5., y - 12., 10., 24., 3.), &brush([0.; 3], 0.2)?, 1., None);
+                    }
+                    Shape::Drop => rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 1.), &brush(blurple, 1.)?),
                     Shape::Button(main) => {
-                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &if main { brush(blurple.map(|c| if on { c * 0.85 } else { c }), 1.)? } else { brush(ink, if on { 0.17 } else { 0.10 })? });
+                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &if main { brush(blurple.map(|c| if on { c * 0.85 } else { c }), if i.dim { 0.5 } else { 1. })? } else { brush(ink, if on { 0.17 } else { 0.10 })? });
                         if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &if main { brush([1.; 3], 1.)? } else { brush(ink, 1.)? }) }
                     }
                     Shape::Icon => if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, if on { 1. } else { 0.6 })?) },
                     Shape::Switch(v) => {
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.h / 2.), &if v { brush(blurple, fade)? } else { brush(ink, 0.28 * fade)? });
                         let r = i.h / 2.;
-                        rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: if v { x + i.w - r } else { x + r }, Y: y + r }, radiusX: r - 3., radiusY: r - 3. }, &brush([1.; 3], 1.)?);
+                        rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: if v { x + i.w - r } else { x + r }, Y: y + r }, radiusX: r - 4., radiusY: r - 4. }, &brush([1.; 3], 1.)?);
                     }
                     Shape::Mark => rt.FillRectangle(&rect(x, y, i.w, i.h), &brush(ink, 1.)?),
                     Shape::Hit => if on { rt.FillRectangle(&rect(x + 12., y + i.h - 2., i.w - 24., 2.), &brush(ink, 0.6)?) },
                     Shape::Dot(c) => rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + i.w / 2., Y: y + i.h / 2. }, radiusX: i.w / 3., radiusY: i.h / 3. }, &brush(c, 1.)?),
                     Shape::Ring(c) => rt.DrawEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + i.w / 2., Y: y + i.h / 2. }, radiusX: i.w / 3., radiusY: i.h / 3. }, &brush(c, 1.)?, i.w / 6., None),
-                    Shape::Mic(c) => {
-                        let g = self.outline(MIC)?;
-                        let mut old = Matrix3x2::default();
-                        rt.GetTransform(&mut old);
-                        let k = i.w / 32.;
-                        rt.SetTransform(&Matrix3x2 { M11: k, M12: 0., M21: 0., M22: k, M31: x, M32: y });
-                        rt.FillGeometry(&g, &brush(c, 1.)?, None);
-                        rt.SetTransform(&old);
-                    }
+                    Shape::Mic(c) => self.svg(rt, MIC, (0., 32.), x, y, i.w, &brush(c, 1.)?)?,
                     Shape::Tint(c) => if let Some(t) = &i.layout { put(t, x, y, &brush(c, 1.)?) },
                     Shape::Code => rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 6.), &brush([0.; 3], if light { 0.05 } else { 0.22 })?),
                     Shape::Image(n, r) => if let Some(b) = self.bitmap(rt, n) {
@@ -277,10 +366,11 @@ impl Draw {
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, r), &brush);
                     } else { rt.FillRoundedRectangle(&round(x, y, i.w, i.h, r), &brush(ink, 0.1)?) },
                     Shape::Entry(now) => if now || on { rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 4.), &brush(ink, if now { 0.12 } else { 0.07 })?) },
-                    Shape::Field(Key::Message) => {
+                    Shape::Field(k) if i.h > 44. => {
                         let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 8.);
                         rt.FillRoundedRectangle(&r, &brush([0.; 3], if light { 0.03 } else { 0.16 })?);
-                        rt.DrawRoundedRectangle(&r, &brush(ink, 0.13)?, 1., None);
+                        let edit = edit.filter(|e| e.key == k);
+                        rt.DrawRoundedRectangle(&r, &if edit.is_some() && k != Key::Message { brush(link, 1.)? } else { brush(ink, 0.13)? }, 1., None);
                         if let Some(e) = edit {
                             let (t, _) = self.lines(e, i.w - 24.)?;
                             let (tx, ty) = (x + 12., y + 10. - e.shift);
@@ -290,6 +380,10 @@ impl Draw {
                             put(&t, tx, ty, &brush(ink, 1.)?);
                             let (cx, cy, ch) = caret(&t, e.at);
                             rt.FillRectangle(&rect(tx + cx, ty + cy + 1., 1.2, ch - 2.), &brush(ink, 1.)?);
+                            rt.PopAxisAlignedClip();
+                        } else if let Some(t) = &i.layout {
+                            rt.PushAxisAlignedClip(&rect(x + 10., y + 10., i.w - 20., i.h - 20.), D2D1_ANTIALIAS_MODE_ALIASED);
+                            put(t, x + 12., y + 10., &brush(ink, if i.dim { 0.5 } else { 1. })?);
                             rt.PopAxisAlignedClip();
                         }
                     }

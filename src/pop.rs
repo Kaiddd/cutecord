@@ -13,7 +13,7 @@ pub const SHOW: u32 = WM_APP + 40;
 #[derive(Clone)]
 pub enum Press { Copy(String), Open(String), /// What's in the text field: use it, or go back to the original.
     Save, Reset, /// Tells whoever asked, once.
-    Answer(Asker, Answer) }
+    Answer(Asker, Answer), Restart, Close }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Answer { No, Yes, Always }
 pub type Asker = Arc<Mutex<Option<tokio::sync::oneshot::Sender<Answer>>>>;
@@ -534,6 +534,8 @@ impl Pop {
                         Press::Open(u) => { crate::win::open(u); After::Handled }
                         Press::Save => self.save()?,
                         Press::Reset => After::Write(self.target.clone()?, None),
+                        Press::Restart => { self.app.restart.store(true, Ordering::Relaxed); After::Close }
+                        Press::Close => After::Close,
                         Press::Answer(to, a) => { if let Some(to) = to.lock().unwrap().take() { let _ = to.send(*a); } After::Close }
                     },
                     Some(Act::Tab(n)) => { let mut d = self.dialog.take()?; if n == d.tab { self.dialog = Some(d); After::Handled } else { d.tab = n; After::Again(d) } }

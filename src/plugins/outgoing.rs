@@ -50,7 +50,7 @@ const RULES_CHANNEL: &str = "1102784112584040479";
 
 /// `POST /channels/{id}/messages` and `PATCH .../messages/{id}` bodies. Says whether FakeNitro put links into it.
 pub fn message(b: &mut Value, channel: &str, editing: bool, s: &Settings, st: &State) -> bool {
-    if s.plugins.text_replace && !s.text_replace.is_empty() && channel != RULES_CHANNEL {
+    if s.plugins.text_replace && !editing && channel != RULES_CHANNEL {
         if let Some(c) = b.s("content").filter(|c| !c.is_empty()) { let n = replace(c, &s.text_replace); if !n.trim().is_empty() { b["content"] = n.into() } }
     }
     let fake = s.plugins.fake_nitro && s.fake_nitro_emojis && nitro(b, channel, s, st);
@@ -271,12 +271,16 @@ mod tests {
     }
     #[test]
     fn text_rules() {
-        let r = |f: &str, t: &str, regex, inc: &str| Rule { find: f.into(), replace: t.into(), regex, only_if_includes: inc.into() };
+        let r = |f: &str, t: &str, regex, inc: &str| Rule { find: f.into(), replace: t.into(), regex, only_if_includes: inc.into(), ..Default::default() };
         assert_eq!(replace("teh cat 12", &[r("teh", "the", false, ""), r(r"(\d)(\d)", "$2$1", true, ""), r("cat", "dog", false, "nope"), r("(", "", true, "")]), "the cat 21");
         assert_eq!(replace("brb, brb", &[r("brb ", "be right back ", false, "")]), "brb, be right back");
         assert_eq!(replace("Teh teh", &[r("/teh/i", "the", true, "")]), "the teh");
         assert_eq!(replace("Teh teh", &[r("/teh/gi", "[$&]$x", true, "")]), "[Teh]$x [teh]$x");
         assert_eq!(replace("a1 b1", &[r(r"(?<=b)(\d)", r"$10\nx", true, "")]), "a1 b10\nx");
+        // Only on new messages, and not where rules are shared.
+        let s = Settings { text_replace: vec![r("teh", "the", false, "")], ..Default::default() };
+        let sent = |ch: &str, editing| { let mut b = json!({ "content": "teh" }); message(&mut b, ch, editing, &s, &State::default()); b["content"].as_str().unwrap().to_string() };
+        assert_eq!([sent("2", false), sent("2", true), sent(RULES_CHANNEL, false)], ["the", "teh", "teh"]);
         // Simple ones come first, and later rules see what they made.
         assert_eq!(replace("one", &[r("two", "three", true, "two"), r("one", "two", false, "")]), "three");
     }

@@ -3,7 +3,7 @@
 //! Discord draws the entries in the sidebar (see `sidebar.rs`); this draws the page that belongs to
 //! the open one, exactly over the empty settings content, in Discord's colours and font. It is a normal
 //! window owned by Discord's, on cutecord's side.
-use crate::{draw::*, app::App, settings::{info, Info, Kind, Rule, Settings, OPTIONS, PLUGINS}};
+use crate::{draw::*, app::App, pop::{self, Block, Dialog, Press}, settings::{info, Info, Kind, Rule, Settings, OPTIONS, PLUGINS, REQUIRED}};
 use std::{cell::RefCell, sync::{atomic::Ordering, Arc}};
 use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::DXGI_FORMAT_UNKNOWN, Gdi::*},
     System::LibraryLoader::GetModuleHandleW, UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
@@ -12,12 +12,25 @@ use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *
 const CLIENT: &str = "Client";
 /// Posted to the page when something outside of it changed what it shows.
 const REFRESH: u32 = WM_APP + 1;
-const FILTERS: [&str; 3] = ["Show All", "Show Enabled", "Show Disabled"];
+const FILTERS: [&str; 5] = ["Show All", "Show Favorites", "Show Enabled", "Show Disabled", "Show New"];
+/// All of Vencord's.
+const TAGS: [&str; 21] = ["Accessibility", "Activity", "Appearance", "Chat", "Commands", "Console", "Customisation", "Developers", "Emotes", "Friends", "Fun", "Media", "Notifications", "Organisation", "Privacy", "Reactions", "Roles", "Servers", "Shortcuts", "Utility", "Voice"];
+/// How many entries of a dropdown are on screen at once.
+const MOST: usize = 8;
+/// Several lines of text.
+const AREA: f32 = 84.;
 pub struct Page {
     app: Arc<App>, hwnd: HWND, owner: HWND, d: Draw, rt: Option<ID2D1HwndRenderTarget>,
     base: Layer, dialog: Option<(&'static str, Layer)>, menu: Option<(Act, Layer)>,
     width: f32, view: f32, hover: Option<Act>, drag: Option<(f32, f32)>,
-    edit: Option<Edit>, search: String, filter: usize,
+    edit: Option<Edit>, search: String, filter: usize, tags: Vec<&'static str>, /// Plugins that came with an update of the last two days.
+    new: Vec<&'static str>,
+    /// The slider that's being moved. / The rule that's being dragged, where that began, and which one it goes before.
+    slide: Option<&'static str>, grip: Option<(usize, f32, Option<usize>)>,
+    /// TextReplace: the open rules, the searches, and the text to try them on.
+    open: Vec<usize>, find: [String; 2], attempt: String,
+    /// The settings when the plugins came on screen, to ask for a restart when they leave it.
+    was: Option<Settings>,
     /// Where the page sits relative to Discord's window, to follow it while it's dragged.
     offset: (i32, i32), rect: RECT, pub visible: bool,
     /// Which of the pages in `sidebar::ENTRIES` this is.
@@ -41,7 +54,7 @@ pub fn create(app: Arc<App>, owner: HWND) -> Result<()> {
         let page = Page {
             d, app, hwnd, owner, rt: None,
             base: Layer::default(), dialog: None, menu: None, width: 0., view: 0., hover: None, drag: None,
-            edit: None, search: String::new(), filter: 0, offset: (0, 0), rect: RECT::default(), visible: false, tab: 0,
+            edit: None, search: String::new(), filter: 0, tags: vec![], new: new_plugins(), slide: None, grip: None, open: vec![], find: Default::default(), attempt: String::new(), was: None, offset: (0, 0), rect: RECT::default(), visible: false, tab: 0,
         };
         PAGE.with(|p| *p.borrow_mut() = Some(page));
         Ok(())
@@ -68,6 +81,9 @@ impl Page {
         unsafe {
             if !self.visible { self.sample(r); }
             if !self.visible || tab != self.tab {
+                self.left();
+                self.was = (tab == 1).then(|| self.app.s());
+                self.tags.clear();
                 (self.base.scroll, self.hover, self.tab, self.dialog, self.menu, self.edit, self.filter) = (0., None, tab, None, None, None, 0);
                 self.search.clear();
                 NOTE.lock().unwrap().clear();
@@ -90,7 +106,14 @@ impl Page {
         }
         Ok(())
     }
-    pub fn hide(&mut self) { if self.visible { self.visible = false; self.drag = None; self.edit = None; unsafe { let _ = ShowWindow(self.hwnd, SW_HIDE); } } }
+    /// Plugins that were changed and need a restart are asked about when their page goes away, like in Vencord.
+    fn left(&mut self) {
+        let (Some(was), Some(then)) = (self.was.take(), self.app.started.read().unwrap().clone()) else { return };
+        let (s, now) = (self.app.s(), self.app.s().restarts(&was));
+        let names: Vec<_> = s.restarts(&then).into_iter().filter(|n| now.contains(n)).collect();
+        if !names.is_empty() { restart(&self.app, vec![Block::Heading("The following plugins require a restart:".into()), Block::Text(names.join(", "))]) }
+    }
+    pub fn hide(&mut self) { if self.visible { self.left(); self.visible = false; self.drag = None; self.edit = None; unsafe { let _ = ShowWindow(self.hwnd, SW_HIDE); } } }
     pub fn follow(&mut self) {
         if !self.visible { return }
         let mut o = RECT::default();
@@ -121,29 +144,38 @@ impl Page {
             l.scroll = l.scroll.clamp(0., l.end());
             self.dialog = Some((id, l));
         }
-        if let Some((Act::Choose(_) | Act::FilterMenu, _)) = &self.menu { self.menu = None }
+        match self.menu.take() {
+            // Several tags can be picked in a row.
+            Some((Act::TagMenu, l)) => { self.drop_down(Act::TagMenu)?; if let Some((_, n)) = &mut self.menu { n.scroll = l.scroll } }
+            _ => {}
+        }
         Ok(())
     }
+    #[cfg(test)]
+    fn list(&self) -> Vec<&'static str> { let s = self.app.s(); Build { page: self, s: &s, x: 0., y: 0., w: 0., items: vec![] }.list().iter().map(|p| p.id).collect() }
     /// Opens a dropdown under the item that was clicked.
     fn drop_down(&mut self, a: Act) -> Result<()> {
         let s = self.app.s();
         let (names, now): (Vec<&str>, usize) = match a {
             Act::FilterMenu => (FILTERS.into(), self.filter),
+            Act::TagMenu => (TAGS.into(), usize::MAX),
             Act::Choose(id) => match OPTIONS.iter().find(|o| o.id == id).map(|o| o.kind) { Some(Kind::Choice(c)) => (c.iter().map(|c| c.1).collect(), { let v = s.text(id); c.iter().position(|c| c.0 == v).unwrap_or(usize::MAX) }), _ => return Ok(()) },
             _ => return Ok(()),
         };
         let l = self.dialog.as_ref().map_or(&self.base, |d| &d.1);
         let Some(i) = l.items.iter().find(|i| i.act == Some(a)) else { return Ok(()) };
         let (x, top, w) = (l.x + i.x, l.y + i.y - l.scroll, i.w);
-        let h = names.len() as f32 * 40. + 8.;
+        let (all, h) = (names.len() as f32 * 40. + 8., names.len().min(MOST) as f32 * 40. + 8.);
         let y = if top + i.h + 4. + h > self.view { (top - h - 4.).max(4.) } else { top + i.h + 4. };
         let mut items = vec![];
         for (n, t) in names.iter().enumerate() {
+            let picked = a == Act::TagMenu && self.tags.contains(t);
+            if picked { let (l, ..) = self.text(DONE, -16., 400, 24., 1)?; items.push(Item { shape: Shape::Icon, act: None, layout: Some(l), x: w - 44., y: 12. + n as f32 * 40., w: 24., h: 24., dim: false }) }
             let (t, _, th) = self.text(t, 16., 400, w - 32., 1)?;
-            items.push(Item { shape: Shape::Entry(n == now), act: Some(Act::Pick(n)), layout: None, x: 4., y: 4. + n as f32 * 40., w: w - 8., h: 40., dim: false });
+            items.push(Item { shape: Shape::Entry(n == now || picked), act: Some(Act::Pick(n)), layout: None, x: 4., y: 4. + n as f32 * 40., w: w - 8., h: 40., dim: false });
             items.push(Item { shape: Shape::Text(Ink::Text), act: None, layout: Some(t), x: 14., y: 4. + n as f32 * 40. + (40. - th) / 2., w: w - 28., h: th, dim: false });
         }
-        self.menu = Some((a, Layer { items, height: h, scroll: 0., x, y, w, view: h }));
+        self.menu = Some((a, Layer { items, height: all, scroll: 0., x, y, w, view: h }));
         Ok(())
     }
 
@@ -159,18 +191,44 @@ impl Page {
             }
             let rt = self.rt.clone().unwrap();
             rt.BeginDraw();
-            rt.Clear(Some(&col(self.bg, 1.)));
-            self.layer(&rt, &self.base, self.hover, self.edit.as_ref())?;
-            if let Some((_, l)) = &self.dialog {
-                rt.FillRectangle(&rect(0., 0., self.width, self.view), &rt.CreateSolidColorBrush(&col([0.; 3], 0.7), None)?);
-                self.panel(&rt, l, 0.03)?;
-                self.layer(&rt, l, self.hover, self.edit.as_ref())?;
-            }
-            if let Some((_, l)) = &self.menu { self.panel(&rt, l, 0.055)?; self.layer(&rt, l, self.hover, None)?; }
+            self.paint(&rt)?;
             // A lost graphics device is recreated on the next paint.
             if rt.EndDraw(None, None).is_err() { self.rt = None }
             Ok(())
         }
+    }
+    fn paint(&self, rt: &ID2D1RenderTarget) -> Result<()> {
+        unsafe {
+            rt.Clear(Some(&col(self.bg, 1.)));
+            self.layer(rt, &self.base, self.hover, self.edit.as_ref())?;
+            if let Some((_, l)) = &self.dialog {
+                rt.FillRectangle(&rect(0., 0., self.width, self.view), &rt.CreateSolidColorBrush(&col([0.; 3], 0.7), None)?);
+                self.panel(rt, l, 0.03)?;
+                self.layer(rt, l, self.hover, self.edit.as_ref())?;
+            }
+            self.tip(rt)?;
+            if let Some((_, l)) = &self.menu { self.panel(rt, l, 0.055)?; self.layer(rt, l, self.hover, None)?; }
+            Ok(())
+        }
+    }
+    /// What the thing under the mouse is for, above it.
+    fn tip(&self, rt: &ID2D1RenderTarget) -> Result<()> {
+        let t = match self.hover {
+            Some(Act::Favorite(p)) => if self.app.s().favorites.iter().any(|f| f == p) { "Unfavorite plugin" } else { "Favorite plugin - pins it to the top of the plugin list" },
+            Some(Act::Website(_)) => "View more info",
+            Some(Act::Source) if self.dialog.is_some() => "View source code",
+            Some(Act::Required(_)) if self.dialog.is_none() => "This plugin is required for cutecord to function.",
+            _ => return Ok(()),
+        };
+        let l = self.dialog.as_ref().map_or(&self.base, |d| &d.1);
+        let Some(i) = l.items.iter().find(|i| i.act == self.hover) else { return Ok(()) };
+        let (t, w, h) = self.text(t, 14., 500, 400., 1)?;
+        let (w, h) = (w + 24., h + 16.);
+        let y = l.y + i.y - l.scroll;
+        let (x, y) = ((l.x + i.x + (i.w - w) / 2.).clamp(4., (self.width - w - 4.).max(4.)), if y - h - 6. > 0. { y - h - 6. } else { y + i.h + 6. });
+        let l = Layer { items: vec![Item { shape: Shape::Text(Ink::Text), act: None, layout: Some(t), x: 12., y: 8., w: w - 24., h: h - 16., dim: false }], height: h, scroll: 0., x, y, w, view: h };
+        self.panel(rt, &l, 0.055)?;
+        self.layer(rt, &l, None, None)
     }
     fn top(&mut self) -> &mut Layer { if let Some(m) = &mut self.menu { &mut m.1 } else if let Some(d) = &mut self.dialog { &mut d.1 } else { &mut self.base } }
     fn hit(&mut self, x: f32, y: f32) -> Option<Act> {
@@ -190,42 +248,55 @@ impl Page {
         { let st = self.app.st(); self.app.reply.lock().unwrap().update(&st, &self.app.s()); }
         if look(&self.app.s()) != before { self.app.show_logged() }
     }
-    fn act(&mut self, a: Act, x: f32) {
-        if a != Act::CopyReport { if let Act::Edit(k) = a { return self.focus(k, x) } }
+    /// The nearest step of a slider.
+    fn slid(&mut self, id: &'static str, x: f32) {
+        let Some(Kind::Slider(c)) = OPTIONS.iter().find(|o| o.id == id).map(|o| o.kind) else { return };
+        let l = self.top();
+        let Some((left, w)) = l.items.iter().find(|i| i.act == Some(Act::Slide(id))).map(|i| (l.x + i.x, i.w)) else { return };
+        let n = ((x - left) / w * (c.len() - 1) as f32).round().clamp(0., (c.len() - 1) as f32) as usize;
+        if self.app.s().text(id) != c[n].0 { self.change(|s| s.set_text(id, c[n].0)); let _ = self.build(); }
+    }
+    fn act(&mut self, a: Act, x: f32, y: f32) {
+        if let Act::Edit(k) = a { return self.focus(k, x, y) }
         self.edit = None;
+        // Rules with nothing in them go once nobody types in them, except for the last.
+        if !matches!(a, Act::Rule(_) | Act::DropRule(_)) { self.tidy() }
         match a {
-            Act::Plugin(p) => self.change(|s| { let on = s.plugins.get(p) == Some(true); s.plugins.set(p, !on) }),
-            Act::Option(o) => self.change(|s| { let on = s.option(o); s.set_option(o, !on) }),
+            Act::Slide(o) => { self.slide = Some(o); unsafe { SetCapture(self.hwnd); } return self.slid(o, x) }
+            Act::Favorite(p) => self.change(|s| if let Some(n) = s.favorites.iter().position(|f| f == p) { s.favorites.remove(n); } else { s.favorites.push(p.into()) }),
+            Act::Rule(n) => { if let Some(i) = self.open.iter().position(|o| *o == n) { self.open.remove(i); } else { self.open.push(n) } }
+            Act::Plugin(_) | Act::Option(_) => {
+                self.change(|s| match a { Act::Plugin(p) => { let on = s.plugins.get(p) == Some(true); s.plugins.set(p, !on) } Act::Option(o) => { let on = s.option(o); s.set_option(o, !on) } _ => {} });
+                // The first page asks right away.
+                let then = self.app.started.read().unwrap().clone();
+                if self.tab == 0 && then.is_some_and(|t| self.app.s().needs_restart(&t)) { restart(&self.app, vec![]) }
+            }
             Act::OpenFile => crate::win::open(&crate::settings::dir().join("settings.toml").display().to_string()),
             Act::OpenFolder => crate::win::open(&crate::settings::dir().display().to_string()),
             Act::Source => crate::win::open(env!("CARGO_PKG_REPOSITORY")),
-            Act::Website(n) => crate::win::open(&format!("https://vencord.dev/plugins/{n}")),
+            Act::Website(n) => return crate::win::open(&format!("https://vencord.dev/plugins/{n}")),
             Act::Export | Act::Import => transfer(self.app.clone(), self.owner, self.hwnd, a == Act::Export),
             Act::CopyReport => {
                 let (version, report) = self.app.report.read().unwrap().clone();
                 let lines: Vec<String> = report.iter().map(|(w, r)| match r { Ok(n) => format!("{w}: {n}"), Err(e) => format!("{w}: missing ({e})") }).collect();
                 crate::win::copy(&format!("cutecord {} on Discord {version}\n{}", env!("CARGO_PKG_VERSION"), lines.join("\n")));
             }
-            Act::Retry => { crate::safe::retry(); return self.act(Act::Restart, x) }
-            Act::Restart => { self.hide(); self.app.restart.store(true, Ordering::Relaxed) }
-            Act::Details(p) => self.dialog = Some((p, Layer::default())),
+            Act::Retry => { crate::safe::retry(); return self.act(Act::Restart, x, y) }
+            Act::Restart => { self.was = None; self.hide(); self.app.restart.store(true, Ordering::Relaxed) }
+            Act::Details(p) | Act::Required(p) => { (self.open, self.find, self.attempt) = Default::default(); self.dialog = Some((p, Layer::default())) }
             Act::Close => { self.dialog = None; self.done() }
-            Act::Choose(_) | Act::FilterMenu => { let _ = self.drop_down(a); return }
+            Act::Choose(_) | Act::FilterMenu | Act::TagMenu => { let _ = self.drop_down(a); return }
             Act::Pick(n) => match self.menu.take() {
                 Some((Act::FilterMenu, _)) => self.filter = n,
+                Some((Act::TagMenu, l)) => { if let Some(i) = self.tags.iter().position(|t| *t == TAGS[n]) { self.tags.remove(i); } else { self.tags.push(TAGS[n]) } self.menu = Some((Act::TagMenu, l)) }
                 Some((Act::Choose(id), _)) => if let Some(Kind::Choice(c)) = OPTIONS.iter().find(|o| o.id == id).map(|o| o.kind) { self.change(|s| s.set_text(id, c[n].0)) },
                 _ => {}
             },
-            Act::AddRule => self.change(|s| s.text_replace.push(Rule::default())),
-            Act::DropRule(n) => self.change(|s| if n < s.text_replace.len() { s.text_replace.remove(n); }),
-            Act::RuleRegex(n) => self.change(|s| if let Some(r) = s.text_replace.get_mut(n) { r.regex = !r.regex }),
-            Act::AddLine => self.change(|s| s.loading_quotes.push(String::new())),
-            Act::DropLine(n) => self.change(|s| if n < s.loading_quotes.len() { s.loading_quotes.remove(n); }),
+            Act::AddRule(regex) => { self.find[regex as usize].clear(); self.change(|s| s.text_replace.push(Rule { regex, ..Default::default() })) }
+            Act::DropRule(n) => self.remove(n),
             Act::Edit(_) | Act::Tool(_) | Act::Press(_) | Act::Tab(_) => {}
         }
         let _ = self.build();
-        // Something new at the end should be on screen.
-        if matches!(a, Act::AddRule | Act::AddLine) { let l = self.top(); l.scroll = l.end(); }
     }
 
     fn stored(&self, k: Key) -> String {
@@ -234,8 +305,9 @@ impl Page {
             Key::Message => String::new(),
             Key::Search => self.search.clone(),
             Key::Option(o) => s.text(o),
-            Key::Rule(n, f) => s.text_replace.get(n).map(|r| match f { 0 => &r.find, 1 => &r.replace, _ => &r.only_if_includes }.clone()).unwrap_or_default(),
-            Key::Line(n) => s.loading_quotes.get(n).cloned().unwrap_or_default(),
+            Key::Rule(n, f) => s.text_replace.get(n).map(|r| match f { 0 => &r.name, 1 => &r.find, 2 => &r.replace, _ => &r.only_if_includes }.clone()).unwrap_or_default(),
+            Key::Try => self.attempt.clone(),
+            Key::Find(r) => self.find[r as usize].clone(),
         }
     }
     fn store(&mut self) {
@@ -244,19 +316,25 @@ impl Page {
         match k {
             Key::Message => {}
             Key::Search => { self.search = t; self.base.scroll = 0.; let _ = self.build(); }
-            Key::Option(o) => self.change(|s| s.set_text(o, &t)),
-            Key::Rule(n, f) => self.change(|s| if let Some(r) = s.text_replace.get_mut(n) { *match f { 0 => &mut r.find, 1 => &mut r.replace, _ => &mut r.only_if_includes } = t }),
-            Key::Line(n) => self.change(|s| if let Some(l) = s.loading_quotes.get_mut(n) { *l = t }),
+            Key::Option(o) => { self.change(|s| s.set_text(o, &t)); let _ = self.build(); }
+            Key::Try => { self.attempt = t; let _ = self.build(); }
+            Key::Find(r) => { self.find[r as usize] = t; let _ = self.build(); }
+            Key::Rule(n, f) => self.change(|s| if let Some(r) = s.text_replace.get_mut(n) { *match f { 0 => &mut r.name, 1 => &mut r.find, 2 => &mut r.replace, _ => &mut r.only_if_includes } = t }),
         }
     }
     /// Starts typing in a field, at the clicked place.
-    fn focus(&mut self, k: Key, x: f32) {
+    fn focus(&mut self, k: Key, x: f32, y: f32) {
         if self.edit.as_ref().is_none_or(|e| e.key != k) {
             if self.edit.take().is_some() { let _ = self.build(); }
             let text = wide(&self.stored(k));
             self.edit = Some(Edit { key: k, at: text.len(), from: text.len(), text, shift: 0. });
             // The page never takes the keyboard on its own, only for typing.
             if std::env::var_os("CUTECORD_SANDBOX").is_none() { unsafe { let _ = SetForegroundWindow(self.hwnd); let _ = SetFocus(Some(self.hwnd)); } }
+        }
+        if let Some((left, top, _, t, _)) = self.area() {
+            let e = self.edit.as_mut().unwrap();
+            let to = nearest(&t, x - left, y - top + e.shift).min(e.text.len());
+            return e.go(to, false);
         }
         let l = self.top();
         let Some(left) = l.items.iter().find(|i| i.shape == Shape::Field(k)).map(|i| l.x + i.x + 12.) else { return };
@@ -269,9 +347,48 @@ impl Page {
             (e.at, e.from) = (at, at);
         }
     }
-    fn done(&mut self) { if self.edit.take().is_some() { let _ = self.build(); } unsafe { if GetForegroundWindow() == self.hwnd { let _ = SetForegroundWindow(self.owner); } } }
+    /// The field that's being typed in, if it has several lines: where its text is, how high it is, the text and how high that is.
+    fn area(&self) -> Option<(f32, f32, f32, IDWriteTextLayout, f32)> {
+        let e = self.edit.as_ref()?;
+        let l = if self.menu.is_none() { self.dialog.as_ref().map_or(&self.base, |d| &d.1) } else { return None };
+        let i = l.items.iter().find(|i| i.shape == Shape::Field(e.key) && i.h > 44.)?;
+        let (t, h) = self.lines(e, i.w - 24.).ok()?;
+        Some((l.x + i.x + 12., l.y + i.y - l.scroll + 10., i.h - 20., t, h))
+    }
+    /// TextReplace: takes rules out, and keeps track of the open ones.
+    fn remove(&mut self, n: usize) {
+        self.change(|s| if n < s.text_replace.len() { s.text_replace.remove(n); });
+        self.open.retain(|o| *o != n);
+        for o in &mut self.open { if *o > n { *o -= 1 } }
+    }
+    fn tidy(&mut self) {
+        let r = self.app.s().text_replace;
+        let gone: Vec<usize> = (0..r.len()).filter(|&n| r[n] == Rule { regex: r[n].regex, ..Default::default() } && r[n + 1..].iter().any(|o| o.regex == r[n].regex)).collect();
+        for n in gone.into_iter().rev() { self.remove(n) }
+    }
+    /// Puts rule n before rule `to`.
+    fn arrange(&mut self, n: usize, to: usize) {
+        let to = if to > n { to - 1 } else { to };
+        if to == n { return }
+        self.change(|s| if n < s.text_replace.len() { let r = s.text_replace.remove(n); s.text_replace.insert(to.min(s.text_replace.len()), r) });
+        for o in &mut self.open { *o = if *o == n { to } else { let o = if *o > n { *o - 1 } else { *o }; if o >= to { o + 1 } else { o } } }
+    }
+    /// The rule a dragged one goes before when it's let go at this height.
+    fn target(&self, n: usize, y: f32) -> Option<usize> {
+        let (l, r) = (&self.dialog.as_ref()?.1, self.app.s().text_replace);
+        let kind = r.get(n)?.regex;
+        let at: Vec<(usize, f32, f32)> = l.items.iter().filter_map(|i| match i.act { Some(Act::Rule(m)) if r.get(m)?.regex == kind => Some((m, l.y + i.y - l.scroll, i.h)), _ => None }).collect();
+        at.iter().find(|(_, top, h)| y < top + h / 2.).map(|a| a.0).or(at.last().map(|a| a.0 + 1))
+    }
+    fn done(&mut self) { if self.edit.take().is_some() { self.tidy(); let _ = self.build(); } unsafe { if GetForegroundWindow() == self.hwnd { let _ = SetForegroundWindow(self.owner); } } }
     /// Keeps the cursor inside the field.
     fn reveal(&mut self) {
+        if let Some((_, _, view, t, h)) = self.area() {
+            let e = self.edit.as_mut().unwrap();
+            let (_, y, line) = caret(&t, e.at);
+            e.shift = e.shift.clamp((y + line - view).max(0.), y.max(0.)).min((h.max(y + line) - view).max(0.));
+            return;
+        }
         let Some(e) = &self.edit else { return };
         let (k, at, text) = (e.key, e.at, String::from_utf16_lossy(&e.text));
         let w = self.top().items.iter().find(|i| i.shape == Shape::Field(k)).map_or(100., |i| i.w - 24.);
@@ -295,6 +412,16 @@ impl Page {
             self.done();
             return true;
         }
+        if let Some((.., t, _)) = self.area() {
+            let e = self.edit.as_mut().unwrap();
+            let (x, y, line) = caret(&t, e.at);
+            match k {
+                VK_RETURN => { e.put(&[10]); self.store(); return true }
+                VK_UP => { let to = if y < 1. { 0 } else { nearest(&t, x, y - line / 2.) }; e.go(to, shift); return true }
+                VK_DOWN => { let to = nearest(&t, x, y + line * 1.5).min(e.text.len()); e.go(to, shift); return true }
+                _ => {}
+            }
+        }
         if self.edit.is_some() && matches!(k, VK_RETURN | VK_TAB) { self.done(); return true }
         match self.edit.as_mut().and_then(|e| e.key(k, ctrl, shift)) { Some(changed) => { if changed { self.store() } true } None => false }
     }
@@ -304,11 +431,17 @@ impl Page {
         match m {
             WM_PAINT => unsafe { let _ = ValidateRect(Some(self.hwnd), None); },
             REFRESH => { let _ = self.build(); }
-            WM_MOUSEWHEEL => { self.menu = None; let l = self.top(); l.scroll = (l.scroll - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 100.).clamp(0., l.end()); }
+            WM_MOUSEWHEEL => { if self.menu.as_ref().is_some_and(|m| m.1.end() == 0.) { self.menu = None } let l = self.top(); l.scroll = (l.scroll - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 100.).clamp(0., l.end()); }
             WM_LBUTTONDOWN => {
                 let l = self.top();
                 if l.thumb().is_some() && x > l.x + l.w - 16. && x <= l.x + l.w { self.drag = Some((y, l.scroll)); unsafe { SetCapture(self.hwnd); } }
-                else if let Some(a) = self.hit(x, y) { self.act(a, x); self.reveal() }
+                else if let Some(Act::Rule(n)) = self.hit(x, y) {
+                    if self.edit.is_some() { self.done(); }
+                    // Opens when it's let go, unless it was dragged.
+                    self.grip = Some((n, y, None));
+                    unsafe { SetCapture(self.hwnd); }
+                }
+                else if let Some(a) = self.hit(x, y) { self.act(a, x, y); self.reveal() }
                 else if self.menu.take().is_none() {
                     // Next to the dialog closes it.
                     if self.dialog.as_ref().is_some_and(|(_, l)| x < l.x || x > l.x + l.w || y < l.y || y > l.y + l.view) { self.dialog = None }
@@ -318,16 +451,29 @@ impl Page {
             WM_MOUSEMOVE => if let Some((y0, s0)) = self.drag {
                 let l = self.top();
                 if let Some((_, h)) = l.thumb() { l.scroll = (s0 + (y - y0) * l.end() / (l.view - 8. - h).max(1.)).clamp(0., l.end()) }
+            } else if let Some(o) = self.slide { self.slid(o, x) } else if let Some((n, y0, to)) = self.grip {
+                let search = self.app.s().text_replace.get(n).is_none_or(|r| !self.find[r.regex as usize].is_empty());
+                if search || to.is_none() && (y - y0).abs() < 5. { return true }
+                self.grip = Some((n, y0, self.target(n, y)));
+                let _ = self.build();
             } else {
                 let h = self.hit(x, y);
                 unsafe { SetCursor(LoadCursorW(None, match h { Some(Act::Edit(_)) => IDC_IBEAM, Some(_) => IDC_HAND, None => IDC_ARROW }).ok()); }
                 if h == self.hover { return true }
                 self.hover = h;
             },
-            WM_LBUTTONUP => { if self.drag.take().is_some() { unsafe { let _ = ReleaseCapture(); } } return true }
+            WM_LBUTTONUP => {
+                let grip = self.grip.take();
+                if self.drag.take().is_some() || self.slide.take().is_some() || grip.is_some() { unsafe { let _ = ReleaseCapture(); } }
+                match grip {
+                    Some((n, _, None)) => if self.hit(x, y) == Some(Act::Rule(n)) { self.act(Act::Rule(n), x, y) },
+                    Some((n, _, Some(to))) => { self.arrange(n, to); let _ = self.build(); }
+                    None => return true,
+                }
+            }
             WM_CHAR => { self.char(wp.0 as u16); self.reveal() }
             WM_KEYDOWN => { if !self.key(VIRTUAL_KEY(wp.0 as u16)) { return true } self.reveal() }
-            WM_KILLFOCUS => if self.edit.take().is_some() { let _ = self.build(); },
+            WM_KILLFOCUS => if self.edit.take().is_some() { self.tidy(); let _ = self.build(); },
             _ => return false,
         }
         let _ = self.draw();
@@ -348,104 +494,137 @@ impl Build<'_> {
         self.y += h + gap;
         Ok(())
     }
-    fn heading(&mut self, t: &str) -> Result<()> { self.text(t, 20., 600, Ink::Text, 12.) }
+    fn heading(&mut self, t: &str) -> Result<()> { self.text(t, 16., 500, Ink::Text, 8.) }
+    /// A heading between parts of a page.
+    fn title(&mut self, t: &str) -> Result<()> { self.text(t, 16., 600, Ink::Text, 8.) }
     fn icon(&mut self, g: &str, a: Act, x: f32, y: f32) -> Result<()> { let (l, ..) = self.page.text(g, -17., 400, 24., 1)?; self.add(Shape::Icon, Some(a), Some(l), x, y, 24., 24.); Ok(()) }
-    fn button(&mut self, t: &str, a: Act, main: bool, x: f32, y: f32) -> Result<f32> {
-        let (l, w, _) = self.page.text(t, 14., 500, 400., 1)?;
-        self.add(Shape::Button(main), Some(a), Some(l), x, y, w + 32., 36.);
-        Ok(w + 32.)
+    fn button(&mut self, t: &str, a: Act, shape: Shape, x: f32, y: f32) -> Result<f32> {
+        let (l, w, _) = self.page.text(t, 16., 500, 400., 1)?;
+        let w = (w + 32.).max(100.);
+        self.add(shape, Some(a), Some(l), x, y, w, 38.);
+        Ok(w)
     }
     fn buttons(&mut self, b: &[(&str, Act)]) -> Result<()> {
         let mut x = self.x;
-        for (t, a) in b { x += self.button(t, *a, false, x, self.y)? + 8.; if x > self.x + self.w - 150. { (x, self.y) = (self.x, self.y + 44.) } }
-        if x > self.x { self.y += 36. }
-        self.y += 24.;
+        for (t, a) in b { x += self.button(t, *a, Shape::Button(true), x, self.y)? + 8. }
+        self.y += 38. + 24.;
         Ok(())
     }
-    fn field(&mut self, k: Key, hint: &str, x: f32, w: f32) -> Result<()> {
+    fn field(&mut self, k: Key, hint: &str, x: f32, w: f32, h: f32) -> Result<()> {
         let v = self.page.stored(k);
-        let (l, ..) = self.page.text(if v.is_empty() { hint } else { &v }, 16., 400, w - 24., 1)?;
+        let (l, ..) = self.page.text(if v.is_empty() { hint } else { &v }, 16., 400, w - 24., (h < 44.) as u32)?;
         let y = self.y;
-        self.add(Shape::Field(k), Some(Act::Edit(k)), Some(l), x, y, w, 40.).dim = v.is_empty();
+        self.add(Shape::Field(k), Some(Act::Edit(k)), Some(l), x, y, w, h).dim = v.is_empty();
         Ok(())
     }
-    fn select(&mut self, a: Act, now: &str, x: f32, w: f32) -> Result<()> {
-        let (l, ..) = self.page.text(now, 16., 400, w - 48., 1)?;
+    /// `None`: nothing was picked, and `hint` says what for.
+    fn select(&mut self, a: Act, now: Option<&str>, hint: &str, x: f32, w: f32) -> Result<()> {
+        let (l, ..) = self.page.text(now.unwrap_or(hint), 16., 400, w - 48., 1)?;
         let y = self.y;
-        self.add(Shape::Select, Some(a), Some(l), x, y, w, 40.);
+        self.add(Shape::Select, Some(a), Some(l), x, y, w, 40.).dim = now.is_none();
         self.icon(DOWN, a, x + w - 34., y + 8.)
     }
-    /// A name, what it does, and a switch.
-    fn toggle(&mut self, act: Act, on: bool, name: &str, about: &str) -> Result<()> {
+    /// A name, what it does, and a switch. Without `act` it can't be used now.
+    fn toggle(&mut self, act: Option<Act>, on: bool, name: &str, about: &str, gap: f32) -> Result<()> {
         let tw = self.w - 64.;
         let ((l, _, h1), (d, _, h2)) = (self.page.text(name, 16., 500, tw, 0)?, self.page.text(about, 14., 400, tw, 0)?);
-        let (x, y, h) = (self.x, self.y, h1 + 2. + h2);
+        let (x, y, h) = (self.x, self.y, h1 + gap + h2);
         self.add(Shape::Text(Ink::Text), None, Some(l), x, y, tw, h1);
-        self.add(Shape::Text(Ink::Muted), None, Some(d), x, y + h1 + 2., tw, h2);
-        self.add(Shape::Switch(on), Some(act), None, x + self.w - 44., y + (h - 24.) / 2., 44., 24.);
+        self.add(Shape::Text(Ink::Muted), None, Some(d), x, y + h1 + gap, tw, h2);
+        self.add(Shape::Switch(on), act, None, x + self.w - 44., y + (h - 28.) / 2., 44., 28.).dim = act.is_none();
         self.y += h + 20.;
         Ok(())
     }
     /// A box around everything `f` adds.
-    fn card(&mut self, shape: Shape, f: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+    fn card(&mut self, shape: Shape, f: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> { self.padded(shape, 16., f) }
+    fn padded(&mut self, shape: Shape, by: f32, f: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         let (n, y) = (self.items.len(), self.y);
         self.items.push(Item { shape, act: None, layout: None, x: self.x, y, w: self.w, h: 0., dim: false });
-        (self.x, self.y, self.w) = (self.x + 16., self.y + 16., self.w - 32.);
+        (self.x, self.y, self.w) = (self.x + by, self.y + by, self.w - 2. * by);
         f(self)?;
-        (self.x, self.y, self.w) = (self.x - 16., self.y + 16., self.w + 32.);
+        (self.x, self.y, self.w) = (self.x - by, self.y + by, self.w + 2. * by);
         self.items[n].h = self.y - y;
         Ok(())
     }
+    fn line(&mut self) { self.add(Shape::Line, None, None, self.x, self.y, self.w, 1.); }
 
     fn tab(&mut self, tab: usize) -> Result<()> {
         let (version, report) = self.page.app.report.read().unwrap().clone();
         let restart = self.page.app.started.read().unwrap().as_ref().is_some_and(|then| self.s.needs_restart(then));
         match tab {
             0 => {
-                if restart { self.restart()? }
                 self.heading("Quick Actions")?;
-                self.card(Shape::Card, |b| { b.buttons(&[("Relaunch Discord", Act::Restart), ("Open Settings File", Act::OpenFile), ("Open Settings Folder", Act::OpenFolder), ("View Source Code", Act::Source)])?; b.y -= 24.; Ok(()) })?;
-                self.y += 24.;
+                self.padded(Shape::Card, 8., |b| {
+                    let n = if b.w > 640. { 3 } else { 2 };
+                    let w = (b.w - 8. * (n - 1) as f32) / n as f32;
+                    let all = [("Open Settings File", Svg::Log, Act::OpenFile), ("Relaunch Discord", Svg::Restart, Act::Restart), ("Open Settings Folder", Svg::Folder, Act::OpenFolder), ("View Source Code", Svg::Github, Act::Source)];
+                    for (i, (t, g, a)) in all.iter().enumerate() {
+                        let (l, ..) = b.page.text(t, 16., 400, w - 50., 1)?;
+                        b.add(Shape::Pill(*g), Some(*a), Some(l), b.x + (i % n) as f32 * (w + 8.), b.y + (i / n) as f32 * 48., w, 40.);
+                    }
+                    b.y += all.len().div_ceil(n) as f32 * 48. - 8.;
+                    Ok(())
+                })?;
+                self.y += 16.;
+                self.line();
+                self.y += 16.;
                 self.heading("Settings")?;
-                self.text("Hint: every plugin is on the Plugins page. These are about the client itself.", 14., 400, Ink::Muted, 16.)?;
-                for p in PLUGINS.iter().filter(|p| p.tags.contains(&CLIENT)) { self.toggle(Act::Plugin(p.id), self.s.plugins.get(p.id) == Some(true), p.name, p.about)? }
-                self.add(Shape::Line, None, None, self.x, self.y, self.w, 1.);
+                self.text("Hint: every plugin is on the Plugins page. These are about the client itself.", 14., 400, Ink::Muted, 20.)?;
+                self.toggle(Some(Act::Option("disable_analytics")), self.s.disable_analytics, "Block Discord Analytics", "Block Discord's tracking analytics", 8.)?;
+                for p in PLUGINS.iter().filter(|p| p.tags.contains(&CLIENT)) { self.toggle(Some(Act::Plugin(p.id)), self.s.plugins.get(p.id) == Some(true), p.name, p.about, 8.)? }
+                self.line();
                 self.y += 16.;
                 self.text(&format!("cutecord {} on Discord {version}", env!("CARGO_PKG_VERSION")), 12., 400, Ink::Muted, 0.)?;
             }
             1 => {
-                if restart { self.restart()? } else {
-                    self.card(Shape::Card, |b| {
-                        b.text("Plugin Management", 16., 600, Ink::Text, 6.)?;
-                        b.text("Press the cog wheel or info icon to get more info on a plugin", 14., 400, Ink::Muted, 2.)?;
-                        b.text("Plugins with a cog wheel have settings you can modify!", 14., 400, Ink::Muted, 0.)
-                    })?;
-                }
-                self.y += 24.;
-                self.heading("Filters")?;
+                let top = self.y;
+                self.card(if restart { Shape::Warning } else { Shape::Card }, |b| {
+                    if restart {
+                        b.text("Restart required!", 16., 600, Ink::Text, 4.)?;
+                        b.text("Restart now to apply new plugins and their settings", 14., 400, Ink::Text, 12.)?;
+                        b.button("Restart", Act::Restart, Shape::Idle, b.x, b.y)?;
+                        b.items.last_mut().unwrap().w = b.w;
+                    } else {
+                        b.text("Plugin Management", 16., 600, Ink::Text, 4.)?;
+                        b.text("Press the cog wheel or info icon to get more info on a plugin", 14., 400, Ink::Text, 4.)?;
+                        b.text("Plugins with a cog wheel have settings you can modify!", 14., 400, Ink::Text, 0.)?;
+                    }
+                    b.y = top + 128. - 16.;
+                    Ok(())
+                })?;
+                self.y += 20.;
+                self.title("Filters")?;
+                self.field(Key::Search, "Search for a plugin...", self.x, self.w, 40.)?;
+                self.y += 48.;
                 let half = (self.w - 10.) / 2.;
-                self.field(Key::Search, "Search for a plugin...", self.x, half)?;
-                self.icon(FIND, Act::Edit(Key::Search), self.x + half - 34., self.y + 8.)?;
-                self.select(Act::FilterMenu, FILTERS[self.page.filter], self.x + half + 10., half)?;
-                self.y += 40. + 24.;
-                self.heading("Plugins")?;
-                self.grid()?;
+                self.select(Act::FilterMenu, Some(FILTERS[self.page.filter]), "Filter by Type", self.x, half)?;
+                let tags = self.page.tags.join(", ");
+                self.select(Act::TagMenu, (!tags.is_empty()).then_some(&tags), "Filter by Tags", self.x + half + 10., half)?;
+                self.y += 40. + 20.;
+                self.text("Plugins", 16., 600, Ink::Text, 16.)?;
+                let (must, list): (Vec<_>, Vec<_>) = self.list().into_iter().partition(|p| REQUIRED.contains(&p.id));
+                self.grid(&list)?;
+                self.y += 20.;
+                self.line();
+                self.y += 20.;
+                self.text("Required Plugins", 16., 600, Ink::Text, 16.)?;
+                self.grid(&must)?;
             }
             2 => {
-                self.heading("Backup & Restore")?;
                 self.card(Shape::Warning, |b| {
-                    b.text("Warning", 16., 600, Ink::Text, 4.)?;
+                    b.text("Warning", 16., 600, Ink::Text, 0.)?;
                     b.text("Importing a settings file will overwrite your current settings.", 14., 400, Ink::Text, 0.)
                 })?;
-                self.y += 16.;
-                self.text("You can import and export your cutecord settings as a TOML file. This allows you to easily transfer your settings to another device, or recover your settings after reinstalling.", 14., 400, Ink::Muted, 12.)?;
-                self.text("Settings Export contains: your plugins, their options, TextReplace rules and loading quotes. Your login and saved messages are never part of it.", 14., 400, Ink::Muted, 16.)?;
+                self.y += 8.;
+                self.text("You can import and export your cutecord settings as a TOML file. This allows you to easily transfer your settings to another device, or recover your settings after reinstalling cutecord or Discord.", 16., 400, Ink::Text, 16.)?;
+                self.title("Settings Export contains:")?;
+                self.text("\u{2014} Plugin Settings\n\u{2014} TextReplace Rules\n\u{2014} Loading Quotes", 16., 400, Ink::Text, 16.)?;
                 self.buttons(&[("Import Settings", Act::Import), ("Export Settings", Act::Export)])?;
                 let note = NOTE.lock().unwrap().clone();
                 if !note.is_empty() { self.text(&note, 14., 500, Ink::Text, 8.)?; }
             }
             _ => {
-                self.heading("Patch Helper")?;
+                self.title("Patch Helper")?;
                 self.text(&format!("What cutecord looked for in Discord {version} when it started. If an update moves something, it's listed as missing here, and everything else keeps working."), 14., 400, Ink::Muted, 16.)?;
                 let mut buttons = vec![("Copy Report", Act::CopyReport)];
                 if !crate::safe::allowed() {
@@ -455,7 +634,7 @@ impl Build<'_> {
                 self.buttons(&buttons)?;
                 self.card(Shape::Card, |b| {
                     for (n, (what, r)) in report.iter().enumerate() {
-                        if n > 0 { b.add(Shape::Line, None, None, b.x, b.y, b.w, 1.); b.y += 12.; }
+                        if n > 0 { b.line(); b.y += 12.; }
                         b.text(what, 16., 500, Ink::Text, 2.)?;
                         b.text(&match r { Ok(1) => "Found, 1 change".into(), Ok(n) => format!("Found, {n} changes"), Err(e) if e == crate::safe::WHY => "Turned off because Discord crashed".into(), Err(e) => format!("Missing: {e}") }, 14., 400, Ink::Muted, 12.)?;
                     }
@@ -466,97 +645,194 @@ impl Build<'_> {
         }
         Ok(())
     }
-    fn restart(&mut self) -> Result<()> {
-        self.card(Shape::Warning, |b| {
-            b.text("Restart required!", 16., 600, Ink::Text, 6.)?;
-            b.text("Restart now to apply new plugins and their settings", 14., 400, Ink::Text, 12.)?;
-            b.button("Restart", Act::Restart, true, b.x, b.y)?;
-            b.y += 36.;
-            Ok(())
-        })?;
-        self.y += if self.page.tab == 0 { 24. } else { 0. };
-        Ok(())
+    /// The plugins that fit the search and both filters, those with a star first.
+    fn list(&self) -> Vec<&'static Info> {
+        let (s, p) = (self.s, self.page);
+        let star = |i: &Info| s.favorites.iter().any(|f| f == i.id);
+        let mut l: Vec<&'static Info> = PLUGINS.iter().filter(|i| !i.tags.contains(&CLIENT) && p.tags.iter().all(|t| i.tags.contains(t)) && fits(i, &p.search) && match p.filter {
+            1 => star(i), 2 => s.plugins.get(i.id) == Some(true), 3 => s.plugins.get(i.id) == Some(false), 4 => p.new.contains(&i.id), _ => true,
+        }).collect();
+        l.sort_by_key(|i| !star(i));
+        l
     }
-    fn grid(&mut self) -> Result<()> {
+    fn grid(&mut self, list: &[&'static Info]) -> Result<()> {
         const GAP: f32 = 16.;
         const HIGH: f32 = 96.;
-        let find = self.page.search.trim().to_lowercase();
-        let list: Vec<&Info> = PLUGINS.iter().filter(|p| !p.tags.contains(&CLIENT) && match self.page.filter { 1 => self.s.plugins.get(p.id) == Some(true), 2 => self.s.plugins.get(p.id) == Some(false), _ => true })
-            .filter(|p| find.is_empty() || p.name.to_lowercase().contains(&find.replace(' ', "")) || p.about.to_lowercase().contains(&find) || p.tags.iter().any(|t| t.to_lowercase().contains(&find))).collect();
-        if list.is_empty() { return self.text("No plugins meet the search criteria.", 16., 400, Ink::Muted, 0.) }
+        if list.is_empty() { return self.text("No plugins meet the search criteria.", 14., 400, Ink::Text, 0.) }
         let n = ((self.w + GAP) / (250. + GAP)).floor().max(1.);
         let w = (self.w - GAP * (n - 1.)) / n;
         for (i, p) in list.iter().enumerate() {
             let (x, y) = (self.x + (i % n as usize) as f32 * (w + GAP), self.y + (i / n as usize) as f32 * (HIGH + GAP));
-            self.add(Shape::Card, Some(Act::Details(p.id)), None, x, y, w, HIGH);
-            let (l, _, h) = self.page.text(p.name, 16., 700, w - 24. - 80., 1)?;
-            self.add(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 12. + (24. - h) / 2., w - 104., h);
-            self.icon(if OPTIONS.iter().any(|o| o.plugin == p.id) { COG } else { INFO }, Act::Details(p.id), x + w - 12. - 40. - 32., y + 12.)?;
-            self.add(Shape::Switch(self.s.plugins.get(p.id) == Some(true)), Some(Act::Plugin(p.id)), None, x + w - 52., y + 13., 40., 22.);
+            let must = REQUIRED.contains(&p.id);
+            self.add(Shape::Card, must.then_some(Act::Required(p.id)), None, x, y, w, HIGH);
+            let new = !must && self.page.new.contains(&p.id);
+            let room = w - 24. - 44. - 8. - 24. - 16. - if new { 44. } else { 0. };
+            let (l, tw, h) = self.page.text(p.name, 16., 700, room, 1)?;
+            self.add(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 12. + (28. - h) / 2., room, h).dim = must;
+            if new { let (l, ..) = self.page.text("NEW", 12., 500, 40., 1)?; self.add(Shape::New, None, Some(l), x + 12. + tw.min(room) + 8., y + 18., 36., 16.); }
+            self.add(Shape::Svg(if OPTIONS.iter().any(|o| o.plugin == p.id) { Svg::Cog } else { Svg::Info }), Some(Act::Details(p.id)), None, x + w - 12. - 44. - 16. - 24., y + 14., 24., 24.);
+            self.add(Shape::Switch(self.s.plugins.get(p.id) == Some(true)), (!must).then_some(Act::Plugin(p.id)), None, x + w - 12. - 44., y + 12., 44., 28.).dim = must;
             let (l, _, h) = self.page.text(p.about, 14., 400, w - 24., 2)?;
-            self.add(Shape::Text(Ink::Muted), None, Some(l), x + 12., y + 46., w - 24., h.min(38.));
+            self.add(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 47., w - 24., h.min(38.)).dim = must;
         }
         self.y += list.len().div_ceil(n as usize) as f32 * (HIGH + GAP) - GAP;
         Ok(())
     }
 
     fn dialog(&mut self, p: &'static Info) -> Result<()> {
-        let (l, _, h) = self.page.text(p.name, 20., 700, self.w - 40., 1)?;
-        self.add(Shape::Text(Ink::Text), None, Some(l), self.x, self.y, self.w - 40., h);
-        self.icon(CLOSE, Act::Close, self.x + self.w - 24., self.y)?;
-        self.y += h + 8.;
-        self.text(p.about, 16., 400, Ink::Muted, 12.)?;
+        let (l, _, h) = self.page.text(p.name, 20., 600, self.w - 160., 1)?;
+        self.add(Shape::Text(Ink::Text), None, Some(l), self.x, self.y + (32. - h) / 2., self.w - 160., h);
+        let end = self.x + self.w;
+        self.icon(CLOSE, Act::Close, end - 24., self.y + 4.)?;
+        let star = self.s.favorites.iter().any(|f| f == p.id);
+        // EditMessages is cutecord's own, so Vencord's site knows nothing of it.
+        let links = [Some((Svg::Star(star), Act::Favorite(p.id))), (p.id != "edit_messages").then_some((Svg::Website, Act::Website(p.name))), Some((Svg::Github, Act::Source))];
+        let mut x = end - 40.;
+        for (g, a) in links.into_iter().flatten().rev() { x -= 32.; self.add(Shape::Round(g), Some(a), None, x, self.y, 32., 32.); x -= 3.; }
+        self.y += 32. + 8.;
+        self.text(p.about, 14., 400, Ink::Text, 8.)?;
         let mut x = self.x;
         for t in p.tags {
-            let (l, w, _) = self.page.text(t, 12., 500, 200., 1)?;
-            self.add(Shape::Chip, None, Some(l), x, self.y, w + 16., 22.);
-            x += w + 24.;
+            let (l, w, h) = self.page.text(t, 14., 400, 200., 1)?;
+            if x + w + 26. > end { (x, self.y) = (self.x, self.y + h + 18.) }
+            self.add(Shape::Chip, None, Some(l), x, self.y, w + 26., h + 14.);
+            x += w + 30.;
         }
-        self.y += 22. + 20.;
-        if !matches!(p.name, "PhoenixAccess" | "DisableHardwareAcceleration" | "EditMessages") {
-            let (l, w, h) = self.page.text("View more info", 14., 500, 200., 1)?;
-            self.add(Shape::Text(Ink::Link), Some(Act::Website(p.name)), Some(l), self.x, self.y, w, h);
-            self.y += h + 20.;
+        self.y += if p.tags.is_empty() { 16. } else { 32. + 16. };
+        match p.id {
+            "fix_images_quality" => self.card(Shape::Card, |b| {
+                b.text("The default behaviour is the following:", 14., 400, Ink::Text, 4.)?;
+                b.text("\u{2014} In chat, optimised but full resolution images will be loaded.\n\u{2014} In the image modal, the original image will be loaded.", 14., 400, Ink::Text, 8.)?;
+                b.text("You can also enable original image in chat, but beware of the following caveats:", 14., 400, Ink::Text, 4.)?;
+                b.text("\u{2014} Animated images (GIF, WebP, etc.) in chat will always animate, regardless of if the App is focused.\n\u{2014} May cause lag.", 14., 400, Ink::Text, 0.)
+            }).map(|_| self.y += 16.)?,
+            _ => {}
         }
-        self.toggle(Act::Plugin(p.id), self.s.plugins.get(p.id) == Some(true), "Enabled", if p.restart { "Changes take effect after a restart" } else { "Changes take effect right away" })?;
-        self.add(Shape::Line, None, None, self.x, self.y, self.w, 1.);
-        self.y += 20.;
-        self.heading("Settings")?;
+        self.text("Settings", 20., 600, Ink::Text, 8.)?;
         let options: Vec<_> = OPTIONS.iter().filter(|o| o.plugin == p.id).collect();
-        if options.is_empty() { return self.text("There are no settings for this plugin.", 16., 400, Ink::Muted, 0.) }
+        if options.is_empty() { return self.text("There are no settings for this plugin.", 14., 400, Ink::Text, 0.) }
         for o in options {
-            if o.kind == Kind::Switch { self.toggle(Act::Option(o.id), self.s.option(o.id), o.name, o.about)?; continue }
-            self.text(o.name, 16., 500, Ink::Text, 2.)?;
-            self.text(o.about, 14., 400, Ink::Muted, 8.)?;
-            match o.kind {
-                Kind::Choice(c) => { let v = self.s.text(o.id); let now = c.iter().find(|c| c.0 == v).map_or(v.as_str(), |c| c.1).to_string(); self.select(Act::Choose(o.id), &now, self.x, self.w)?; self.y += 40. + 20. }
-                Kind::Ids | Kind::Text => { self.field(Key::Option(o.id), "Enter a value", self.x, self.w)?; self.y += 40. + 20. }
-                Kind::Lines => {
-                    for n in 0..self.s.loading_quotes.len() {
-                        self.field(Key::Line(n), "Quote", self.x, self.w - 36.)?;
-                        self.icon(TRASH, Act::DropLine(n), self.x + self.w - 26., self.y + 8.)?;
-                        self.y += 48.;
-                    }
-                    self.button("Add Quote", Act::AddLine, true, self.x, self.y)?;
-                    self.y += 36. + 20.;
-                }
-                Kind::Rules => {
-                    let w = (self.w - 36. - 16.) / 3.;
-                    for (n, r) in self.s.text_replace.iter().enumerate() {
-                        for (f, hint) in ["Find", "Replace", "Only if includes"].iter().enumerate() { self.field(Key::Rule(n, f as u8), hint, self.x + f as f32 * (w + 8.), w)? }
-                        self.icon(TRASH, Act::DropRule(n), self.x + self.w - 26., self.y + 8.)?;
-                        self.y += 48.;
-                        self.toggle(Act::RuleRegex(n), r.regex, "Regex", match r.regex.then(|| crate::plugins::outgoing::pattern(&r.find).err()).flatten() { Some(_) => "This regular expression doesn't work", None => "Treat Find as a regular expression" })?;
-                    }
-                    self.button("Add Rule", Act::AddRule, true, self.x, self.y)?;
-                    self.y += 36. + 20.;
-                }
-                Kind::Switch => {}
+            if o.kind == Kind::Switch {
+                let off = o.id == "allow_badge_tracking" && !self.s.disable_analytics;
+                self.toggle((!off).then_some(Act::Option(o.id)), self.s.option(o.id), o.name, o.about, 4.)?;
+                continue;
             }
+            if o.kind == Kind::Rules { self.rules()?; continue }
+            self.text(o.name, 16., 500, Ink::Text, 4.)?;
+            self.text(o.about, 14., 400, Ink::Muted, 8.)?;
+            let v = self.s.text(o.id);
+            match o.kind {
+                Kind::Choice(c) => { self.select(Act::Choose(o.id), c.iter().find(|c| c.0 == v).map(|c| c.1), "Select an option", self.x, self.w)?; self.y += 40. }
+                Kind::Slider(c) => {
+                    let step = (self.w - 24.) / (c.len() - 1) as f32;
+                    for (n, (_, t)) in c.iter().enumerate() {
+                        let (l, w, h) = self.page.text(t, 12., 500, 60., 1)?;
+                        self.add(Shape::Text(Ink::Muted), None, Some(l), self.x + 12. + n as f32 * step - w / 2., self.y, w + 1., h);
+                    }
+                    self.y += 20.;
+                    let now = c.iter().position(|c| c.0 == v || c.0.parse::<f32>().is_ok_and(|a| Ok(a) == v.parse())).unwrap_or(0);
+                    self.add(Shape::Slider(c.len(), now), Some(Act::Slide(o.id)), None, self.x + 12., self.y, self.w - 24., 28.);
+                    self.y += 28.;
+                }
+                Kind::Lines => { self.field(Key::Option(o.id), "Enter a value", self.x, self.w, AREA)?; self.y += AREA }
+                Kind::Ids if o.plugin == "no_reply_mention" => { self.field(Key::Option(o.id), "Enter a value", self.x, self.w, AREA)?; self.y += AREA }
+                _ => {
+                    self.field(Key::Option(o.id), if v.parse::<u32>().is_ok() { "Enter a number" } else { "Enter a value" }, self.x, self.w, 40.)?;
+                    self.y += 40.;
+                    if self.page.edit.as_ref().is_some_and(|e| e.key == Key::Option(o.id) && self.s.bad(o.id, &e.text())) { self.y += 8.; self.text("Invalid input provided", 14., 400, Ink::Red, 0.)?; }
+                }
+            }
+            self.y += 20.;
         }
         self.y -= 20.;
         Ok(())
     }
+
+    /// TextReplace: something to try the rules on, then simple rules and those with regular expressions.
+    fn rules(&mut self) -> Result<()> {
+        let all = &self.s.text_replace;
+        self.heading("Rule Tester")?;
+        self.field(Key::Try, "Type a message to test rules on", self.x, self.w, 40.)?;
+        self.y += 46.;
+        let result = crate::plugins::outgoing::replace(&self.page.attempt, all);
+        let (l, ..) = self.page.text(if result.is_empty() { "Message with rules applied" } else { &result }, 16., 400, self.w - 24., 1)?;
+        self.add(Shape::Select, None, Some(l), self.x, self.y, self.w, 40.).dim = true;
+        self.y += 40. + 20.;
+        for (regex, title, about) in [(false, "Simple Replacements", "Simple find and replace rules. For example, find 'brb' and replace it with 'be right back'"), (true, "Regex Replacements", "More powerful replacements using Regular Expressions. This section is for advanced users. If you don't understand it, just ignore it")] {
+            self.heading(title)?;
+            self.text(about, 14., 400, Ink::Text, 8.)?;
+            self.field(Key::Find(regex), "Search for a rule...", self.x, self.w, 40.)?;
+            self.y += 48.;
+            let find = self.page.find[regex as usize].trim().to_lowercase();
+            let mine: Vec<(usize, usize, &Rule)> = all.iter().enumerate().filter(|r| r.1.regex == regex).enumerate().map(|(i, (n, r))| (i, n, r)).collect();
+            let shown: Vec<_> = mine.iter().filter(|(.., r)| find.is_empty() || [&r.name, &r.find, &r.replace, &r.only_if_includes].iter().any(|t| t.to_lowercase().contains(&find))).collect();
+            if shown.is_empty() && !find.is_empty() { self.text("No rules match your search criteria.", 14., 400, Ink::Text, 8.)? }
+            let to = self.page.grip.and_then(|g| Some((g.0, g.2?))).filter(|g| all.get(g.0).is_some_and(|r| r.regex == regex));
+            for (i, n, r) in shown {
+                if to.is_some_and(|t| t.1 == *n) { self.add(Shape::Drop, None, None, self.x, self.y - 5., self.w, 2.); }
+                let open = self.page.open.contains(n);
+                let (x, w) = (self.x, self.w);
+                self.padded(Shape::Card, 0., |b| {
+                    let name = if !r.name.is_empty() { r.name.clone() } else if r.find.is_empty() { format!("Empty Rule {}", i + 1) } else { format!("Rule {} - {}", i + 1, r.find) };
+                    let (l, _, h) = b.page.text(&name, 16., 500, w - 80., 1)?;
+                    b.add(Shape::Entry(open), Some(Act::Rule(*n)), None, x + 4., b.y + 4., w - 8., h + 24.);
+                    b.add(Shape::Text(Ink::Text), None, Some(l), x + 20., b.y + 16., w - 80., h).dim = to.is_some_and(|t| t.0 == *n);
+                    let (l, ..) = b.page.text(if open { DOWN } else { RIGHT }, -14., 400, 24., 1)?;
+                    b.add(Shape::Icon, None, Some(l), x + w - 44., b.y + 16. + (h - 24.) / 2., 24., 24.);
+                    b.y += h + 32.;
+                    if !open { return Ok(()) }
+                    b.y += 8.;
+                    for (f, (label, hint)) in [("Name", "An optional name to help you identify this rule."), ("Find", if regex { "The regex pattern" } else { "The text to replace" }), ("Replace", "The text to replace the found text with"), ("Only if includes", "Optionally, only apply this rule if the message includes this text.")].iter().enumerate() {
+                        let (l, _, h) = b.page.text(label, 16., 500, 130., 1)?;
+                        b.add(Shape::Text(Ink::Text), None, Some(l), x + 16., b.y + (40. - h) / 2., 130., h);
+                        b.field(Key::Rule(*n, f as u8), hint, x + 16. + 130., w - 32. - 130., 40.)?;
+                        b.y += 44.;
+                    }
+                    if let Some(e) = regex.then(|| crate::plugins::outgoing::pattern(&r.find).err()).flatten().filter(|_| !r.find.is_empty()) {
+                        (b.x, b.w) = (x + 16., w - 32.);
+                        b.text(&e, 14., 400, Ink::Red, 0.)?;
+                        (b.x, b.w) = (x, w);
+                    }
+                    b.y += 8.;
+                    b.button("Delete Rule", Act::DropRule(*n), Shape::Danger, x + 16., b.y)?;
+                    b.items.last_mut().unwrap().w = w - 32.;
+                    b.y += 38. + 16.;
+                    Ok(())
+                })?;
+                self.y += 8.;
+            }
+            if to.is_some_and(|t| mine.last().is_some_and(|l| t.1 == l.1 + 1)) { self.add(Shape::Drop, None, None, self.x, self.y - 5., self.w, 2.); }
+            let ready = mine.last().is_none_or(|(.., r)| !r.find.is_empty());
+            self.button("Add Rule", Act::AddRule(regex), Shape::Button(true), self.x, self.y)?;
+            let b = self.items.last_mut().unwrap();
+            (b.w, b.dim) = (self.w, !ready);
+            if !ready { b.act = None }
+            self.y += 38. + 20.;
+        }
+        Ok(())
+    }
+}
+
+/// Whether a search finds a plugin: in its name, the capitals of it (BF finds BetterFolders), or what it does.
+fn fits(p: &Info, search: &str) -> bool {
+    let find = search.to_lowercase();
+    find.is_empty() || p.name.to_lowercase().contains(&find) || p.name.chars().filter(char::is_ascii_uppercase).collect::<String>().to_lowercase().contains(&find) || p.about.to_lowercase().contains(&find)
+}
+
+/// Plugins this PC first saw in the last two days. After a fresh install that's all of them, so none counts.
+fn new_plugins() -> Vec<&'static str> {
+    let file = crate::settings::dir().join("plugins-seen.json");
+    let old: std::collections::BTreeMap<String, u64> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let now = crate::state::now_secs();
+    let seen: std::collections::BTreeMap<String, u64> = PLUGINS.iter().map(|p| (p.id.into(), old.get(p.id).copied().unwrap_or(now))).collect();
+    if seen != old { if let Ok(b) = serde_json::to_vec(&seen) { let _ = std::fs::write(file, b); } }
+    let new: Vec<_> = PLUGINS.iter().map(|p| p.id).filter(|p| seen[*p] + 2 * 24 * 3600 > now).collect();
+    if new.len() == PLUGINS.len() { vec![] } else { new }
+}
+
+/// Asks whether to restart now.
+fn restart(app: &App, blocks: Vec<Block>) {
+    pop::send(app, pop::Show::Dialog(Dialog { title: "Restart Required".into(), about: Some("A restart is required to apply this change".into()), width: 440., blocks, buttons: vec![("Restart now".into(), Press::Restart), ("Later!".into(), Press::Close)], ..Default::default() }));
 }
 
 /// Asks for a file and exports to or imports from it, on its own thread: a dialog must not hold up the page.
@@ -602,6 +878,13 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn searches_like_vencord() {
+        let hit = |id, t| fits(info(id).unwrap(), t);
+        assert!(hit("text_replace", "TextR") && hit("text_replace", "tr") && hit("no_f1", "help bind") && hit("no_f1", ""));
+        // Tags have their own filter.
+        assert!(!hit("no_f1", "utility"));
+    }
     /// Draws every page off-screen, without Discord: `CUTECORD_TEST_SHOTS=folder cargo test pages`.
     #[test]
     fn pages_draw() {
@@ -615,27 +898,70 @@ mod tests {
         unsafe {
             let owner = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 1000, 700, None, None, None, None).unwrap();
             create(app, owner).unwrap();
+            std::env::set_var("CUTECORD_DIR", std::env::temp_dir().join("cutecord-page-test"));
+            let _ = std::fs::create_dir_all(crate::settings::dir());
             type Step = fn(&mut Page);
-            let steps: &[(&str, usize, Step)] = &[("main", 0, |_| {}), ("plugins", 1, |_| {}), ("backup", 2, |_| NOTE.lock().unwrap().clear()), ("patches", 3, |_| {}),
-                ("dialog", 1, |p| p.act(Act::Details("message_logger"), 0.)), ("choice", 1, |p| { p.act(Act::Details("show_me_your_name"), 0.); p.act(Act::Choose("name_mode"), 0.) }),
-                ("text", 1, |p| { p.act(Act::Close, 0.); p.act(Act::Details("fake_nitro"), 0.) }),
-                ("rules", 1, |p| { p.act(Act::Close, 0.); p.act(Act::Details("text_replace"), 0.); p.app.settings.write().unwrap().text_replace = vec![Rule { find: "teh".into(), replace: "the".into(), ..Default::default() }]; p.build().unwrap(); }),
-                ("restart", 1, |p| { p.act(Act::Close, 0.); p.app.settings.write().unwrap().plugins.volume_booster = false; p.build().unwrap(); }),
-                ("filter", 1, |p| p.act(Act::FilterMenu, 0.)), ("search", 1, |p| { p.menu = None; p.edit = Some(Edit { key: Key::Search, text: wide("voice"), at: 5, from: 2, shift: 0. }); p.store() })];
+            let steps: &[(&str, usize, Step)] = &[("main", 0, |_| {}), ("plugins", 1, |_| {}), ("plugins_end", 1, |p| p.base.scroll = p.base.end()), ("backup", 2, |_| NOTE.lock().unwrap().clear()), ("patches", 3, |_| {}),
+                ("dialog", 1, |p| p.act(Act::Details("message_logger"), 0., 0.)), ("choice", 1, |p| { p.act(Act::Details("show_me_your_name"), 0., 0.); p.act(Act::Choose("name_mode"), 0., 0.) }),
+                ("text", 1, |p| { p.act(Act::Close, 0., 0.); p.act(Act::Details("fake_nitro"), 0., 0.) }),
+                ("sliders", 1, |p| {
+                    p.act(Act::Close, 0., 0.);
+                    p.act(Act::Details("who_reacted"), 0., 0.);
+                    // The middle of a slider with steps from 1 to 10.
+                    let l = &p.dialog.as_ref().unwrap().1;
+                    let x = l.items.iter().find(|i| i.act == Some(Act::Slide("reaction_limit"))).map(|i| l.x + i.x + i.w * 0.45).unwrap();
+                    p.slid("reaction_limit", x);
+                    assert_eq!(p.app.s().reaction_limit, 5);
+                    p.edit = Some(Edit { key: Key::Option("reactor_limit"), text: wide("x"), at: 1, from: 1, shift: 0. });
+                    p.store();
+                }),
+                ("lines", 1, |p| { p.edit = None; p.act(Act::Close, 0., 0.); p.act(Act::Details("loading_quotes"), 0., 0.); p.change(|s| s.set_text("loading_quotes", "one|two")); p.act(Act::Edit(Key::Option("loading_quotes")), 0., 0.); for _ in 0..4 { p.key(VK_RETURN); } p.char(b'x' as u16); assert!(p.area().is_some() && p.app.s().loading_quotes.len() == 2); p.reveal(); let l = &mut p.dialog.as_mut().unwrap().1; l.scroll = l.end(); }),
+                ("about", 1, |p| { p.done(); p.act(Act::Close, 0., 0.); p.act(Act::Details("fix_images_quality"), 0., 0.); p.hover = Some(Act::Favorite("fix_images_quality")) }),
+                ("rules", 1, |p| {
+                    p.act(Act::Close, 0., 0.);
+                    p.act(Act::Details("text_replace"), 0., 0.);
+                    p.app.settings.write().unwrap().text_replace = vec![Rule { find: "teh".into(), replace: "the".into(), ..Default::default() }, Rule { find: "(".into(), regex: true, ..Default::default() }, Rule { name: "Shrug".into(), find: "x".into(), ..Default::default() }];
+                    p.attempt = "teh end".into();
+                    p.act(Act::Rule(1), 0., 0.);
+                    // Dragged to the top, then an empty one that goes again.
+                    p.arrange(2, 0);
+                    assert!(p.app.s().text_replace[0].name == "Shrug" && p.open == [2]);
+                    p.act(Act::AddRule(false), 0., 0.);
+                    p.act(Act::AddRule(false), 0., 0.);
+                    p.tidy();
+                    assert_eq!(p.app.s().text_replace.len(), 4);
+                    p.grip = Some((1, 0., Some(0)));
+                    p.build().unwrap();
+                    let l = &mut p.dialog.as_mut().unwrap().1;
+                    l.scroll = 120.;
+                }),
+                ("rules_open", 1, |p| { p.grip = None; let l = &mut p.dialog.as_mut().unwrap().1; l.scroll = l.end(); }),
+                ("restart", 1, |p| { p.act(Act::Close, 0., 0.); p.new = vec!["who_reacted"]; p.app.settings.write().unwrap().plugins.volume_booster = false; p.act(Act::Favorite("who_reacted"), 0., 0.); assert_eq!(p.list()[0], "who_reacted"); }),
+                ("filter", 1, |p| p.act(Act::FilterMenu, 0., 0.)), ("tags", 1, |p| { p.menu = None; p.act(Act::TagMenu, 0., 0.); p.act(Act::Pick(2), 0., 0.); p.act(Act::Pick(3), 0., 0.); assert_eq!(p.tags, ["Appearance", "Chat"]); assert!(p.list().contains(&"fake_nitro") && !p.list().contains(&"no_f1")) }),
+                ("search", 1, |p| { p.menu = None; p.tags.clear(); p.edit = Some(Edit { key: Key::Search, text: wide("voice"), at: 5, from: 2, shift: 0. }); p.store() })];
             const W: i32 = 990;
             const H: i32 = 800;
             for (name, tab, step) in steps {
                 with(|p| { p.show(*tab, RECT { left: -9000, top: 100, right: -9000 + W, bottom: 100 + H }).unwrap(); step(p); p.draw().unwrap() }).unwrap();
-                let (dc, hwnd) = (GetDC(None), with(|p| p.hwnd).unwrap());
-                let (mem, bmp) = (CreateCompatibleDC(Some(dc)), CreateCompatibleBitmap(dc, W, H));
-                SelectObject(mem, bmp.into());
-                #[link(name = "user32")] extern "system" { fn PrintWindow(h: HWND, dc: HDC, flags: u32) -> BOOL; }
-                assert!(PrintWindow(hwnd, mem, 2).as_bool());
-                let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: W, biHeight: -H, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-                let mut px = vec![0u8; (W * H * 4) as usize];
-                GetDIBits(mem, bmp, 0, H as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+                // Straight into a picture: what a window shows can't be read while the screen is off.
+                let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: W, biHeight: -H, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+                let mut bits = std::ptr::null_mut();
+                let bmp = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+                let mem = CreateCompatibleDC(None);
+                let old = SelectObject(mem, bmp.into());
+                with(|p| {
+                    let rt = p.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE }, dpiX: 96. * p.scale, dpiY: 96. * p.scale, ..Default::default() }).unwrap();
+                    rt.BindDC(mem, &RECT { left: 0, top: 0, right: W, bottom: H }).unwrap();
+                    rt.BeginDraw();
+                    p.paint(&rt).unwrap();
+                    rt.EndDraw(None, None).unwrap();
+                }).unwrap();
+                let _ = GdiFlush();
+                let px = std::slice::from_raw_parts(bits as *const u8, (W * H * 4) as usize).to_vec();
+                SelectObject(mem, old);
+                let _ = (DeleteObject(bmp.into()), DeleteDC(mem));
+                std::fs::write(std::path::Path::new(&out).join(format!("{name}.bgra")), &px).unwrap();
                 assert!(px.chunks(4).any(|c| c[0] > 200), "page {name} is blank");
-                std::fs::write(std::path::Path::new(&out).join(format!("{name}.bgra")), px).unwrap();
             }
             destroy();
         }

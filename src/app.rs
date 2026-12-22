@@ -392,7 +392,7 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
     let s = app.s();
     let (segs, _) = parts(&r.url);
     let (method, segs) = (r.method, &segs[..]);
-    if s.plugins.no_track && is_tracking(segs) {
+    if s.plugins.no_track && is_tracking(segs) && (s.disable_analytics || !matches!(segs, ["science"] | ["track"])) {
         if !s.allow_badge_tracking || segs != ["science"] { return NOTHING }
         return badge_events(&r.body).map_or(NOTHING, |b| Reply::Change(b, false));
     }
@@ -726,6 +726,10 @@ mod tests {
         assert!(same(app.clone().request(Arc::new(link::Request { method: "POST", url: "https://discord.com/api/v9/channels/9/messages".into(), body: vec![0x1f, 0x8b] })).await));
         // NoTrack.
         assert!(matches!(ask("POST", "/science", json!({ "events": [{ "type": "channel_opened" }] })).await, Reply::Local(204, _)));
+        app.settings.write().unwrap().disable_analytics = false;
+        assert!(same(ask("POST", "/science", json!({ "events": [{ "type": "channel_opened" }] })).await));
+        assert!(matches!(ask("POST", "/metrics/v2", json!({ "metrics": [] })).await, Reply::Local(204, _)));
+        app.settings.write().unwrap().disable_analytics = true;
         app.settings.write().unwrap().plugins.no_track = false;
         assert!(same(ask("POST", "/science", json!({ "events": [{ "type": "channel_opened" }] })).await));
         // What only exists here never reaches Discord.

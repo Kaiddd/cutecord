@@ -299,19 +299,21 @@ impl Pe {
     /// The loading lines sit in one run of text: `...LOADING_LINE_14<text>LOADING_LINE_15<text>...`,
     /// each followed by its key. Texts are replaced in place, padded to their old length. `preset` adds
     /// cutecord's own quotes, `discords` leaves Discord's in too, each line as likely as any other.
-    pub fn loading_line_patches(&self, quotes: &[String], preset: bool, discords: bool) -> Result<Vec<Patch>> {
+    /// `events` is for the one line that belongs to an event (the only one this client has).
+    pub fn loading_line_patches(&self, quotes: &[String], preset: bool, discords: bool, events: bool) -> Result<Vec<Patch>> {
         let mut quotes: Vec<&str> = quotes.iter().map(|q| q.trim()).chain(crate::settings::QUOTES.iter().copied().filter(|_| preset)).filter(|q| !q.is_empty()).collect();
         if quotes.is_empty() {
             if discords { return Ok(vec![]) }
             quotes.push("Did you really disable all loading quotes? What a buffoon you are...");
         }
         let (s, d) = self.section(".rdata")?;
-        let key = regex::bytes::Regex::new(r"(?:ACCESSIBILITY_)?LOADING_(?:LINE|TIP|KEYBIND_TIP)_\d+").unwrap();
+        let key = regex::bytes::Regex::new(r"(?:ACCESSIBILITY_)?LOADING_(?:LINE|TIP|KEYBIND_TIP)_\d+|[A-Z_]+_EASTER_EGG_LOADING_LINE").unwrap();
         let mut out = vec![];
         let mut seen = std::collections::HashSet::new();
-        let keys: Vec<_> = key.find_iter(d).map(|m| (m.start(), m.end())).collect();
+        let keys: Vec<_> = key.find_iter(d).map(|m| (m.start(), m.end(), m.as_bytes().ends_with(b"_EGG_LOADING_LINE"))).collect();
         for w in keys.windows(2) {
             let (a, b) = (w[0].1, w[1].0);
+            if w[1].2 && !events { continue }
             let Some(text) = d.get(a..b) else { continue };
             // Only plain sentences: anything with placeholders or hooks is parsed by the client.
             let plain = (12..200).contains(&text.len()) && std::str::from_utf8(text).is_ok_and(|t| !t.contains(['{', '$', '[', '\0', '_']) && t.contains(' '));
@@ -638,8 +640,11 @@ mod tests {
         for m in [1., 1.5, 2., 2.5, 3., 3.5, 4., 4.5, 5.] { assert_eq!(pe.volume_patches(m).unwrap().len(), 5, "{m}") }
         let free = |a, b| pe.permission_patches(a, b).unwrap().len();
         assert_eq!((free(true, true), free(true, false), free(false, true), free(false, false)), (2, 1, 1, 0));
-        let lines = |own: &[&str], preset, discords| pe.loading_line_patches(&own.iter().map(|q| q.to_string()).collect::<Vec<_>>(), preset, discords).unwrap();
+        let lines = |own: &[&str], preset, discords| pe.loading_line_patches(&own.iter().map(|q| q.to_string()).collect::<Vec<_>>(), preset, discords, true).unwrap();
         let all = lines(&[], true, false).len();
+        let usual = pe.loading_line_patches(&[], true, false, false).unwrap();
+        let event = |p: &Patch| String::from_utf8_lossy(&p.old).contains("Polls feature");
+        assert!(usual.len() == all - 1 && !usual.iter().any(event) && lines(&[], true, false).iter().any(event));
         assert!(lines(&["hi there"], false, false).iter().all(|p| p.new.starts_with(b"hi there")));
         let some = lines(&[], true, true).len();
         assert!(some > 0 && some < all && lines(&[], false, true).is_empty() && !lines(&[], false, false).is_empty());

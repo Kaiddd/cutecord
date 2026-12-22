@@ -105,7 +105,7 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     if s.color_mobile_indicator { add("platform_indicators", &|| if safe::allowed() { pe.phone_patches(s.plugins.color_sighted) } else { bail!(safe::WHY) }) }
     add("no_onboarding_delay", &|| pe.onboarding_patch());
     add("no_track", &|| pe.crash_report_patches());
-    add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes, s.loading_preset_quotes, s.loading_discord_quotes));
+    add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes, s.loading_preset_quotes, s.loading_discord_quotes, s.loading_event_quotes));
     // Only a test client talks to anything but Discord.
     if sandbox { p.push(pe.endpoint_override_patch()?); p.extend(pe.sandbox_patches()?) }
     Ok((p, section, room, cave, link, report))
