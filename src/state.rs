@@ -176,6 +176,8 @@ pub struct State {
     pub plain: HashSet<String>,
     /// Whether Discord can draw old versions like normal text, only fainter.
     pub dimmed: bool,
+    /// What Discord draws instead of messages' own text.
+    pub texts: crate::shown::Texts,
     pub deleted_by_channel: HashMap<String, Vec<String>>,
     pub edits: HashMap<String, Vec<String>>,
     /// Files that an edit took from a message.

@@ -27,16 +27,16 @@ fn logged(m: &Value, s: &Settings, st: &State) -> bool {
 pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
     let id = m.s("id").unwrap_or("").to_string();
     if st.local.contains_key(&id) { return }
-    // In files, like text, only what other people took away: Discord sends the account's own back when it edits a message.
-    if s.log_edits && s.log_attachments && m["attachments"].is_array() && author(m) != st.me && !st.deleted.contains_key(&id) && logged(m, s, st) {
+    // Without the code for it, the edit box opens with the shown text, so the account's own messages stay as they are.
+    let ours = author(m) != st.me || st.texts.on();
+    if s.log_edits && s.log_attachments && m["attachments"].is_array() && ours && !st.deleted.contains_key(&id) && logged(m, s, st) {
         let gone: Vec<Value> = st.messages.get(&id).map_or(&[][..], |c| c.msg.list("attachments")).iter().filter(|a| !m.list("attachments").iter().any(|b| b.s("id") == a.s("id"))).cloned().collect();
         if !gone.is_empty() { st.lost.entry(id.clone()).or_default().extend(gone) }
     }
     let old = st.messages.get(&id).and_then(|c| c.msg.s("content")).map(str::to_string);
     if let Some(old) = old {
         let changed = Some(old.as_str()) != m.s("content") && m.get("edited_timestamp").is_some_and(|t| !t.is_null());
-        // The edit box opens with the shown text, so the account's own messages stay as they are.
-        if changed && s.log_edits && !old.is_empty() && logged(m, s, st) && author(m) != st.me {
+        if changed && s.log_edits && !old.is_empty() && logged(m, s, st) && ours {
             let e = st.edits.entry(id.clone()).or_default();
             if e.last() != Some(&old) { e.push(old) }
         }
@@ -78,9 +78,9 @@ fn dimmed(old: &str) -> String {
 }
 
 /// Puts a message's old versions above its text, and files an edit took from it back. Without the code for Vencord's look, or
-/// with cutecord's own style, they're Discord's small grey text.
-pub fn decorate(m: &mut Value, s: &Settings, st: &State) {
-    let id = m.s("id").unwrap_or("");
+/// with cutecord's own style, they're Discord's small grey text. With the code for it (see shown.rs), only what's drawn changes.
+pub fn decorate(m: &mut Value, s: &Settings, st: &mut State) {
+    let id = &m.s("id").unwrap_or("").to_string();
     let mut text = String::new();
     let fake = st.faked.get(id).filter(|_| s.plugins.edit_messages);
     for old in st.edits.get(id).filter(|_| s.inline_edits && fake.is_none()).into_iter().flatten() {
@@ -90,14 +90,34 @@ pub fn decorate(m: &mut Value, s: &Settings, st: &State) {
     }
     let lost = st.lost.get(id).filter(|_| s.log_attachments).cloned().unwrap_or_default();
     for a in &lost { text += &format!("-# {} (deleted)\n", a.s("filename").unwrap_or("file").replace(['_', '*', '~', '`', '|'], " ")) }
-    text += fake.map(String::as_str).or(m.s("content")).unwrap_or("");
+    let says = fake.map(String::as_str).or(m.s("content")).unwrap_or("").to_string();
+    text += &says;
     if let Some(at) = st.deleted.get(id) {
         if !st.red || !s.red_deletes() { text += &format!("\n-# deleted <t:{at}:R>") }
         // Discord only draws a message in red (see logged.rs) once something about it is different; this can't be seen.
         else if !text.is_empty() && !st.plain.contains(id) { text.push(' ') }
     }
-    m["content"] = text.trim_start_matches('\n').into();
+    let text = text.trim_start_matches('\n').to_string();
+    // What's different about how it's drawn, apart from its text.
+    let look = if st.deleted.contains_key(id) { format!("{} {}", s.delete_style, st.plain.contains(id)) } else { String::new() };
+    let times = st.texts.show(id, Some(&text).filter(|t| **t != says).cloned(), &look);
+    m["content"] = if times.is_some() || st.texts.on() && author(m) == st.me && look.is_empty() { says } else { text }.into();
+    if let Some(n) = times.filter(|n| *n > 0) { differ(m, n) }
     if let Some(a) = m.get_mut("attachments").and_then(Value::as_array_mut) { for l in lost { if !a.iter().any(|b| b.s("id") == l.s("id")) { a.push(l) } } }
+}
+
+/// Discord only draws a message again if something in it changed. Its time has microseconds, which Discord never uses.
+fn differ(m: &mut Value, n: u32) {
+    let Some(t) = m.s("timestamp").filter(|t| t.len() > 19 && t.is_ascii()) else { return };
+    let zone = t[19..].find(['+', '-', 'Z']).map_or("+00:00", |i| &t[19 + i..]);
+    let ms: String = t[19..].trim_start_matches('.').chars().take_while(char::is_ascii_digit).chain("000".chars()).take(3).collect();
+    m["timestamp"] = format!("{}.{ms}{:03}{zone}", &t[..19], n % 1000).into();
+}
+
+/// Editing a message sends its files back. Discord doesn't have those that only the logger still shows.
+pub fn without_lost(b: &mut Value, id: &str, st: &State) {
+    let (Some(lost), Some(a)) = (st.lost.get(id), b.get_mut("attachments").and_then(Value::as_array_mut)) else { return };
+    a.retain(|x| !lost.iter().any(|l| l.s("id") == x.s("id")));
 }
 
 /// A new message with an older one's id as its nonce takes that one's place, which isn't an edit and so wouldn't be logged.
@@ -183,6 +203,7 @@ pub fn add_mentions(m: &mut Value, users: &[Value]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shown;
     #[test]
     fn pictures_load_as_they_are_unless_huge() {
         let a = |w: u64, t: &str| json!({ "filename": "a", "content_type": t, "url": "https://cdn.discordapp.com/attachments/1/2/a?ex=1", "proxy_url": "https://media.discordapp.net/attachments/1/2/a?ex=1", "width": w, "height": 1000 });
@@ -273,7 +294,7 @@ mod tests {
         for c in ["9", "8"] { assert!(!is(&m, Settings { logger_ignore_channels: vec![c.into()], ..Default::default() })) }
         assert!(!is(&m, Settings { logger_ignore_servers: vec!["4".into()], ..Default::default() }) && !is(&m, Settings { logger_ignore_users: vec!["2".into()], ..Default::default() }));
         st.edits.insert("1".into(), vec!["one\ntwo".into(), "three".into()]);
-        let shown = |inline_edits| { let mut m = m.clone(); decorate(&mut m, &Settings { inline_edits, ..Default::default() }, &st); m["content"].clone() };
+        let mut shown = |inline_edits| { let mut m = m.clone(); decorate(&mut m, &Settings { inline_edits, ..Default::default() }, &mut st); m["content"].clone() };
         assert_eq!((shown(true), shown(false)), (json!("-# one\n-# two (edited)\n-# three (edited)\na"), json!("a")));
     }
     #[test]
@@ -289,15 +310,15 @@ mod tests {
         assert!(c.starts_with("original\n-# ") && c.matches("deleted").count() == 1);
         // In red, there's no note, as long as Discord really has the code for it.
         let red = Settings::default();
-        let shown = |s: &Settings, st: &State| { let mut m = msg(100, "original", false); decorate(&mut m, s, st); m["content"].as_str().unwrap().contains("deleted") };
-        assert!(shown(&red, &st));
+        let shown = |s: &Settings, st: &mut State| { let mut m = msg(100, "original", false); decorate(&mut m, s, st); m["content"].as_str().unwrap().contains("deleted") };
+        assert!(shown(&red, &mut st));
         st.red = true;
-        assert!(!shown(&red, &st) && shown(&Settings { delete_style: "cutecord".into(), ..Default::default() }, &st));
+        assert!(!shown(&red, &mut st) && shown(&Settings { delete_style: "cutecord".into(), ..Default::default() }, &mut st));
         // Discord only draws a message again if it's different, also when its highlight goes.
-        let text = |st: &State| { let mut m = msg(100, "original", false); decorate(&mut m, &red, st); m["content"].as_str().unwrap().to_string() };
-        assert_eq!(text(&st), "original ");
+        let text = |st: &mut State| { let mut m = msg(100, "original", false); decorate(&mut m, &red, st); m["content"].as_str().unwrap().to_string() };
+        assert_eq!(text(&mut st), "original ");
         st.plain.insert("100".into());
-        assert_eq!(text(&st), "original");
+        assert_eq!(text(&mut st), "original");
         assert!(dismiss("100", &mut st) && st.plain.is_empty());
     }
     #[test]
@@ -322,15 +343,41 @@ mod tests {
     fn old_versions_look_like_vencords() {
         let (mut s, mut st) = (Settings::default(), State { dimmed: true, ..Default::default() });
         for (i, t) in ["one\n\n# two", "```rs\nlet a;\n\nb\n```", "x ```a``` y\nz", "``` open\nb", "now"].iter().enumerate() { incoming(&mut msg(1, t, i > 0), &s, &mut st); }
-        let text = |s: &Settings, st: &State| { let mut m = msg(1, "now", true); decorate(&mut m, s, st); m["content"].as_str().unwrap().replace(MARK, "~") };
-        assert_eq!(text(&s, &st), "-# ~one\n-# ~# two (edited)\n```rs\nlet a;\n\nb\n```\n-# ~(edited)\nx ```a``` y\n-# ~z (edited)\n-# ~``` open\n-# ~b (edited)\nnow");
+        let text = |s: &Settings, st: &mut State| { let mut m = msg(1, "now", true); decorate(&mut m, s, st); m["content"].as_str().unwrap().replace(MARK, "~") };
+        assert_eq!(text(&s, &mut st), "-# ~one\n-# ~# two (edited)\n```rs\nlet a;\n\nb\n```\n-# ~(edited)\nx ```a``` y\n-# ~z (edited)\n-# ~``` open\n-# ~b (edited)\nnow");
         s.delete_style = "cutecord".into();
-        assert!(!text(&s, &st).contains('~'));
+        assert!(!text(&s, &mut st).contains('~'));
         (s.delete_style, st.dimmed) = ("text".into(), false);
-        assert!(!text(&s, &st).contains('~'));
+        assert!(!text(&s, &mut st).contains('~'));
     }
     #[test]
-    fn own_edits_are_left_alone() {
+    fn own_edits_are_logged_and_only_the_look_changes() {
+        let (mut s, mut st) = (Settings::default(), State { me: "2".into(), dimmed: true, red: true, texts: shown::tests::here(), ..Default::default() });
+        let see = |m: Value, s: &Settings, st: &mut State| { let mut m = m; m["timestamp"] = "2026-01-02T03:04:05.678000+00:00".into(); incoming(&mut m, s, st); (m["content"].as_str().unwrap().to_string(), m["timestamp"].as_str().unwrap()[20..26].to_string(), shown::tests::drawn(&st.texts, m["id"].as_str().unwrap().parse().unwrap()).unwrap_or_default().replace(MARK, "~")) };
+        let is = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(see(msg(1, "a", false), &s, &mut st), is("a", "678000", ""));
+        // Discord keeps the real text, also in the edit box, and draws the other.
+        for _ in 0..2 { assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "678001", "-# ~a (edited)\nb")) }
+        // Deleting it, taking the highlight off, and forgetting all that make it look different each time.
+        deleted(&json!({ "id": "1", "channel_id": "9" }), &s, &mut st);
+        assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "678002", "-# ~a (edited)\nb "));
+        st.plain.insert("1".into());
+        assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "678003", "-# ~a (edited)\nb"));
+        dismiss("1", &mut st);
+        assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "678004", ""));
+        // Files an edit took away are only here.
+        let with = |files: &[&str]| { let mut m = msg(5, "x", true); m["attachments"] = files.iter().map(|f| json!({ "id": f, "filename": f })).collect(); m };
+        see(with(&["p", "q"]), &s, &mut st);
+        assert_eq!(see(with(&["q"]), &s, &mut st), is("x", "678001", "-# p (deleted)\nx"));
+        let mut b = json!({ "content": "y", "attachments": [{ "id": "q" }, { "id": "p" }] });
+        without_lost(&mut b, "5", &st);
+        assert_eq!(b["attachments"], json!([{ "id": "q" }]));
+        s.logger_ignore_self = true;
+        see(msg(3, "a", false), &s, &mut st);
+        assert_eq!(see(msg(3, "b", true), &s, &mut st), is("b", "678000", ""));
+    }
+    #[test]
+    fn own_edits_are_left_alone_without_the_code_for_it() {
         let (s, mut st) = (Settings::default(), State { me: "2".into(), ..Default::default() });
         incoming(&mut msg(1, "a", false), &s, &mut st);
         let mut e = msg(1, "b", true);
