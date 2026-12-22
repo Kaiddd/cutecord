@@ -18,8 +18,9 @@ const NEAR: usize = 64;
 const HASH: u64 = 0x9E37_79B9_7F4A_7C15;
 
 // Everything here ends in a jump to Discord's function with its arguments as they were, except for the colour.
-// The slots: the shared memory, then Discord's functions in the order they're used here, then where the id is in a
-// user, and which kind of text colour is one of your own.
+// The slots: the shared memory, then Discord's functions in the order they're used here, then what makes the colours
+// of a role's mention in the message box, what makes a colour for that, where the id is in a user, and which kind of
+// text colour is one of your own.
 core::arch::global_asm!(r#"
 .globl cc_role
 .globl cc_role_voter
@@ -32,6 +33,8 @@ core::arch::global_asm!(r#"
 .globl cc_role_header_color
 .globl cc_role_mention_back
 .globl cc_role_mention_color
+.globl cc_role_box
+.globl cc_role_box_hovered
 .globl cc_role_slots
 .globl cc_role_end
 .p2align 4
@@ -44,7 +47,7 @@ cc_role_voter:
     jmp 2f
 // (.., the user's data, whether there's a server, server)
 cc_role_reactor:
-    mov rax, [rip+cc_role_slots+88]
+    mov rax, [rip+cc_role_slots+120]
     mov rax, [rdx+rax]
     lea r10, [rip+cc_role_slots+16]
     mov r11d, 3
@@ -100,7 +103,7 @@ cc_role_reactor_text:
     pop r10
     je 3f
     mov r8d, eax
-    mov edx, [rip+cc_role_slots+96]
+    mov edx, [rip+cc_role_slots+128]
 3:  jmp [r10]
 // (.., colour)
 cc_role_voice_color:
@@ -121,6 +124,42 @@ cc_role_mention_color:
     call 5f
     cmovne edx, eax
     jmp [rip+cc_role_slots+80]
+// In the message box: (what's to have the colours of the mention of r12, app). Discord has other colours for one that's
+// pointed at. With a colour, it's made by what does it for roles: (.., whether there's a colour and which, pointed at, app).
+cc_role_box:
+    xor r8d, r8d
+    lea r9, [rip+cc_role_slots+88]
+    jmp 2f
+cc_role_box_hovered:
+    mov r8d, 1
+    lea r9, [rip+cc_role_slots+96]
+2:  xor eax, eax
+    mov r10, [rip+cc_role_slots]
+    cmp byte ptr [r10], 0
+    je 3f
+    cmp qword ptr [r10+8], 0
+    je 3f
+    movabs rax, 0x9E3779B97F4A7C15
+    imul rax, r12
+    xor rax, [r10+8]
+    call 7f
+    jne 4f
+3:  jmp [r9]
+4:  sub rsp, 0x58
+    mov [rsp+0x40], rcx
+    mov [rsp+0x48], rdx
+    mov [rsp+0x50], r8
+    mov dword ptr [rsp+0x20], 1
+    lea rcx, [rsp+0x24]
+    mov edx, eax
+    call [rip+cc_role_slots+112]
+    mov rcx, [rsp+0x40]
+    lea rdx, [rsp+0x20]
+    mov r8, [rsp+0x50]
+    mov r9, [rsp+0x48]
+    call [rip+cc_role_slots+104]
+    add rsp, 0x58
+    ret
 // The colour (eax, not zero if there is one) of the mention in r12.
 5:  xor eax, eax
     cmp qword ptr [r12+16], 6
@@ -168,24 +207,26 @@ cc_role_mention_color:
 4:  test eax, eax
     ret
 .p2align 3
-cc_role_slots: .fill 13, 8, 0
+cc_role_slots: .fill 17, 8, 0
 cc_role_end:
 "#);
 extern "C" {
     fn cc_role(); fn cc_role_voter(); fn cc_role_reactor(); fn cc_role_voice(); fn cc_role_header(); fn cc_role_voter_text(); fn cc_role_reactor_text();
-    fn cc_role_voice_color(); fn cc_role_header_color(); fn cc_role_mention_back(); fn cc_role_mention_color();
+    fn cc_role_voice_color(); fn cc_role_header_color(); fn cc_role_mention_back(); fn cc_role_mention_color(); fn cc_role_box(); fn cc_role_box_hovered();
     static cc_role_slots: u8; static cc_role_end: u8;
 }
 /// Our code by the slot of the function of Discord's it ends in.
-const PARTS: [unsafe extern "C" fn(); 10] = [cc_role_voter, cc_role_reactor, cc_role_voice, cc_role_header, cc_role_voter_text, cc_role_reactor_text, cc_role_voice_color, cc_role_header_color, cc_role_mention_back, cc_role_mention_color];
-const ID: usize = 11;
-const OWN: usize = 12;
+const PARTS: [unsafe extern "C" fn(); 12] = [cc_role_voter, cc_role_reactor, cc_role_voice, cc_role_header, cc_role_voter_text, cc_role_reactor_text, cc_role_voice_color, cc_role_header_color, cc_role_mention_back, cc_role_mention_color, cc_role_box, cc_role_box_hovered];
+const ROLE: usize = 13;
+const COLOR: usize = 14;
+const ID: usize = 15;
+const OWN: usize = 16;
 
 fn at(p: *const u8) -> usize { p as usize - cc_role as *const () as usize }
 fn code() -> (Vec<u8>, usize) { unsafe { (std::slice::from_raw_parts(cc_role as *const () as *const u8, at(&raw const cc_role_end)).to_vec(), at(&raw const cc_role_slots)) } }
 
-/// What was found for one place: the calls (which part of ours, where the call is) and numbers for the slots.
-type Place = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+/// What was found for one place: the calls (which part of ours, where the call is), numbers for the slots, and functions for them.
+type Place = (Vec<(usize, usize)>, Vec<(usize, usize)>, Vec<(usize, usize)>);
 
 struct Look<'a> { pe: &'a Pe }
 impl<'a> Look<'a> {
@@ -225,7 +266,7 @@ impl<'a> Look<'a> {
         // mov rdx, user; mov r8, r14; mov r9, rdi: the name in the server; then a text with style 18 and no colour
         let who = self.call(&fs, r"\x4c\x89\xe2\x4d\x89\xf0(?:\x48\x8b\xbd....)?\x49\x89\xf9", "names of voters")?;
         let text = self.call(&[self.pe.function_start(who)?], r"\x66\xb9\x12\x00\x31\xd2\x49\x89.", "texts of voters")?;
-        Ok((vec![(0, who), (4, text)], vec![(OWN, self.own(self.target(text)?)?)]))
+        Ok((vec![(0, who), (4, text)], vec![(OWN, self.own(self.target(text)?)?)], vec![]))
     }
     /// Who reacted.
     fn reactors(&self) -> Result<Place> {
@@ -238,7 +279,7 @@ impl<'a> Look<'a> {
         // It may go through a function that's only a jump.
         let mut to = self.target(text)?;
         if self.pe.bytes(to, 1) == Some(&[0xe9]) { to = self.target(to)? }
-        Ok((vec![(1, who), (5, text)], vec![(ID, id as usize), (OWN, self.own(to)?)]))
+        Ok((vec![(1, who), (5, text)], vec![(ID, id as usize), (OWN, self.own(to)?)], vec![]))
     }
     /// People in voice in the channel list.
     fn voice(&self) -> Result<Place> {
@@ -248,7 +289,7 @@ impl<'a> Look<'a> {
         if number(g[1]) != number(g[0]) + 8 { bail!("other members in voice") }
         // lea rcx, [r13 + ..]; add rcx, a colour of somebody speaking; jmp; the same for others; mov edx, [rcx]; mov rcx, rax
         let color = self.call(&self.pe.users_of(b"vu-username-text")?, r"\x48\x81\xc1....\xeb.\x49\x8d\x4d.\x48\x81\xc1....\x8b\x11(?:\xc6\x85....\x01)?\x48\x89\xc1", "colours in voice")?;
-        Ok((vec![(2, end - 1), (6, color)], vec![]))
+        Ok((vec![(2, end - 1), (6, color)], vec![], vec![]))
     }
     /// The names of roles in the member list.
     fn headers(&self) -> Result<Place> {
@@ -260,7 +301,7 @@ impl<'a> Look<'a> {
         // mov eax, [rax + colour]; mov [rbp + s], eax; and mov rcx, rax; mov edx, [rbp + s]
         let s = self.one(&fs, r"\x8b\x80....\x89\x45(.)\x89\x45.", "colours of roles")?.1[0][0];
         let color = self.call(&fs, &format!(r"\x48\x89\xc1\x8b\x55\x{s:02x}"), "colours of roles")?;
-        Ok((vec![(3, who), (7, color)], vec![]))
+        Ok((vec![(3, who), (7, color)], vec![], vec![]))
     }
     /// Mentions in messages.
     fn mentions(&self) -> Result<Place> {
@@ -275,7 +316,27 @@ impl<'a> Look<'a> {
         let (at, g) = self.one(&[f], r"\x48\x83\xe8\x02\xb9\x07\x00\x00\x00\x48\x0f\x42\xc1\x48\x83\xf8\x04\x0f\x84(....)", "kinds of mentions")?;
         let user = self.pe.bytes(at.wrapping_add(number(g[0]) as i32 as isize as usize), 0x20).context("no code")?;
         if memchr::memmem::find(user, &[0x49, 0x8b, 0x74, 0x24, 0x18]).is_none() { bail!("other mentions") }
-        Ok((vec![(8, back), (9, end - 1)], vec![]))
+        Ok((vec![(8, back), (9, end - 1)], vec![], vec![]))
+    }
+    /// People mentioned in the message box. Discord has their roles' mentions in colour there already.
+    fn written(&self) -> Result<Place> {
+        let fs = self.pe.users_of(b"text-area-user-mention")?;
+        // lea rcx, [..]; (mov r14, [app];) mov rdx, r14; call; the same again for one that's pointed at; .. mov rcx, r12; mov rdx, rbx; mov r8, r13: whose it is
+        let re = r"\x48\x8d\x8d....(?:\x4c\x8b\xb5....)?\x4c\x89\xf2(\xe8....)(?:\x90)?(?:\x88\x9d....)*\x48\x8d\x8d....\x4c\x89\xf2\xe8....(?:\x90)?.{40,300}?\x4c\x89\xe1\x48\x89\xda\x4d\x89\xe8";
+        let whole = self.one(&fs, &format!("({re})"), "people in the message box")?;
+        let from = whole.0 - whole.1[0].len();
+        let calls: Vec<usize> = Regex::new(r"(?s-u)\x4c\x89\xf2\xe8")?.find_iter(whole.1[0]).map(|m| from + m.end() - 1).take(2).collect();
+        let [plain, hovered] = calls[..] else { bail!("people in the message box look different") };
+        let (a, b) = (self.target(plain)?, self.target(hovered)?);
+        let users = |f: usize| -> Result<HashSet<usize>> { self.pe.callers(f)?.into_iter().map(|c| self.pe.function_start(c)).collect() };
+        // cmp dword [rdx], 1; jne; movups xmm0, [rdx + 4]: takes a role's colour, and calls both of these without one
+        let is = Regex::new(r"(?s-u)\x83\x3a\x01\x75.\x0f\x10\x42\x04")?;
+        let mut role = users(a)?.intersection(&users(b)?).copied().collect::<Vec<_>>();
+        role.retain(|f| self.body(*f).is_ok_and(|(_, d)| d.len() < 0x80 && is.is_match(d)));
+        let [role] = role[..] else { bail!("found {} kinds of roles in the message box", role.len()) };
+        // mov edx, [rax + colour]; lea rcx, [rsp + ..]; call
+        let color = self.target(self.call(&[a], r"\x8b\x90....\x48\x8d\x4c\x24.", "colours in the message box")?)?;
+        Ok((vec![(10, plain), (11, hovered)], vec![], vec![(ROLE, role), (COLOR, color)]))
     }
 }
 fn number(b: &[u8]) -> usize { u32::from_le_bytes(b.try_into().unwrap()) as usize }
@@ -283,15 +344,18 @@ fn number(b: &[u8]) -> usize { u32::from_le_bytes(b.try_into().unwrap()) as usiz
 /// The places that were found, or why each of them wasn't.
 fn places(pe: &Pe) -> Vec<(&'static str, Result<Place>)> {
     let l = Look { pe };
-    vec![("mentions", l.mentions()), ("member list", l.headers()), ("voice", l.voice()), ("reactors", l.reactors()), ("poll results", l.voters())]
+    vec![("mentions", l.mentions()), ("mentions in the message box", l.written()), ("member list", l.headers()), ("voice", l.voice()), ("reactors", l.reactors()), ("poll results", l.voters())]
 }
 /// One missing place doesn't turn off the others.
 pub fn find(pe: &Pe) -> Result<Extension> {
     let (mut code, slots) = code();
     let (mut functions, mut calls, mut missing) = (vec![], vec![], vec![]);
     for (name, p) in places(pe) {
-        let (c, n) = match p { Ok(x) => x, Err(e) => { eprintln!("skipped: role colours, {name}: {e:#}"); missing.push(format!("{name}: {e:#}")); continue } };
+        // Not seen working in a client yet.
+        if name == "mentions in the message box" && !crate::safe::allowed() { eprintln!("skipped: role colours, {name}: {}", crate::safe::WHY); continue }
+        let (c, n, f) = match p { Ok(x) => x, Err(e) => { eprintln!("skipped: role colours, {name}: {e:#}"); missing.push(format!("{name}: {e:#}")); continue } };
         for (slot, n) in n { code[slots + slot * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes()) }
+        functions.extend(f.into_iter().map(|(slot, f)| (slots + slot * 8, f)));
         for (part, call) in c {
             functions.push((slots + 8 + part * 8, Look { pe }.target(call)?));
             calls.push((Patch { what: "role colours".into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("code")?.into(), new: vec![] }, at(PARTS[part] as *const () as _)));
@@ -388,7 +452,7 @@ mod tests {
         fn new(room: &[u64]) -> Self {
             use windows_sys::Win32::System::Memory::*;
             let (mut c, slots) = code();
-            let mut n = [cc_role_test as *const () as u64; 13];
+            let mut n = [cc_role_test as *const () as u64; 17];
             (n[0], n[ID], n[OWN]) = (room.as_ptr() as u64, 16, 10);
             for (i, n) in n.iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&n.to_le_bytes()) }
             unsafe {
@@ -457,6 +521,12 @@ mod tests {
             (room[0], room[1]) = (on, guild);
             let x = Code::new(&room);
             for part in [8, 9] { assert_eq!(x.run(part, [1, 9, 3, 4, 5], mention.as_ptr()), [1, want, 3, 4, 5]) }
+            // In the message box r12 is the person, and Discord's function for roles gets the colour in memory.
+            for part in [10, 11] {
+                let a = x.run(part, [1, 9, 3, 4, 5], 5 as *const u64);
+                if on == 1 && guild == G { assert_eq!((a[0], a[2], a[3]), (1, part as u64 - 10, 9)); assert!(a[1] > 0x10000) } else { assert_eq!(a[..2], [1, 9]) }
+                assert_eq!(x.run(part, [1, 9, 3, 4, 5], 6 as *const u64)[..2], [1, 9]);
+            }
         }
     }
     #[test]
@@ -493,8 +563,8 @@ mod tests {
         let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
         let pe = Pe::open(std::path::Path::new(&p)).unwrap();
         for (name, x) in places(&pe) {
-            let (calls, numbers) = x.unwrap_or_else(|e| panic!("{name}: {e:#}"));
-            println!("{name}: {:x?} {numbers:x?}", calls.iter().map(|(p, c)| (*p, *c, Look { pe: &pe }.target(*c).unwrap())).collect::<Vec<_>>());
+            let (calls, numbers, functions) = x.unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            println!("{name}: {:x?} {numbers:x?} {functions:x?}", calls.iter().map(|(p, c)| (*p, *c, Look { pe: &pe }.target(*c).unwrap())).collect::<Vec<_>>());
         }
         find(&pe).unwrap().place(pe.base, pe.base + 0x3000_0000).unwrap();
     }
