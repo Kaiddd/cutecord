@@ -1,6 +1,6 @@
 //! Starts Discord suspended, applies the verified patches in memory, and resumes it.
 //! Files on disk are never modified, so Discord's updater and code signature are unaffected.
-use crate::scan::Patch;
+use crate::{scan::Patch, sidebar::Extension};
 use anyhow::{bail, Context, Result};
 use std::{ffi::c_void, os::windows::process::CommandExt, os::windows::io::AsRawHandle, path::Path, process::{Child, Command}};
 use windows_sys::Win32::{
@@ -8,7 +8,7 @@ use windows_sys::Win32::{
     System::{
         Diagnostics::{Debug::{FlushInstructionCache, ReadProcessMemory, WriteProcessMemory},
             ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32}},
-        Memory::{VirtualProtectEx, PAGE_EXECUTE_READWRITE},
+        Memory::{VirtualAllocEx, VirtualProtectEx, MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READWRITE},
         ProcessStatus::{K32EnumProcessModulesEx, K32GetModuleBaseNameW, LIST_MODULES_64BIT},
         Threading::{GetExitCodeProcess, OpenProcess, OpenThread, ResumeThread, CREATE_SUSPENDED, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE, THREAD_SUSPEND_RESUME},
     },
@@ -43,6 +43,27 @@ fn apply(h: *mut c_void, base: usize, p: &Patch) -> Result<()> {
         Ok(())
     }
 }
+
+/// Puts cutecord's settings section next to Discord's code. Everything is checked before anything
+/// changes, so when this fails Discord is as it was.
+fn extend(h: *mut c_void, base: usize, x: &Extension) -> Result<()> {
+    unsafe {
+        // Discord's code reaches 2 GB in each direction; the image itself is well below that.
+        let at = (1..0x6000).map(|i| VirtualAllocEx(h, (base + i * 0x10000) as _, x.len(), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)).find(|p| !p.is_null()).context("settings section: no free memory near Discord's code")?;
+        let (blob, patches) = x.place(base, at as usize)?;
+        for p in &patches {
+            let mut cur = vec![0u8; p.old.len()];
+            if ReadProcessMemory(h, (base + p.rva) as _, cur.as_mut_ptr() as _, cur.len(), std::ptr::null_mut()) == 0 || cur != p.old { bail!("settings section: memory doesn't match the file") }
+        }
+        let mut prot = 0;
+        if WriteProcessMemory(h, at, blob.as_ptr() as _, blob.len(), std::ptr::null_mut()) == 0 || VirtualProtectEx(h, at, blob.len(), PAGE_EXECUTE_READ, &mut prot) == 0 { bail!("settings section: writing it failed") }
+        patches.iter().try_for_each(|p| apply(h, base, p)).map_err(|e| e.context(Half))
+    }
+}
+/// Some of the section's patches are in and some aren't: Discord must not run like that.
+#[derive(Debug)]
+struct Half;
+impl std::fmt::Display for Half { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("settings section: only partly written") } }
 
 /// The patches belong to a DLL that Discord loads later: wait for it, then apply them.
 pub fn patch_module(pid: u32, dll: String, patches: Vec<Patch>) {
@@ -93,13 +114,16 @@ fn resume(pid: u32) -> Result<()> {
     }
 }
 
-pub fn start(exe: &Path, args: &[String], env: &[(String, String)], patches: &[Patch]) -> Result<Child> {
+pub fn start(exe: &Path, args: &[String], env: &[(String, String)], patches: &[Patch], section: Option<&Extension>) -> Result<Child> {
     // Discord writes its own logs; its output stays out of cutecord's, except in tests.
     let out = || if std::env::var_os("CUTECORD_SANDBOX").is_some() { std::process::Stdio::inherit() } else { std::process::Stdio::null() };
     let mut child = Command::new(exe).stdout(out()).stderr(out()).args(args).envs(env.iter().cloned()).current_dir(exe.parent().context("exe has no folder")?)
         .creation_flags(CREATE_SUSPENDED).spawn().context("starting Discord")?;
     let h = child.as_raw_handle() as *mut c_void;
-    let r = image_base(h).and_then(|b| patches.iter().try_for_each(|p| apply(h, b, p))).and_then(|_| resume(child.id()));
+    let r = image_base(h).and_then(|b| {
+        patches.iter().try_for_each(|p| apply(h, b, p))?;
+        match section.map(|x| extend(h, b, x)) { Some(Err(e)) if e.is::<Half>() => Err(e), Some(Err(e)) => { eprintln!("skipped: {e:#}"); Ok(()) } _ => Ok(()) }
+    }).and_then(|_| resume(child.id()));
     if let Err(e) = r { let _ = child.kill(); return Err(e) }
     Ok(child)
 }

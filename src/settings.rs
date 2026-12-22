@@ -39,10 +39,10 @@ plugins! {
     sort_friend_requests, "SortFriendRequests", "People", true, "Newest friend requests first";
     disable_call_idle, "DisableCallIdle", "App", true, "Don't get kicked out of a call for being alone in it (after a restart)";
     no_track, "NoTrack", "App", true, "Block analytics, metrics and crash uploads";
-    phoenix_access, "PhoenixAccess", "App", true, "Open the native client on accounts outside its rollout (no change if yours is in it)";
-    experiments, "Experiments", "App", true, "Unlock Discord's experiment and developer pages. This page is among them; /cutecord works without it";
+    phoenix_access, "PhoenixAccess", "Client", true, "Open the native client on accounts outside its rollout (no change if yours is in it)";
+    experiments, "Experiments", "App", true, "Unlock Discord's own experiment and developer pages";
     loading_quotes, "LoadingQuotes", "App", true, "Cuter loading lines (after a restart)";
-    disable_hardware_acceleration, "DisableHardwareAcceleration", "App", false, "Decode videos and screenshares on the CPU (after a restart)";
+    disable_hardware_acceleration, "DisableHardwareAcceleration", "Client", false, "Decode videos and screenshares on the CPU (after a restart)";
 }
 
 /// Switches that belong to a plugin: (id, plugin, name, description)
@@ -97,6 +97,12 @@ impl Settings {
     fn option_mut(&mut self, id: &str) -> Option<&mut bool> { Some(match id { "logger_ignore_bots" => &mut self.logger_ignore_bots, "logger_ignore_self" => &mut self.logger_ignore_self, _ => return None }) }
     pub fn option(&self, id: &str) -> bool { self.clone().option_mut(id).is_some_and(|b| *b) }
     pub fn set_option(&mut self, id: &str, on: bool) { if let Some(b) = self.option_mut(id) { *b = on } }
+    /// Replaces everything with a file made by Export.
+    pub fn import(text: &str) -> anyhow::Result<Self> {
+        let t: toml::Table = text.parse()?;
+        if !t.contains_key("plugins") { anyhow::bail!("this isn't a cutecord settings file") }
+        Ok(toml::from_str(text)?)
+    }
     pub fn load() -> Self {
         let p = dir().join("settings.toml");
         match std::fs::read_to_string(&p) {
@@ -129,11 +135,17 @@ mod tests {
         assert!(!s.plugins.message_logger && s.plugins.no_track);
     }
     #[test]
+    fn import_only_takes_our_files() {
+        assert!(Settings::import("a = 1").is_err() && Settings::import("not toml").is_err());
+        assert!(!Settings::import("[plugins]\nno_track = false").unwrap().plugins.no_track);
+    }
+    #[test]
     fn every_option_exists() {
         for (o, p, ..) in OPTIONS { let mut s = Settings::default(); s.set_option(o, true); assert!(s.option(o) && s.plugins.get(p).is_some(), "{o}") }
     }
     #[test]
-    fn groups_fit_in_one_select_menu() {
+    fn groups_fit_in_one_message() {
+        assert!(PLUGINS.iter().map(|p| p.2).collect::<std::collections::HashSet<_>>().len() <= 5);
         for (_, _, g, d) in PLUGINS { assert!(PLUGINS.iter().filter(|p| p.2 == *g).count() <= 25 && d.len() <= 100) }
     }
 }

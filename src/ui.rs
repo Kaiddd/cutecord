@@ -6,8 +6,10 @@ use crate::{page, proxy::App};
 use std::{cell::RefCell, sync::{atomic::Ordering, mpsc::{channel, Receiver, RecvTimeoutError, Sender}, Arc}, time::{Duration, Instant}};
 use windows::{core::*, Win32::{Foundation::*, System::{Com::*, Threading::GetCurrentThreadId, Variant::VARIANT}, UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
 
-const SHOW: u32 = WM_APP + 1;
-const HIDE: u32 = WM_APP + 2;
+const HIDE: u32 = WM_APP + 1;
+/// One message per page: `SHOW + n`.
+const SHOW: u32 = WM_APP + 2;
+const SHOW_LAST: u32 = SHOW + crate::sidebar::ENTRIES.len() as u32 - 1;
 
 struct Click { at: POINT, when: Instant, backspace: bool }
 
@@ -64,10 +66,10 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             match m.message {
-                SHOW if m.hwnd.is_invalid() => {
+                SHOW..=SHOW_LAST if m.hwnd.is_invalid() => {
                     let (w, l) = (m.wParam.0 as u64, m.lParam.0 as u64);
                     let r = RECT { left: w as u32 as i32, top: (w >> 32) as i32, right: l as u32 as i32, bottom: (l >> 32) as i32 };
-                    if let Some(Err(e)) = page::with(|p| p.show(r)) { eprintln!("settings page: {e}") }
+                    if let Some(Err(e)) = page::with(|p| p.show((m.message - SHOW) as usize, r)) { eprintln!("settings page: {e}") }
                 }
                 HIDE if m.hwnd.is_invalid() => { page::with(|p| p.hide()); }
                 WM_TIMER if m.hwnd.is_invalid() => if !IsWindow(Some(hwnd)).as_bool() || app.pid.load(Ordering::Relaxed) != pid { break },
@@ -82,24 +84,30 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
     Ok(())
 }
 
-struct Tree { uia: IUIAutomation, root: IUIAutomationElement }
+struct Tree { hwnd: HWND, uia: IUIAutomation, root: IUIAutomationElement }
 impl Tree {
     fn of(&self, t: UIA_CONTROLTYPE_ID) -> Option<IUIAutomationCondition> { unsafe { self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(t.0)).ok() } }
     fn by_id(&self, id: &str) -> Option<IUIAutomationElement> {
         unsafe { self.root.FindFirst(TreeScope_Descendants, &self.uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(BSTR::from(id))).ok()?).ok() }
     }
-    /// Where the settings content is, if our tab is the open one.
-    fn page(&self) -> Option<RECT> {
+    /// Which of our pages is open, and where its content goes.
+    fn page(&self) -> Option<(usize, RECT)> {
         unsafe {
             let title = self.by_id("settings-page-title")?;
-            if title.CurrentName().ok()?.to_string().trim() != page::TAB { return None }
+            let name = title.CurrentName().ok()?.to_string();
+            let tab = crate::sidebar::ENTRIES.iter().position(|e| e.0 == name.trim())?;
+            let t = title.CurrentBoundingRectangle().ok()?;
             // The settings card, then the largest pane in it: the part next to the sidebar.
             let walk = self.uia.ControlViewWalker().ok()?;
             let mut card = title;
             while card.CurrentControlType().ok()? != UIA_WindowControlTypeId { card = walk.GetParentElement(&card).ok()? }
+            let c = card.CurrentBoundingRectangle().ok()?;
             let panes = card.FindAll(TreeScope_Descendants, &self.of(UIA_PaneControlTypeId)?).ok()?;
             (0..panes.Length().ok()?).filter_map(|i| panes.GetElement(i).ok()?.CurrentBoundingRectangle().ok())
-                .filter(|r| r.right - r.left > 200 && r.bottom - r.top > 100).max_by_key(|r| (r.right - r.left) * (r.bottom - r.top))
+                .filter(|r| r.right - r.left > 200 && r.bottom - r.top > 100 && r.left > c.left + 100 && r.right > t.right).max_by_key(|r| (r.right - r.left) * (r.bottom - r.top))
+                // An empty page may have no pane. The title is centred in the bar above the content.
+                .or(Some(RECT { left: t.left - 17 * GetDpiForWindow(self.hwnd) as i32 / 96, top: t.top + t.bottom - c.top + 1, right: c.right, bottom: c.bottom }))
+                .map(|r| (tab, r))
         }
     }
     /// The message under a point, unless the click was on something of its own (a button, link, image or text field).
@@ -143,8 +151,8 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
         // Fetched anew each time: the client only builds its tree once somebody has asked for it.
-        let tree = || uia.ElementFromHandle(hwnd).ok().map(|root| Tree { uia: uia.clone(), root });
-        let (mut shown, mut until) = (None::<RECT>, Instant::now());
+        let tree = || uia.ElementFromHandle(hwnd).ok().map(|root| Tree { hwnd, uia: uia.clone(), root });
+        let (mut shown, mut until) = (None::<(usize, RECT)>, Instant::now());
         let mut last: Option<Click> = None;
         loop {
             // Idle unless the page is open or something was just clicked.
@@ -167,7 +175,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
             let now = if IsIconic(hwnd).as_bool() { None } else { tree().and_then(|t| t.page()) };
             if now != shown {
                 match now {
-                    Some(r) => { let _ = PostThreadMessageW(ui, SHOW, WPARAM((r.left as u32 as u64 | (r.top as u32 as u64) << 32) as usize), LPARAM((r.right as u32 as u64 | (r.bottom as u32 as u64) << 32) as isize)); }
+                    Some((n, r)) => { let _ = PostThreadMessageW(ui, SHOW + n as u32, WPARAM((r.left as u32 as u64 | (r.top as u32 as u64) << 32) as usize), LPARAM((r.right as u32 as u64 | (r.bottom as u32 as u64) << 32) as isize)); }
                     None => { let _ = PostThreadMessageW(ui, HIDE, WPARAM(0), LPARAM(0)); until = Instant::now() + Duration::from_millis(600) }
                 }
                 shown = now;

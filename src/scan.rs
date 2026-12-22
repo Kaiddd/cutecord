@@ -7,7 +7,8 @@ use std::path::Path;
 
 pub struct Section { pub name: String, pub rva: usize, pub vsize: usize, pub raw: usize, pub raw_size: usize }
 
-pub struct Pe { map: memmap2::Mmap, pub sections: Vec<Section> }
+pub struct Pe { map: memmap2::Mmap, pub sections: Vec<Section>, /// The address the file is written for.
+    pub base: usize }
 
 fn u16_at(d: &[u8], o: usize) -> Option<usize> { Some(u16::from_le_bytes(d.get(o..o + 2)?.try_into().ok()?) as usize) }
 fn u32_at(d: &[u8], o: usize) -> Option<usize> { Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?) as usize) }
@@ -32,10 +33,10 @@ impl Pe {
                     raw_size: u32_at(&map, h + 16)?, raw: u32_at(&map, h + 20)?,
                 })
             }).collect::<Option<Vec<_>>>()?;
-            Some(sections)
+            Some((sections, u64::from_le_bytes(map.get(pe + 48..pe + 56)?.try_into().ok()?) as usize))
         };
-        let sections = parse().context("not a 64-bit PE file")?;
-        Ok(Self { map, sections })
+        let (sections, base) = parse().context("not a 64-bit PE file")?;
+        Ok(Self { map, sections, base })
     }
 
     fn section(&self, name: &str) -> Result<(&Section, &[u8])> {
@@ -50,20 +51,43 @@ impl Pe {
     }
 
     /// `lea reg, [rip+x]` sites resolving to `target`.
-    pub fn lea_refs(&self, target: usize) -> Result<Vec<usize>> {
+    pub fn lea_refs(&self, target: usize) -> Result<Vec<usize>> { Ok(self.lea_refs_any(vec![target])?.into_iter().map(|r| r.0).collect()) }
+
+    /// The same for several targets at once: (site, target).
+    pub fn lea_refs_any(&self, mut targets: Vec<usize>) -> Result<Vec<(usize, usize)>> {
         let (s, d) = self.section(".text")?;
+        targets.sort_unstable();
+        let (Some(&lo), Some(&hi)) = (targets.first(), targets.last()) else { return Ok(vec![]) };
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
         let step = d.len().div_ceil(threads);
         let mut out = std::thread::scope(|sc| {
+            let targets = &targets;
             let hs: Vec<_> = (0..threads).map(|t| sc.spawn(move || {
                 let (a, b) = (t * step, ((t + 1) * step).min(d.len().saturating_sub(7)));
-                (a..b).filter(|&i| (d[i] & 0xfb) == 0x48 && d[i + 1] == 0x8d && d[i + 2] & 0xc7 == 5
-                    && (s.rva + i + 7) as i64 + i32::from_le_bytes(d[i + 3..i + 7].try_into().unwrap()) as i64 == target as i64)
-                    .map(|i| s.rva + i).collect::<Vec<_>>()
+                (a..b).filter(|&i| (d[i] & 0xfb) == 0x48 && d[i + 1] == 0x8d && d[i + 2] & 0xc7 == 5)
+                    .filter_map(|i| {
+                        let to = ((s.rva + i + 7) as i64 + i32::from_le_bytes(d[i + 3..i + 7].try_into().unwrap()) as i64) as usize;
+                        (to >= lo && to <= hi && targets.binary_search(&to).is_ok()).then_some((s.rva + i, to))
+                    }).collect::<Vec<_>>()
             })).collect();
             hs.into_iter().flat_map(|h| h.join().unwrap()).collect::<Vec<_>>()
         });
         out.sort_unstable();
+        Ok(out)
+    }
+
+    pub fn text_start(&self) -> Result<usize> { Ok(self.section(".text")?.0.rva) }
+
+    /// Lists of icon names, each in the order of the icon numbers.
+    pub fn icon_names(&self) -> Result<Vec<Vec<String>>> {
+        let (_, d) = self.section(".rdata")?;
+        let part = |b: u8| b == b' ' || b.is_ascii_alphanumeric();
+        let mut out: Vec<Vec<String>> = memchr::memmem::find_iter(d, b" PuzzlePiece ").map(|i| {
+            let a = d[..i].iter().rposition(|b| !part(*b)).map_or(0, |a| a + 1);
+            let b = d[i..].iter().position(|b| !part(*b)).map_or(d.len(), |b| i + b);
+            String::from_utf8_lossy(&d[a..b]).split(' ').map(Into::into).collect()
+        }).collect();
+        out.retain(|l| l.len() > 100);
         Ok(out)
     }
 
@@ -88,7 +112,7 @@ impl Pe {
     }
 
     /// The function part covering `rva`.
-    fn function_range(&self, rva: usize) -> Result<(usize, usize)> {
+    pub fn function_range(&self, rva: usize) -> Result<(usize, usize)> {
         let a = self.function_start(rva)?;
         let (_, d) = self.section(".pdata")?;
         let (mut lo, mut hi) = (0, d.len() / 12);
@@ -229,22 +253,6 @@ impl Pe {
             out.push(Patch { what: "loading line", rva: s.rva + a, old: text.into(), new });
         }
         if out.is_empty() { bail!("no loading lines found") }
-        Ok(out)
-    }
-
-    /// Discord's settings have a staff category with a "Build Overrides" page that is empty in release
-    /// builds. They become the "cutecord" category and its "Plugins" page.
-    pub fn settings_label_patches(&self) -> Result<Vec<Patch>> {
-        let (s, d) = self.section(".rdata")?;
-        let mut out = vec![];
-        for (old, before, new) in [("Staff Only", "USER_SETTINGS_STAFF_ONLY_SECTION", "cutecord"), ("Build Overrides", "", crate::page::TAB)] {
-            let find = [before, old].concat();
-            let hits: Vec<usize> = memchr::memmem::find_iter(d, find.as_bytes()).map(|i| i + before.len()).collect();
-            if hits.is_empty() || hits.len() > 8 { bail!("settings label {old:?}: found {} times", hits.len()) }
-            let mut n = new.as_bytes().to_vec();
-            n.resize(old.len(), b' ');
-            out.extend(hits.into_iter().map(|i| Patch { what: "settings label", rva: s.rva + i, old: old.into(), new: n.clone() }));
-        }
         Ok(out)
     }
 

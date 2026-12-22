@@ -17,13 +17,15 @@ pub struct App {
     clients: Mutex<HashMap<u64, UnboundedSender<Value>>>,
     pub key: String,
     pub port: u16,
-    /// Names of the rollout experiments in the installed client.
     /// The running Discord process, 0 when there is none.
     pub pid: AtomicU32,
     /// Set when the user asks for a restart on the settings page.
     pub restart: AtomicBool,
     rt: tokio::runtime::Handle,
+    /// Names of the rollout experiments in the installed client.
     pub rollout: RwLock<Vec<String>>,
+    /// Discord's version, and what was found in it.
+    pub report: RwLock<(String, crate::Report)>,
     api: String,
     gateway: String,
 }
@@ -36,6 +38,7 @@ impl App {
         Ok(Arc::new(Self {
             settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
+            report: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.

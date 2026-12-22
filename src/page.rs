@@ -1,19 +1,21 @@
-//! The "Plugins" page inside Discord's own settings.
+//! cutecord's pages inside Discord's own settings.
 //!
-//! The entry in the sidebar is Discord's; this draws the page that belongs to it, exactly over the
-//! settings content, in Discord's colours. It is a normal window owned by Discord's, on cutecord's
-//! side: nothing runs inside Discord.
+//! Discord draws the entries in the sidebar (see `sidebar.rs`); this draws the page that belongs to
+//! the open one, exactly over the empty settings content, in Discord's colours. It is a normal window
+//! owned by Discord's, on cutecord's side.
 use crate::{proxy::App, settings::{Settings, OPTIONS, PLUGINS}};
 use std::{cell::RefCell, sync::{atomic::Ordering, Arc}};
 use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::DXGI_FORMAT_UNKNOWN, Gdi::*},
     System::LibraryLoader::GetModuleHandleW, UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
 use windows_numerics::Vector2;
 
-/// The renamed tab. Must not be longer than "Build Overrides".
-pub const TAB: &str = "Plugins";
+/// Plugins that are about the client itself. They're on the first page, not under Plugins.
+const CLIENT: &str = "Client";
+/// Posted to the page when something outside of it changed what it shows.
+const REFRESH: u32 = WM_APP + 1;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Act { Plugin(&'static str), Option(&'static str), OpenFile, Restart }
+enum Act { Plugin(&'static str), Option(&'static str), OpenFile, OpenFolder, Restart, Export, Import, CopyReport }
 
 enum Kind { Text, Toggle(Act), Button(Act), Line }
 struct Item { kind: Kind, layout: Option<IDWriteTextLayout>, sub: Option<IDWriteTextLayout>, x: f32, y: f32, w: f32, h: f32, dim: bool }
@@ -23,7 +25,12 @@ pub struct Page {
     items: Vec<Item>, width: f32, height: f32, view: f32, scroll: f32, bg: [f32; 3], hover: Option<Act>, drag: Option<(f32, f32)>, scale: f32,
     /// Where the page sits relative to Discord's window, to follow it while it's dragged.
     offset: (i32, i32), rect: RECT, pub visible: bool,
+    /// Which of the pages in `sidebar::ENTRIES` this is.
+    tab: usize,
 }
+
+/// The result of the last export or import.
+static NOTE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 thread_local! { static PAGE: RefCell<Option<Page>> = const { RefCell::new(None) }; }
 pub fn with<T>(f: impl FnOnce(&mut Page) -> T) -> Option<T> { PAGE.with(|p| p.try_borrow_mut().ok().and_then(|mut p| p.as_mut().map(f))) }
@@ -37,10 +44,10 @@ pub fn create(app: Arc<App>, owner: HWND) -> Result<()> {
         let inst = GetModuleHandleW(None)?;
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: w!("cutecord"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
         RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("cutecord"), w!("cutecord plugins"), WS_POPUP, 0, 0, 10, 10, Some(owner), None, Some(inst.into()), None)?;
+        let hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("cutecord"), w!("cutecord settings"), WS_POPUP, 0, 0, 10, 10, Some(owner), None, Some(inst.into()), None)?;
         let page = Page {
             app, hwnd, owner, dw: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?, d2: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, rt: None,
-            items: vec![], width: 0., height: 0., view: 0., scroll: 0., bg: [0.125, 0.125, 0.141], hover: None, drag: None, scale: 1., offset: (0, 0), rect: RECT::default(), visible: false,
+            items: vec![], width: 0., height: 0., view: 0., scroll: 0., bg: [0.125, 0.125, 0.141], hover: None, drag: None, scale: 1., offset: (0, 0), rect: RECT::default(), visible: false, tab: 0,
         };
         PAGE.with(|p| *p.borrow_mut() = Some(page));
         Ok(())
@@ -59,10 +66,11 @@ impl Page {
             if c != CLR_INVALID { self.bg = [c & 255, c >> 8 & 255, c >> 16 & 255].map(|x| x as f32 / 255.) }
         }
     }
-    pub fn show(&mut self, r: RECT) -> Result<()> {
-        if self.visible && r == self.rect { return Ok(()) }
+    pub fn show(&mut self, tab: usize, r: RECT) -> Result<()> {
+        if self.visible && r == self.rect && tab == self.tab { return Ok(()) }
         unsafe {
-            if !self.visible { self.sample(r); self.scroll = 0.; }
+            if !self.visible { self.sample(r); }
+            if !self.visible || tab != self.tab { (self.scroll, self.hover, self.tab) = (0., None, tab); NOTE.lock().unwrap().clear(); }
             let mut o = RECT::default();
             GetWindowRect(self.owner, &mut o)?;
             (self.offset, self.rect) = ((r.left - o.left, r.top - o.top), r);
@@ -105,45 +113,45 @@ impl Page {
     fn build(&mut self, w: f32, view: f32) -> Result<()> {
         let s = self.app.s();
         let cw = 696f32.min(w - 48.);
-        let x = (w - cw) / 2.;
-        let mut y = 40.;
-        let mut v = vec![];
+        let mut b = Build { page: self, s: &s, x: (w - cw) / 2., y: 40., w: cw, items: vec![] };
         let on = PLUGINS.iter().filter(|p| s.plugins.get(p.0) == Some(true)).count();
-        let (l, h) = self.text("cutecord", 24., 600, cw)?;
-        v.push(Item { kind: Kind::Text, layout: Some(l), sub: None, x, y, w: cw, h, dim: false }); y += h + 6.;
-        let (l, h) = self.text(&format!("{on} of {} plugins are on. Changes apply right away unless a plugin says it needs a restart.", PLUGINS.len()), 14., 400, cw)?;
-        v.push(Item { kind: Kind::Text, layout: Some(l), sub: None, x, y, w: cw, h, dim: true }); y += h + 16.;
-        let mut bx = x;
-        for (t, a) in [("Open settings file", Act::OpenFile), ("Restart Discord", Act::Restart)] {
-            let (l, _) = self.text(t, 14., 500, 300.)?;
-            let mut m = DWRITE_TEXT_METRICS::default();
-            unsafe { l.GetMetrics(&mut m)? }
-            v.push(Item { kind: Kind::Button(a), layout: Some(l), sub: None, x: bx, y, w: m.width + 32., h: 36., dim: false });
-            bx += m.width + 44.;
-        }
-        y += 36. + 28.;
-        let mut group = "";
-        for (id, name, g, desc) in PLUGINS {
-            if *g != group {
-                if !group.is_empty() { y += 14. }
-                v.push(Item { kind: Kind::Line, layout: None, sub: None, x, y, w: cw, h: 1., dim: true }); y += 28.;
-                let (l, h) = self.text(g, 20., 600, cw)?;
-                v.push(Item { kind: Kind::Text, layout: Some(l), sub: None, x, y, w: cw, h, dim: false }); y += h + 12.;
-                group = g;
+        let (version, report) = self.app.report.read().unwrap().clone();
+        match self.tab {
+            0 => {
+                b.text("cutecord", 24., 600, false, 6.)?;
+                b.text(&format!("Version {} on Discord {version}. {on} of {} plugins are on.", env!("CARGO_PKG_VERSION"), PLUGINS.len()), 14., 400, true, 16.)?;
+                b.buttons(&[("Restart Discord", Act::Restart), ("Open settings file", Act::OpenFile), ("Open settings folder", Act::OpenFolder)])?;
+                b.heading("Client")?;
+                b.plugins(|g| g == CLIENT)?;
             }
-            let mut row = |act, name: &str, desc: &str, ind: f32| -> Result<()> {
-                let tw = cw - 72. - ind;
-                let (l, h1) = self.text(name, 16., 500, tw)?;
-                let (d, h2) = self.text(desc, 14., 400, tw)?;
-                let h = h1 + 2. + h2 + 20.;
-                v.push(Item { kind: Kind::Toggle(act), layout: Some(l), sub: Some(d), x: x + ind, y, w: cw - ind, h, dim: false });
-                y += h;
-                Ok(())
-            };
-            row(Act::Plugin(id), name, desc, 0.)?;
-            if s.plugins.get(id) == Some(true) { for (o, _, n, d) in OPTIONS.iter().filter(|o| o.1 == *id) { row(Act::Option(o), n, d, 24.)? } }
+            1 => {
+                b.text("Plugins", 24., 600, false, 6.)?;
+                b.text("Changes apply right away unless a plugin says it needs a restart.", 14., 400, true, 16.)?;
+                b.buttons(&[("Restart Discord", Act::Restart)])?;
+                let mut groups: Vec<&str> = vec![];
+                for p in PLUGINS { if p.2 != CLIENT && !groups.contains(&p.2) { groups.push(p.2) } }
+                for g in groups { b.heading(g)?; b.plugins(|x| x == g)?; }
+            }
+            2 => {
+                b.text("Backup & Restore", 24., 600, false, 6.)?;
+                b.text("Save your plugins, their options, TextReplace rules and loading quotes to a file, or load them from one. Importing replaces your current settings. Your login and saved messages are never part of it.", 14., 400, true, 16.)?;
+                b.buttons(&[("Export settings", Act::Export), ("Import settings", Act::Import)])?;
+                let note = NOTE.lock().unwrap().clone();
+                if !note.is_empty() { b.text(&note, 14., 500, false, 8.)?; }
+            }
+            _ => {
+                b.text("Patch Helper", 24., 600, false, 6.)?;
+                b.text(&format!("What cutecord looked for in Discord {version} when it started. If an update moves something, it's listed as missing here, and everything else keeps working."), 14., 400, true, 16.)?;
+                b.buttons(&[("Copy report", Act::CopyReport)])?;
+                b.line();
+                for (what, r) in &report {
+                    b.text(what, 16., 500, false, 2.)?;
+                    b.text(&match r { Ok(1) => "Found, 1 change".into(), Ok(n) => format!("Found, {n} changes"), Err(e) => format!("Missing: {e}") }, 14., 400, true, 18.)?;
+                }
+            }
         }
-        (self.items, self.width, self.height, self.view) = (v, w, y + 40., view);
+        let (items, y) = (b.items, b.y);
+        (self.items, self.width, self.height, self.view) = (items, w, y + 40., view);
         self.scroll = self.scroll.clamp(0., (self.height - view).max(0.));
         Ok(())
     }
@@ -212,6 +220,13 @@ impl Page {
                 let _ = self.build(self.width, self.view);
             }
             Act::OpenFile => crate::win::open(&crate::settings::dir().join("settings.toml")),
+            Act::OpenFolder => crate::win::open(&crate::settings::dir()),
+            Act::Export | Act::Import => transfer(self.app.clone(), self.owner, self.hwnd, a == Act::Export),
+            Act::CopyReport => {
+                let (version, report) = self.app.report.read().unwrap().clone();
+                let lines: Vec<String> = report.iter().map(|(w, r)| match r { Ok(n) => format!("{w}: {n}"), Err(e) => format!("{w}: missing ({e})") }).collect();
+                crate::win::copy(&format!("cutecord {} on Discord {version}\n{}", env!("CARGO_PKG_VERSION"), lines.join("\n")));
+            }
             Act::Restart => { self.hide(); self.app.restart.store(true, Ordering::Relaxed) }
         }
     }
@@ -220,6 +235,7 @@ impl Page {
         let (x, y) = ((lp.0 & 0xffff) as i16 as f32 / self.scale, (lp.0 >> 16 & 0xffff) as i16 as f32 / self.scale);
         match m {
             WM_PAINT => { let _ = self.draw(); unsafe { let _ = ValidateRect(Some(self.hwnd), None); } }
+            REFRESH => { let _ = self.build(self.width, self.view); let _ = self.draw(); }
             WM_MOUSEWHEEL => self.scroll_to(self.scroll - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 100.),
             WM_LBUTTONDOWN => match self.thumb() {
                 Some((_, h)) if x > self.width - 16. => { self.drag = Some((y, self.scroll)); let _ = h; unsafe { SetCapture(self.hwnd); } }
@@ -239,6 +255,77 @@ impl Page {
     }
 }
 
+/// Lays out one page from top to bottom.
+struct Build<'a> { page: &'a Page, s: &'a Settings, x: f32, y: f32, w: f32, items: Vec<Item> }
+impl Build<'_> {
+    fn text(&mut self, t: &str, size: f32, weight: i32, dim: bool, gap: f32) -> Result<()> {
+        let (l, h) = self.page.text(t, size, weight, self.w)?;
+        self.items.push(Item { kind: Kind::Text, layout: Some(l), sub: None, x: self.x, y: self.y, w: self.w, h, dim });
+        self.y += h + gap;
+        Ok(())
+    }
+    fn line(&mut self) { self.items.push(Item { kind: Kind::Line, layout: None, sub: None, x: self.x, y: self.y, w: self.w, h: 1., dim: true }); self.y += 28.; }
+    fn heading(&mut self, t: &str) -> Result<()> { self.line(); self.text(t, 20., 600, false, 12.) }
+    fn buttons(&mut self, b: &[(&str, Act)]) -> Result<()> {
+        let mut x = self.x;
+        for (t, a) in b {
+            let (l, _) = self.page.text(t, 14., 500, 300.)?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            unsafe { l.GetMetrics(&mut m)? }
+            if x > self.x && x + m.width + 32. > self.x + self.w { (x, self.y) = (self.x, self.y + 44.) }
+            self.items.push(Item { kind: Kind::Button(*a), layout: Some(l), sub: None, x, y: self.y, w: m.width + 32., h: 36., dim: false });
+            x += m.width + 44.;
+        }
+        self.y += 36. + 28.;
+        Ok(())
+    }
+    fn toggle(&mut self, act: Act, name: &str, desc: &str, indent: f32) -> Result<()> {
+        let tw = self.w - 72. - indent;
+        let ((l, h1), (d, h2)) = (self.page.text(name, 16., 500, tw)?, self.page.text(desc, 14., 400, tw)?);
+        let h = h1 + 2. + h2 + 20.;
+        self.items.push(Item { kind: Kind::Toggle(act), layout: Some(l), sub: Some(d), x: self.x + indent, y: self.y, w: self.w - indent, h, dim: false });
+        self.y += h;
+        Ok(())
+    }
+    fn plugins(&mut self, group: impl Fn(&str) -> bool) -> Result<()> {
+        for (id, name, _, desc) in PLUGINS.iter().filter(|p| group(p.2)) {
+            self.toggle(Act::Plugin(id), name, desc, 0.)?;
+            if self.s.plugins.get(id) == Some(true) { for (o, _, n, d) in OPTIONS.iter().filter(|o| o.1 == *id) { self.toggle(Act::Option(o), n, d, 24.)? } }
+        }
+        self.y += 14.;
+        Ok(())
+    }
+}
+
+/// Asks for a file and exports to or imports from it, on its own thread: a dialog must not hold up the page.
+fn transfer(app: Arc<App>, owner: HWND, page: HWND, export: bool) {
+    let (owner, page) = (owner.0 as isize, page.0 as isize);
+    std::thread::spawn(move || unsafe {
+        use windows::Win32::{System::Com::*, UI::Shell::{Common::COMDLG_FILTERSPEC, *}};
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let pick = || -> Result<std::path::PathBuf> {
+            let d: IFileDialog = if export { CoCreateInstance::<_, IFileSaveDialog>(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?.cast()? } else { CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?.cast()? };
+            d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("cutecord settings"), pszSpec: w!("*.toml") }])?;
+            d.SetDefaultExtension(w!("toml"))?;
+            if export { d.SetFileName(w!("cutecord-settings.toml"))? }
+            d.Show(Some(HWND(owner as _)))?;
+            let name = d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let p = name.to_string().map(Into::into);
+            CoTaskMemFree(Some(name.0 as _));
+            Ok(p?)
+        };
+        // Cancelled.
+        let Ok(path) = pick() else { return };
+        let done = if export {
+            toml::to_string_pretty(&app.s()).map_err(anyhow::Error::from).and_then(|t| Ok(std::fs::write(&path, t)?)).map(|_| format!("Exported to {}", path.display()))
+        } else {
+            std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|t| Settings::import(&t)).map(|new| { let mut s = app.settings.write().unwrap(); *s = new; s.save(); "Imported. Some plugins need a restart.".to_string() })
+        };
+        *NOTE.lock().unwrap() = done.unwrap_or_else(|e| format!("That didn't work: {e:#}"));
+        let _ = PostMessageW(Some(HWND(page as _)), REFRESH, WPARAM(0), LPARAM(0));
+    });
+}
+
 extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -248,4 +335,37 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
     if with(|p| p.event(m, w, l)) == Some(true) { return LRESULT(0) }
     unsafe { DefWindowProcW(h, m, w, l) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Draws every page off-screen, without Discord: `CUTECORD_TEST_SHOTS=folder cargo test pages`.
+    #[test]
+    fn pages_draw() {
+        let Some(out) = std::env::var_os("CUTECORD_TEST_SHOTS") else { return };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let app = crate::proxy::App::new(Settings::default(), 1).unwrap();
+        *app.report.write().unwrap() = ("2.0.101989".into(), vec![("Connection".into(), Ok(1)), ("Settings section".into(), Ok(12)), ("DisableCallIdle".into(), Err("call idle: found 0 checks".into()))]);
+        unsafe {
+            let owner = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 1000, 700, None, None, None, None).unwrap();
+            create(app, owner).unwrap();
+            for tab in 0..crate::sidebar::ENTRIES.len() {
+                if tab == 2 { *NOTE.lock().unwrap() = String::new() }
+                with(|p| p.show(tab, RECT { left: -9000, top: 100, right: -8070, bottom: 760 })).unwrap().unwrap();
+                let (dc, hwnd) = (GetDC(None), with(|p| p.hwnd).unwrap());
+                let (mem, bmp) = (CreateCompatibleDC(Some(dc)), CreateCompatibleBitmap(dc, 930, 660));
+                SelectObject(mem, bmp.into());
+                #[link(name = "user32")] extern "system" { fn PrintWindow(h: HWND, dc: HDC, flags: u32) -> BOOL; }
+                assert!(PrintWindow(hwnd, mem, 2).as_bool());
+                let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: 930, biHeight: -660, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+                let mut px = vec![0u8; 930 * 660 * 4];
+                GetDIBits(mem, bmp, 0, 660, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+                assert!(px.chunks(4).any(|c| c[0] > 200), "page {tab} is blank");
+                std::fs::write(std::path::Path::new(&out).join(format!("page{tab}.bgra")), px).unwrap();
+            }
+            destroy();
+        }
+    }
 }

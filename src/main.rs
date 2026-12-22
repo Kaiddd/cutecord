@@ -7,6 +7,7 @@ mod plugins;
 mod proxy;
 mod scan;
 mod settings;
+mod sidebar;
 mod state;
 mod ui;
 mod volume;
@@ -29,18 +30,28 @@ fn find_client(root: &Path) -> Result<PathBuf> {
     v.pop().map(|v| v.1).context("this Discord install has no native (Phoenix) client")
 }
 
-fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Vec<scan::Patch>> {
+/// What was found in this Discord version, for the Patch Helper page: what, and how many or why not.
+pub type Report = Vec<(String, std::result::Result<usize, String>)>;
+
+fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<scan::Patch>, Option<sidebar::Extension>, Report)> {
     let pe = scan::Pe::open(exe)?;
     let mut p = vec![pe.endpoint_override_patch()?];
+    let mut report: Report = vec![("Connection".into(), Ok(1))];
     // Everything else is optional: if an update moved it, the rest still works.
-    let mut add = |on: bool, r: &dyn Fn() -> Result<Vec<scan::Patch>>| if on { match r() { Ok(x) => p.extend(x), Err(e) => eprintln!("skipped: {e:#}") } };
-    add(s.plugins.experiments, &|| pe.settings_label_patches());
-    add(s.plugins.volume_booster, &|| pe.volume_patches());
-    add(s.plugins.disable_call_idle, &|| pe.call_idle_patch());
-    add(s.plugins.no_track, &|| pe.crash_report_patches());
-    add(s.plugins.loading_quotes, &|| pe.loading_line_patches(&s.loading_quotes));
+    let section = match sidebar::find(&pe) {
+        Ok(x) => { report.push(("Settings section".into(), Ok(x.changes()))); Some(x) }
+        Err(e) => { eprintln!("skipped: {e:#}"); report.push(("Settings section".into(), Err(format!("{e:#}")))); None }
+    };
+    let mut add = |id: &str, r: &dyn Fn() -> Result<Vec<scan::Patch>>| if s.plugins.get(id) == Some(true) {
+        let name = settings::PLUGINS.iter().find(|p| p.0 == id).map_or(id, |p| p.1).to_string();
+        match r() { Ok(x) => { report.push((name, Ok(x.len()))); p.extend(x) } Err(e) => { eprintln!("skipped: {e:#}"); report.push((name, Err(format!("{e:#}")))) } }
+    };
+    add("volume_booster", &|| pe.volume_patches());
+    add("disable_call_idle", &|| pe.call_idle_patch());
+    add("no_track", &|| pe.crash_report_patches());
+    add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes));
     if sandbox { p.extend(pe.sandbox_patches()?) }
-    Ok(p)
+    Ok((p, section, report))
 }
 
 /// The module that decodes video, and what to change in it.
@@ -78,14 +89,15 @@ fn run(root: PathBuf, args: Vec<String>) -> Result<()> {
         let s = app.settings.read().unwrap().clone();
         let t = Instant::now();
         if let Ok(n) = scan::Pe::open(&exe).and_then(|p| p.rollout_experiments()) { *app.rollout.write().unwrap() = n }
-        let p = patches(&exe, &s, sandbox)?;
+        let (p, section, mut report) = patches(&exe, &s, sandbox)?;
         eprintln!("{} patches found in {:?}", p.len(), t.elapsed());
-        let mut child = launch::start(&exe, &args, &env, &p)?;
+        let video = s.plugins.disable_hardware_acceleration.then(|| video_module(&exe));
+        if let Some(v) = &video { report.push(("DisableHardwareAcceleration".into(), match v { Ok(v) => Ok(v.1.len()), Err(e) => Err(format!("{e:#}")) })) }
+        *app.report.write().unwrap() = (exe.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().replace("phoenix-", "")).unwrap_or_default(), report);
+        let mut child = launch::start(&exe, &args, &env, &p, section.as_ref())?;
         eprintln!("Discord started (pid {})", child.id());
         app.pid.store(child.id(), Ordering::Relaxed);
-        if s.plugins.disable_hardware_acceleration {
-            match video_module(&exe) { Ok((dll, p)) => launch::patch_module(child.id(), dll, p), Err(e) => eprintln!("skipped: {e:#}") }
-        }
+        match video { Some(Ok((dll, p))) => launch::patch_module(child.id(), dll, p), Some(Err(e)) => eprintln!("skipped: {e:#}"), None => {} }
         ui::start(app.clone(), child.id());
         let code = loop {
             if let Some(c) = child.try_wait()? { break c }
@@ -117,12 +129,12 @@ fn main() {
     let r = match args.first().map(String::as_str) {
         Some("check") => find_client(&root).and_then(|e| {
             let s = settings::Settings { plugins: settings::Plugins { no_track: true, loading_quotes: true, experiments: true, ..Default::default() }, ..Default::default() };
-            let p = patches(&e, &s, false)?;
+            let (p, _, report) = patches(&e, &s, false)?;
             println!("{}", e.display());
-            for w in ["endpoint overrides", "settings label", "volume limit", "call idle", "crash reports", "loading line"] { println!("  {w}: {}", p.iter().filter(|p| p.what == w).count()) }
+            for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
             match video_module(&e) { Ok((n, p)) => println!("  video decoders: {} in {n}", p.len()), Err(e) => println!("  {e:#}") }
             println!("  rollout experiments: {}", scan::Pe::open(&e)?.rollout_experiments().unwrap_or_default().join(", "));
-            if p.len() < 3 { bail!("some patches are missing") }
+            if p.len() < 3 || report.iter().any(|r| r.1.is_err()) { bail!("some patches are missing") }
             Ok(())
         }),
         Some("install") => install::install(),
