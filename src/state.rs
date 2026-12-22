@@ -174,6 +174,8 @@ pub struct State {
     pub deleted: HashMap<String, u64>,
     /// The deleted messages that aren't highlighted anymore.
     pub plain: HashSet<String>,
+    /// Whether Discord can draw old versions like normal text, only fainter.
+    pub dimmed: bool,
     pub deleted_by_channel: HashMap<String, Vec<String>>,
     pub edits: HashMap<String, Vec<String>>,
     /// Files that an edit took from a message.

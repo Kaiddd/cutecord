@@ -211,6 +211,15 @@ impl App {
         drop(st);
         self.emit(json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }));
     }
+    /// MessageLogger: shows what it logged again, the newest first, after its look changed.
+    pub fn show_logged(&self) {
+        let st = self.st();
+        let mut ids: Vec<(u64, String, String)> = st.deleted.keys().chain(st.edits.keys()).filter_map(|i| Some((i.parse().ok()?, st.messages.get(i)?.msg.s("channel_id")?.into(), i.clone()))).collect();
+        drop(st);
+        ids.sort_unstable_by(|a, b| b.cmp(a));
+        ids.dedup();
+        for (_, ch, id) in ids.iter().take(300) { self.show_message(ch, id) }
+    }
     /// MessageLogger: takes the highlight from a deleted message, or gives it back.
     pub fn toggle_highlight(&self, ch: &str, id: &str) {
         let on = { let mut st = self.st(); if !st.plain.remove(id) { st.plain.insert(id.into()); } !st.plain.contains(id) };
@@ -510,7 +519,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let users = std::mem::take(&mut st.users);
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, shown: old.shown, open: old.open, red: old.red, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
+    *st = State { users, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }

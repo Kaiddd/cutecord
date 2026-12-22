@@ -180,12 +180,15 @@ impl Page {
         l.items.iter().rev().filter(|i| i.act.is_some()).find(|i| i.has(x, y)).and_then(|i| i.act)
     }
     fn change(&mut self, f: impl FnOnce(&mut Settings)) {
+        let look = |s: &Settings| (s.plugins.message_logger, s.delete_style.clone(), s.inline_edits);
+        let before = look(&self.app.s());
         { let mut s = self.app.settings.write().unwrap(); f(&mut s); s.save(); }
         crate::reacted::refresh(&self.app);
         self.app.logged.lock().unwrap().style(&self.app.s());
         { let c = self.app.colors.lock().unwrap(); c.style(&self.app.s()); self.app.logged.lock().unwrap().roles(&c, &self.app.s()); }
         self.app.author.lock().unwrap().style(&self.app.s());
         { let st = self.app.st(); self.app.reply.lock().unwrap().update(&st, &self.app.s()); }
+        if look(&self.app.s()) != before { self.app.show_logged() }
     }
     fn act(&mut self, a: Act, x: f32) {
         if a != Act::CopyReport { if let Act::Edit(k) = a { return self.focus(k, x) } }

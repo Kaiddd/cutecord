@@ -1,5 +1,5 @@
 //! MessageLogger, ValidReply and ValidUser.
-use crate::{settings::Settings, state::{now_secs, Json, State}};
+use crate::{dimmed::MARK, settings::Settings, state::{now_secs, Json, State}};
 use serde_json::{json, Value};
 
 pub fn is_message(v: &Value) -> bool {
@@ -62,12 +62,29 @@ pub fn picture(a: &mut Value, s: &Settings) {
     if a.s("proxy_url").is_some() && pixels > 0 && (pixels <= 2000 * 1200 || s.original_images_in_chat) { a["proxy_url"] = url.into() }
 }
 
-/// Puts a message's old versions above its text, in Discord's small grey text, and files an edit took from it back.
+/// An old version of a message, line by line, as text that dimmed.rs makes look like Vencord's: normal, only fainter.
+/// Code blocks can't be made of that, and stay as they are.
+fn dimmed(old: &str) -> String {
+    let fences = old.matches("```").count();
+    let (mut out, mut open) = (String::new(), false);
+    for l in old.lines() {
+        let n = if fences % 2 == 0 { l.matches("```").count() } else { 0 };
+        if open || n > 0 { out += &format!("{l}\n") } else if !l.trim().is_empty() { out += &format!("-# {MARK}{l}\n") }
+        open ^= n % 2 == 1;
+    }
+    // "(edited)" goes after the last line, or below a code block.
+    let code = old.trim_end().ends_with("```") && fences % 2 == 0;
+    match out.trim_end_matches('\n') { "" => String::new(), t if code => format!("{t}\n-# {MARK}(edited)\n"), t => format!("{t} (edited)\n") }
+}
+
+/// Puts a message's old versions above its text, and files an edit took from it back. Without the code for Vencord's look, or
+/// with cutecord's own style, they're Discord's small grey text.
 pub fn decorate(m: &mut Value, s: &Settings, st: &State) {
     let id = m.s("id").unwrap_or("");
     let mut text = String::new();
     let fake = st.faked.get(id).filter(|_| s.plugins.edit_messages);
     for old in st.edits.get(id).filter(|_| s.inline_edits && fake.is_none()).into_iter().flatten() {
+        if st.dimmed && s.delete_style != "cutecord" { text += &dimmed(old); continue }
         let lines: Vec<_> = old.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("-# {l}")).collect();
         if !lines.is_empty() { text += &format!("{} (edited)\n", lines.join("\n")) }
     }
@@ -300,6 +317,17 @@ mod tests {
         let shown: Vec<_> = page.as_array().unwrap().iter().map(|m| m["referenced_message"].s("content").unwrap_or("-")).collect();
         assert_eq!(shown, ["found", "found", "-", "here", "-", "-"]);
         assert!(page[2]["referenced_message"].is_null() && page[5].get("referenced_message").is_none());
+    }
+    #[test]
+    fn old_versions_look_like_vencords() {
+        let (mut s, mut st) = (Settings::default(), State { dimmed: true, ..Default::default() });
+        for (i, t) in ["one\n\n# two", "```rs\nlet a;\n\nb\n```", "x ```a``` y\nz", "``` open\nb", "now"].iter().enumerate() { incoming(&mut msg(1, t, i > 0), &s, &mut st); }
+        let text = |s: &Settings, st: &State| { let mut m = msg(1, "now", true); decorate(&mut m, s, st); m["content"].as_str().unwrap().replace(MARK, "~") };
+        assert_eq!(text(&s, &st), "-# ~one\n-# ~# two (edited)\n```rs\nlet a;\n\nb\n```\n-# ~(edited)\nx ```a``` y\n-# ~z (edited)\n-# ~``` open\n-# ~b (edited)\nnow");
+        s.delete_style = "cutecord".into();
+        assert!(!text(&s, &st).contains('~'));
+        (s.delete_style, st.dimmed) = ("text".into(), false);
+        assert!(!text(&s, &st).contains('~'));
     }
     #[test]
     fn own_edits_are_left_alone() {
