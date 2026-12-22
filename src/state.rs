@@ -168,6 +168,8 @@ pub struct State {
     pub doing: HashMap<String, String>,
     /// On which devices somebody is, with the status of each.
     pub devices: HashMap<String, Value>,
+    /// Friend requests that are new, with when they were sent, or not there anymore.
+    pub requests: HashMap<String, Option<u64>>,
     /// Whose icons may have to change.
     pub changed: HashSet<String>,
     pub emojis: HashMap<String, String>,

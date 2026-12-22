@@ -113,12 +113,12 @@ fn kept(was: &str, d: &Value, st: &State) -> Option<(String, String)> {
 
 impl App {
     /// Notes when a friend request was sent, or that somebody is something else now.
-    fn request(&self, r: &Value) {
+    fn request(r: &Value, st: &mut State) {
         let (Some(id), Some(t)) = (r.s("id").or(r.s("user_id")), r["type"].as_u64()) else { return };
         let asked = matches!(t, 3 | 4);
         // An update may only say something else about it.
         if asked && r.s("since").is_none() { return }
-        self.since.lock().unwrap().set(id, r.s("since").filter(|_| asked).and_then(secs_from_iso));
+        st.requests.insert(id.into(), r.s("since").filter(|_| asked).and_then(secs_from_iso));
     }
     pub fn new(settings: Settings) -> Result<Shared> {
         Ok(Arc::new(Self {
@@ -159,6 +159,16 @@ impl App {
     }
     fn fill_icons(&self, s: &Settings, events: &mut Vec<Value>) {
         let mut t = self.icons.lock().unwrap_or_else(|e| e.into_inner());
+        let requests = std::mem::take(&mut self.st().requests);
+        if !requests.is_empty() {
+            // The option counts from when Discord starts, and without a place before the buttons dates are behind the names.
+            let on = self.started.read().unwrap().as_ref().is_some_and(|s| s.plugins.sort_friend_requests && s.request_dates);
+            let mut names = self.since.lock().unwrap();
+            for (id, since) in requests {
+                let shown = on && id.parse().is_ok_and(|n| t.as_mut().is_some_and(|t| t.date(n, since)));
+                names.set(&id, since.filter(|_| !shown));
+            }
+        }
         let Some(t) = t.as_mut() else { return };
         reacted::clickable(self, t.reactors());
         let mut st = self.st();
@@ -279,9 +289,9 @@ impl App {
         if last.take().is_some_and(|(who, at)| who == user && now - at <= double) {
             if locked { return Some("You cannot join the user's Voice Channel") }
             if there { return None }
-            // Discord joins it itself, without going there. Calls in direct messages, and if that wasn't found, are opened first.
+            // Discord joins it itself, without going there. If how wasn't found, it's opened first.
             let id = c.parse().unwrap_or(0);
-            if g != "@me" && id != 0 && self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.join(id)) {
+            if id != 0 && self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.join(id, g == "@me")) {
                 let app = self.clone();
                 self.rt.spawn(async move {
                     tokio::time::sleep(Duration::from_secs(5)).await;
@@ -696,7 +706,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     for e in g.as_array().unwrap_or(&g["entries"].as_array().unwrap_or(&vec![])) { channels::note_muted(e, st) }
     // Friends may have lost their nicknames meanwhile.
     for id in std::mem::take(&mut st.nicknames).into_keys() { st.renamed.insert(id); }
-    for r in d.list("relationships") { st.note_relation(r); app.request(r) }
+    for r in d.list("relationships") { st.note_relation(r); App::request(r, st) }
     st.with = d.list("private_channels").iter().filter_map(other).collect();
     st.dms = d.list("private_channels").iter().filter_map(|c| c.s("id").map(Into::into)).collect();
     st.groups = d.list("private_channels").iter().filter(|c| c["type"] == 3).filter_map(|c| Some((c.s("id")?.into(), c.clone()))).collect();
@@ -800,8 +810,8 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 if s.plugins.experiments { for k in ["flags", "public_flags"] { d[k] = (d[k].as_u64().unwrap_or(0) | 1).into() } }
             }
             "USER_GUILD_SETTINGS_UPDATE" => channels::note_muted(d, st),
-            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => { st.note_relation(d); app.request(d) }
-            "RELATIONSHIP_REMOVE" => if let Some(id) = d.s("id") { st.relations.remove(id); st.call(id, None); app.since.lock().unwrap().set(id, None) },
+            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => { st.note_relation(d); App::request(d, st) }
+            "RELATIONSHIP_REMOVE" => if let Some(id) = d.s("id") { st.relations.remove(id); st.call(id, None); st.requests.insert(id.into(), None); },
             "VOICE_STATE_UPDATE" => st.note_voice(d),
             "SESSIONS_REPLACE" => people::sessions(d.as_array().map_or(&[], |a| a), st),
             "TYPING_START" => channels::typing_start(d, st),
@@ -945,6 +955,34 @@ mod tests {
         assert_eq!(parts("https://discord.com/api/v10/science"), (vec!["science"], ""));
     }
     /// Only what a plugin is for differs from what the client does without cutecord.
+    #[tokio::test]
+    async fn dates_of_friend_requests_are_in_one_place() {
+        let mut s = quiet();
+        (s.plugins.sort_friend_requests, s.request_dates) = (true, true);
+        let app = App::new(s.clone()).unwrap();
+        *app.since.lock().unwrap() = since::Dates::new(1, 0);
+        let behind = |id: u64| app.since.lock().unwrap().has(id);
+        let hear = |t: &str, d: Value| { dispatch(&app, &s, json!({ "op": 0, "t": t, "s": 1, "d": d })); app.show_icons(&s) };
+        let asks = |id: &str| json!({ "id": id, "type": 3, "since": "2024-05-01T10:00:00.000000+00:00", "user": { "id": id, "username": "a" } });
+        // Without a place before the buttons they're behind the names.
+        hear("RELATIONSHIP_ADD", asks("11"));
+        assert!(behind(11));
+        *app.icons.lock().unwrap() = Some(crate::cave::Table::dated(0));
+        *app.started.write().unwrap() = Some(s.clone());
+        hear("RELATIONSHIP_ADD", asks("11"));
+        assert!(!behind(11) && app.st().requests.is_empty());
+        // Neither with the option off when Discord started.
+        *app.started.write().unwrap() = Some(quiet());
+        hear("RELATIONSHIP_ADD", asks("12"));
+        assert!(behind(12));
+        // A friend now, or taken back.
+        hear("RELATIONSHIP_ADD", json!({ "id": "12", "type": 1, "since": "2024-05-01T10:00:00.000000+00:00" }));
+        assert!(!behind(12));
+        hear("RELATIONSHIP_ADD", asks("12"));
+        hear("RELATIONSHIP_REMOVE", json!({ "id": "12", "type": 3 }));
+        assert!(!behind(12));
+    }
+
     #[tokio::test]
     async fn one_click_on_a_voice_icon_opens_and_two_join() {
         let app = App::new(quiet()).unwrap();
