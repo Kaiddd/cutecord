@@ -6,7 +6,10 @@
 //! with Discord's own function for icons. So they scroll, clip, fade and resize like everything else.
 //! Which icons somebody has is in a table in Discord's memory that cutecord fills.
 //!
-//! All of it or none of it: if any part isn't found exactly as expected, nothing is changed.
+//! Typing dots at the end of a channel's row work alike: `row` runs in place of making a row and sees whose it
+//! is, `end_of_row` in place of finishing it.
+//!
+//! Each of the two is there completely or not at all: if any part isn't found exactly as expected, it's left out.
 use crate::scan::{Patch, Pe};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
@@ -15,7 +18,10 @@ use std::{collections::HashMap, ffi::c_void};
 const WHAT: &str = "icons next to names";
 /// The code is the first page, what it reads and writes comes after.
 const CODE: usize = 0x1000;
-const TABLE: usize = CODE + 0x100;
+const TABLE: usize = CODE + 0x1000;
+/// The channels where somebody is typing: how many, then their ids.
+const TYPING: usize = CODE + 0x100;
+const MOST: usize = 256;
 const ROWS: usize = 1 << 14;
 /// An id and up to 15 icons.
 const ROW: usize = 128;
@@ -30,20 +36,18 @@ pub const PLAIN: u32 = u32::MAX;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Icon { pub name: &'static str, pub places: u8, pub size: u8, pub color: u32 }
 
-// data: +0 push (its first bytes, then back to it), +8 icon, +10 source location,
-// +20 id, +28 name box, +30 line, +38 where this is
+// The data page: +0 push (its first bytes, then on to the rest), +10 id, +18 the name's box, +20 the line it's in, +28 where this is.
+// Discord's functions, with the address for the result first: +30 new typing dots(name, length, colour), +38 dots to child(dots, source),
+// +48 new box(source), +50 flex(box), +58 items-center(box), +60 pixels(u8), +68 gap(box, pixels), +70 add child(box, child), +78 box to child(box, source).
+// +40 where the dots' size is, +80 where the end of a list item is, +88 whether this row gets dots, +90 their colour, +a0 a source location,
+// +c0 a name, +100 the channels.
 std::arch::global_asm!(r#"
-.globl cute_cave
-.globl cute_cave_name
-.globl cute_cave_push
-.globl cute_cave_end
 .p2align 4
 cute_cave:
 .set D, cute_cave + 0x1000
 
-// Makes the name with the function in r11: its arguments are passed on, the id in rcx and the resulting
-// box are kept, and r10, where this is.
-cute_cave_name:
+// Calls r11 with the caller's arguments, of which up to four are on the stack; keeps rcx in rbx.
+.macro forward
     push rbx
     sub rsp, 0x50
     mov rbx, rcx
@@ -55,41 +59,49 @@ cute_cave_name:
     mov [rsp + 0x30], rax
     mov rax, [rsp + 0x98]
     mov [rsp + 0x38], rax
-    mov [rip + D + 0x38], r10
-    mov qword ptr [rip + D + 0x28], 0
     call r11
-    mov [rip + D + 0x20], rbx
-    mov [rip + D + 0x28], rax
-    mov qword ptr [rip + D + 0x30], 0
+.endm
+.macro back
     add rsp, 0x50
     pop rbx
     ret
+.endm
+
+// Makes the name with the function in r11, and keeps the id in rcx, the resulting box, and r10, where this is.
+cute_cave_name:
+    mov [rip + D + 0x28], r10
+    mov qword ptr [rip + D + 0x18], 0
+    forward
+    mov [rip + D + 0x10], rbx
+    mov [rip + D + 0x18], rax
+    mov qword ptr [rip + D + 0x20], 0
+    back
 
 // Before the child at rdx goes into the box at rcx.
 cute_cave_push:
-    cmp qword ptr [rip + D + 0x28], 0
+    cmp qword ptr [rip + D + 0x18], 0
     jne 2f
 1:  jmp [rip + D]
 2:  cmp dword ptr [rdx], 0
     jne 1b
     mov rax, [rdx + 8]
-    cmp rax, [rip + D + 0x28]
+    cmp rax, [rip + D + 0x18]
     jne 3f
-    mov [rip + D + 0x30], rcx
+    mov [rip + D + 0x20], rcx
     jmp 1b
 3:  add rax, 0x10
-    cmp rax, [rip + D + 0x30]
+    cmp rax, [rip + D + 0x20]
     jne 1b
     // The line is done: find the id's icons.
-    mov qword ptr [rip + D + 0x28], 0
-    mov r8, [rip + D + 0x20]
+    mov qword ptr [rip + D + 0x18], 0
+    mov r8, [rip + D + 0x10]
     movabs r9, 0x9E3779B97F4A7C15
     imul r9, r8
     shr r9, 50
     mov r11d, 32
 4:  mov r10, r9
     shl r10, 7
-    lea rax, [rip + D + 0x100]
+    lea rax, [rip + D + 0x1000]
     add r10, rax
     cmp [r10], r8
     je 5f
@@ -108,26 +120,26 @@ cute_cave_push:
     sub rsp, 0x50
     mov rdi, rcx
     mov r13, rdx
-    mov r12, [rip + D + 0x30]
+    mov r12, [rip + D + 0x20]
     lea rbx, [r10 + 8]
     mov esi, 15
-6:  movzx eax, word ptr [rbx]
-    test eax, eax
+6:  cmp word ptr [rbx], 0
     jz 8f
-    mov ecx, [rip + D + 0x38]
+    mov ecx, [rip + D + 0x28]
     test [rbx + 2], cl
     jz 7f
-    // A child of the kind "icon": size in pixels, colour, number.
-    xorps xmm0, xmm0
-    movups [rsp + 0x30], xmm0
-    movups [rsp + 0x40], xmm0
+    // A child of the kind "icon": size in pixels, colour, number, and whether it has its own colour.
+    mov cl, [rbx + 3]
+    call [rip + D + 0x60]
+    xorps xmm1, xmm1
+    movups [rsp + 0x30], xmm1
+    movups [rsp + 0x40], xmm1
     mov dword ptr [rsp + 0x30], 2
     mov dword ptr [rsp + 0x34], 6
-    movzx ecx, byte ptr [rbx + 3]
-    cvtsi2ss xmm0, ecx
     movss [rsp + 0x38], xmm0
     mov ecx, [rbx + 4]
     mov [rsp + 0x3c], ecx
+    mov ax, [rbx]
     mov [rsp + 0x4c], ax
     mov eax, 0x100
     test ecx, ecx
@@ -149,18 +161,105 @@ cute_cave_push:
     pop rsi
     pop rbx
     jmp 1b
+
+// Makes the row of the channel at rdx with the function in r11. Its id is somewhere in there.
+cute_cave_row:
+    mov byte ptr [rip + D + 0x88], 0
+    mov eax, [rip + D + 0x100]
+    test eax, eax
+    jz 3f
+1:  dec eax
+    js 3f
+    lea r10, [rip + D + 0x108]
+    mov r10, [r10 + rax * 8]
+    push rax
+    mov eax, 0x30
+2:  cmp [rdx + rax * 8 - 8], r10
+    je 4f
+    dec eax
+    jnz 2b
+    pop rax
+    jmp 1b
+4:  pop rax
+    mov byte ptr [rip + D + 0x88], 1
+3:  forward
+    mov byte ptr [rip + D + 0x88], 0
+    back
+
+// Finishes the row's list item at rcx with the function in r11, and puts typing dots at its end,
+// after what may already be there.
+cute_cave_end_of_row:
+    cmp byte ptr [rip + D + 0x88], 0
+    jne 1f
+    jmp r11
+1:  push rbx
+    push rsi
+    sub rsp, 0x1c8
+    mov rbx, rcx
+    call r11
+    mov rsi, [rip + D + 0x80]
+    add rsi, rbx
+    lea rcx, [rsp + 0x30]
+    lea rdx, [rip + D + 0xc0]
+    mov r8d, 15
+    lea r9, [rip + D + 0x90]
+    call [rip + D + 0x30]
+    mov rax, [rip + D + 0x40]
+    mov dword ptr [rsp + rax + 0x30], 0x40c00000
+    lea rcx, [rsp + 0x80]
+    lea rdx, [rsp + 0x30]
+    lea r8, [rip + D + 0xa0]
+    call [rip + D + 0x38]
+    lea rcx, [rsp + 0xa0]
+    lea rdx, [rip + D + 0xa0]
+    call [rip + D + 0x48]
+    lea rcx, [rsp + 0x130]
+    lea rdx, [rsp + 0xa0]
+    call [rip + D + 0x50]
+    lea rcx, [rsp + 0xa0]
+    lea rdx, [rsp + 0x130]
+    call [rip + D + 0x58]
+    mov cl, 6
+    call [rip + D + 0x60]
+    movaps xmm2, xmm0
+    lea rcx, [rsp + 0x130]
+    lea rdx, [rsp + 0xa0]
+    call [rip + D + 0x68]
+    cmp qword ptr [rsi], 0
+    je 2f
+    lea rcx, [rsp + 0x130]
+    mov rdx, rsi
+    call [rip + D + 0x70]
+2:  lea rcx, [rsp + 0x130]
+    lea rdx, [rsp + 0x80]
+    call [rip + D + 0x70]
+    mov rcx, rsi
+    lea rdx, [rsp + 0x130]
+    lea r8, [rip + D + 0xa0]
+    call [rip + D + 0x78]
+    mov rax, rbx
+    add rsp, 0x1c8
+    pop rsi
+    pop rbx
+    ret
 cute_cave_end:
 "#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_end: u8; }
+extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_end_of_row: u8; static cute_cave_end: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
 fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
 
-/// A call that makes a name.
+/// Our code that runs instead of a function of Discord's.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+enum With { Name, Row, EndOfRow }
+/// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Name { at: usize, old: Vec<u8>, to: usize, place: u8 }
-/// What was found in Discord: the function that puts a child into a box, the one that turns an icon into a child, and the names.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct Cave { push: usize, start: Vec<u8>, icon: usize, names: Vec<Name>, numbers: HashMap<String, u16> }
+struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
+/// What was found in Discord: its functions by their place in the data page, plain values for there, the function
+/// that puts a child into a box (its address and first bytes), and the calls to change.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+pub struct Cave { functions: Vec<(usize, usize)>, values: Vec<(usize, u64)>, push: Option<(usize, Vec<u8>)>, calls: Vec<Call>, numbers: HashMap<String, u16> }
+
+const SPACING: usize = 0x60;
 
 /// The only match in the code.
 fn only(pe: &Pe, re: &str, what: &str) -> Result<usize> {
@@ -168,44 +267,119 @@ fn only(pe: &Pe, re: &str, what: &str) -> Result<usize> {
     let [at] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) };
     Ok(at)
 }
+/// The `call`s in some code: where, and to what.
+fn calls(pe: &Pe, from: usize, to: usize) -> Vec<(usize, usize)> {
+    let d = pe.bytes(from, to - from).unwrap_or_default();
+    memchr::memchr_iter(0xe8, d).filter_map(|i| {
+        let t = usize::try_from((from + i + 5) as i64 + i32::from_le_bytes(d.get(i + 1..i + 5)?.try_into().ok()?) as i64).ok()?;
+        // Small functions aren't in the exception directory, but they aren't inside another one.
+        let (a, b) = pe.function_range(t).ok()?;
+        (a == t || t >= b && pe.is_code(t).unwrap_or(false)).then_some((from + i, t))
+    }).collect()
+}
+/// Discord's way to say something, from what its own code calls most often after a function.
+fn usual(pe: &Pe, after: &[usize], fits: &dyn Fn(usize) -> bool) -> Option<usize> {
+    let mut n: HashMap<usize, usize> = HashMap::new();
+    for c in after { if let Some((_, t)) = calls(pe, c + 5, c + 85).first() { if fits(*t) { *n.entry(*t).or_default() += 1 } } }
+    n.into_iter().max_by_key(|n| n.1).filter(|n| n.1 > 20).map(|n| n.0)
+}
+fn call(pe: &Pe, at: usize, to: usize, with: With, place: u8) -> Result<Call> { Ok(Call { at, old: pe.bytes(at, 5).context("code")?.into(), to, with, place }) }
 
-pub fn find(pe: &Pe) -> Result<Cave> {
-    // A list with room for one 32-byte child inside: "if full, grow", then append.
-    let push = only(pe, r"(?s-u)\x55\x56\x57\x53\x48\x83\xec.\x48\x8d\x6c\x24.\x48\xc7\x45.\xfe\xff\xff\xff\x48\x89\xce\x48\x8d\x99....\x48\x8b\x81....\x48\x83\xf8\x02\x48\x8b\x89....\x48\x0f\x42\xc8\x41\xb8\x01\x00\x00\x00\x4c\x0f\x43\xc0\x4c\x39\xc1\x75", "functions that add a child")?;
-    // Several functions name the icon type; the one everybody calls turns an icon into a child.
-    let mut icons: Vec<(usize, usize)> = pe.users_of(b"leyline::hosted::icon::Icon")?.into_iter().map(|f| Ok((pe.callers(f)?.len(), f))).collect::<Result<_>>()?;
-    icons.sort_unstable();
-    let icon = icons.pop().filter(|i| i.0 > 50 && icons.last().is_none_or(|j| j.0 * 10 < i.0)).context("icons next to names: icon function not found")?.1;
-    // Names in the member list are made by the function that knows role gradients, called from the rows.
-    let rows = pe.users_of(b"member-row")?;
-    let mut names = vec![];
-    for to in pe.users_of(b"member-role-name-gradient")? {
-        for at in pe.callers(to)? {
-            if pe.function_start(at).is_ok_and(|s| rows.contains(&s)) { names.push(Name { at, old: pe.bytes(at, 5).context("code")?.into(), to, place: MEMBERS }) }
-        }
-    }
-    if names.is_empty() { bail!("{WHAT}: member rows not found") }
-    // Some code has a list with more icons than the rest; what most agree on is the client's.
-    let lists = pe.icon_names()?;
-    let list = lists.iter().max_by_key(|a| lists.iter().filter(|b| a == b).count()).context("icons next to names: no list of icons")?;
-    let numbers = list.iter().enumerate().map(|(i, n)| (n.clone(), i as u16)).collect();
-    Ok(Cave { push, start: pe.bytes(push, 8).context("code")?.into(), icon, names, numbers })
+/// Where a channel's row gets its end (the row has a part for buttons, made by a function of its own), that function, and the row's.
+fn channel_row(pe: &Pe) -> Result<(usize, usize, usize)> {
+    let rows = pe.users_of(b"sidebar-channel")?;
+    let mut ends = vec![];
+    for f in pe.users_of(b"ch-actions")? { for c in pe.callers(f)? { let r = pe.function_start(c)?; if rows.contains(&r) { ends.push((c, f, r)) } } }
+    let [x] = ends[..] else { bail!("{WHAT}: found {} channel rows", ends.len()) };
+    Ok(x)
 }
 
 impl Cave {
+    /// Functions to build a line of things with, as Discord's own code does it.
+    pub fn tools(&mut self, pe: &Pe) -> Result<()> {
+        // A plain box is what the rows make most, and what follows gives it its style.
+        let row = channel_row(pe)?.2;
+        let (a, b) = pe.function_range(row)?;
+        let located = Regex::new(r"(?s-u)\x48\x8d\x15....\x48[\x8d\x89].{1,7}?\xe8")?;
+        let mut n: HashMap<usize, usize> = HashMap::new();
+        for m in located.find_iter(pe.bytes(a, b - a).context("code")?) { if let Some((_, t)) = calls(pe, a + m.end() - 1, a + m.end() + 4).first() { *n.entry(*t).or_default() += 1 } }
+        let new = n.into_iter().max_by_key(|n| n.1).filter(|n| n.1 > 5).context("icons next to names: boxes not found")?.0;
+        let after = pe.callers(new)?;
+        let flex = usual(pe, &after, &|_| true).context("icons next to names: style not found")?;
+        // mov byte [rax + align], 4
+        let four = Regex::new(r"(?s-u)\xc6\x80....\x04")?;
+        let sets = |t: usize| pe.function_range(t).ok().and_then(|r| pe.bytes(r.0, (r.1 - r.0).min(0x60))).is_some_and(|b| four.is_match(b));
+        let after = pe.callers(flex)?;
+        let center = usual(pe, &after, &sets).context("icons next to names: style not found")?;
+        let after = pe.callers(center)?;
+        let spacing = usual(pe, &after, &|t| !sets(t)).context("icons next to names: style not found")?;
+        let after: Vec<usize> = after.into_iter().filter_map(|c| calls(pe, c + 5, c + 85).first().filter(|x| x.1 == spacing).map(|x| x.0)).collect();
+        let gap = usual(pe, &after, &|_| true).context("icons next to names: style not found")?;
+        self.functions.extend([(0x48, new), (0x50, flex), (0x58, center), (SPACING, spacing), (0x68, gap)]);
+        Ok(())
+    }
+
+    /// Typing dots at the end of the rows of channels.
+    pub fn dots(&mut self, pe: &Pe) -> Result<()> {
+        // "fw-typing" are the dots in the list of friends: made, then put into a box.
+        let id = pe.find_rdata(b"fw-typing")?;
+        let [(site, _)] = pe.lea_refs_any(id)?[..] else { bail!("{WHAT}: typing dots not found") };
+        let c = calls(pe, site, site + 0x60);
+        let [(_, new), (_, add), ..] = c[..] else { bail!("{WHAT}: typing dots not found") };
+        // mov dword [rsi + size], 3.2
+        let d = pe.bytes(site, 0x60).context("code")?;
+        let size = memchr::memmem::find(d, &3.2f32.to_le_bytes()).filter(|i| d[i - 3..i - 1] == [0xc7, 0x46]).map(|i| d[i - 1]).context("icons next to names: size of the typing dots not found")?;
+        let (a, b) = pe.function_range(add)?;
+        let c = calls(pe, a, b);
+        let [(_, dots), (_, child), ..] = c[..] else { bail!("{WHAT}: typing dots not found") };
+        let functions = [(0x30, new), (0x38, dots), (0x70, child)];
+        let (end, end_fn, row) = channel_row(pe)?;
+        // lea rax, [rcx + slot]; mov [rbp - 8], rax; cmp qword [rcx + slot], 0
+        let slot = Regex::new(r"(?s-u)\x48\x8d\x81(....)\x48\x89\x45.\x48\x83\xb9....\x00")?;
+        let (a, b) = pe.function_range(end_fn)?;
+        let mut slots: Vec<(u32, usize)> = calls(pe, a, b).into_iter().filter_map(|(_, t)| {
+            let (a, b) = pe.function_range(t).ok().filter(|r| r.1 - r.0 < 0xc0)?;
+            Some((u32::from_le_bytes(slot.captures(pe.bytes(a, b - a)?)?[1].try_into().ok()?), calls(pe, a, b).first()?.1))
+        }).collect();
+        // There is one for buttons too; the one that takes a plain box is used by far the most.
+        slots.sort_by_cached_key(|s| pe.callers(s.1).map_or(0, |c| c.len()));
+        let Some(&(slot, any)) = slots.last() else { bail!("{WHAT}: end of a channel's row not found") };
+        let mut c = vec![call(pe, end, end_fn, With::EndOfRow, 0)?];
+        for at in pe.callers(row)? { c.push(call(pe, at, row, With::Row, 0)?) }
+        self.functions.extend(functions);
+        self.functions.push((0x78, any));
+        self.values.extend([(0x40, size as u64), (0x80, slot as u64)]);
+        self.calls.extend(c);
+        Ok(())
+    }
+
+    /// The names in the member list.
+    pub fn names(&mut self, pe: &Pe) -> Result<()> {
+        // A list with room for one 32-byte child inside: "if full, grow", then append.
+        let push = only(pe, r"(?s-u)\x55\x56\x57\x53\x48\x83\xec.\x48\x8d\x6c\x24.\x48\xc7\x45.\xfe\xff\xff\xff\x48\x89\xce\x48\x8d\x99....\x48\x8b\x81....\x48\x83\xf8\x02\x48\x8b\x89....\x48\x0f\x42\xc8\x41\xb8\x01\x00\x00\x00\x4c\x0f\x43\xc0\x4c\x39\xc1\x75", "functions that add a child")?;
+        // They are made by the function that knows role gradients, called from the rows.
+        let rows = pe.users_of(b"member-row")?;
+        let mut names = vec![];
+        for to in pe.users_of(b"member-role-name-gradient")? {
+            for at in pe.callers(to)? { if pe.function_start(at).is_ok_and(|s| rows.contains(&s)) { names.push(call(pe, at, to, With::Name, MEMBERS)?) } }
+        }
+        if names.is_empty() { bail!("{WHAT}: member rows not found") }
+        // Some code has a list with more icons than the rest; what most agree on is the client's.
+        let lists = pe.icon_names()?;
+        let list = lists.iter().max_by_key(|a| lists.iter().filter(|b| a == b).count()).context("icons next to names: no list of icons")?;
+        self.numbers = list.iter().enumerate().map(|(i, n)| (n.clone(), i as u16)).collect();
+        self.push = Some((push, pe.bytes(push, 8).context("code")?.into()));
+        self.calls.extend(names);
+        Ok(())
+    }
+
     pub const LEN: usize = LEN;
     pub const CODE: usize = CODE;
-    pub fn changes(&self) -> usize { self.names.len() + 1 }
+    pub fn changes(&self) -> usize { self.calls.len() + self.push.is_some() as usize }
     /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`.
     pub fn place(&self, base: usize, at: usize) -> Result<(Vec<u8>, Vec<Patch>)> {
         let mut b = code().to_vec();
         let rel = |to: usize, from: usize| -> Result<[u8; 4]> { Ok(i32::try_from(to as i64 - from as i64)?.to_le_bytes()) };
-        b.resize(b.len().next_multiple_of(16), 0xcc);
-        let old = b.len();
-        b.extend(&self.start);
-        b.push(0xe9);
-        let next = at + b.len() + 4;
-        b.extend(rel(base + self.push + self.start.len(), next)?);
         let entry = |p: *const u8| at + addr(p) - addr(&raw const cute_cave);
         let patch = |rva: usize, old: &[u8], op: u8, to: usize| -> Result<Patch> {
             let mut new = vec![op];
@@ -213,31 +387,44 @@ impl Cave {
             new.resize(old.len(), 0x90);
             Ok(Patch { what: WHAT.into(), rva, old: old.into(), new })
         };
-        let mut p = vec![patch(self.push, &self.start, 0xe9, entry(&raw const cute_cave_push))?];
-        for n in &self.names {
+        let (mut p, mut data) = (vec![], self.values.clone());
+        data.extend(self.functions.iter().map(|(o, f)| (*o, (base + f) as u64)));
+        if let Some((push, start)) = &self.push {
+            // Its first bytes, then on to the rest of it.
+            b.resize(b.len().next_multiple_of(16), 0xcc);
+            data.push((0, (at + b.len()) as u64));
+            b.extend(start);
+            b.push(0xe9);
+            let next = at + b.len() + 4;
+            b.extend(rel(base + push + start.len(), next)?);
+            p.push(patch(*push, start, 0xe9, entry(&raw const cute_cave_push))?);
+        }
+        for c in &self.calls {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
-            // lea r11, [name]; mov r10d, place; jmp cute_cave_name
-            b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + n.to, s + 7)?);
-            b.extend([0x41, 0xba, n.place, 0, 0, 0, 0xe9]); b.extend(rel(entry(&raw const cute_cave_name), s + 18)?);
-            p.push(patch(n.at, &n.old, 0xe8, s)?);
+            let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row };
+            // lea r11, [to]; mov r10d, place; jmp with
+            b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
+            b.extend([0x41, 0xba, c.place, 0, 0, 0, 0xe9]); b.extend(rel(entry(with), s + 18)?);
+            p.push(patch(c.at, &c.old, 0xe8, s)?);
         }
         if b.len() > CODE { bail!("{WHAT}: too much code") }
         b.resize(LEN, 0);
-        let file = b"cutecord";
-        for (i, v) in [at + old, base + self.icon, at + CODE + 0x40].into_iter().enumerate() { b[CODE + i * 8..][..8].copy_from_slice(&(v as u64).to_le_bytes()) }
-        b[CODE + 0x40..][..16].copy_from_slice(&[((at + CODE + 0x60) as u64).to_le_bytes(), (file.len() as u64).to_le_bytes()].concat());
-        b[CODE + 0x50..][..8].copy_from_slice(&[1, 0, 0, 0, 1, 0, 0, 0]);
-        b[CODE + 0x60..][..file.len()].copy_from_slice(file);
+        // Where our things are "in the source code", their name, and the colour of the dots.
+        const NAME: &[u8; 15] = b"cutecord-typing";
+        data.extend([(0xa0, (at + CODE + 0xc0) as u64), (0xa8, NAME.len() as u64), (0xb0, 1 | 1 << 32)]);
+        for (o, v) in data { b[CODE + o..][..8].copy_from_slice(&v.to_le_bytes()) }
+        b[CODE + 0xc0..][..NAME.len()].copy_from_slice(NAME);
+        for (i, v) in [0f32, 0., 0.65, 1.].iter().enumerate() { b[CODE + 0x90 + i * 4..][..4].copy_from_slice(&v.to_le_bytes()) }
         Ok((b, p))
     }
 }
 
 /// The table in Discord's memory.
-pub struct Table { process: *mut c_void, at: usize, numbers: HashMap<String, u16>, rows: HashMap<u64, usize>, used: Vec<u64>, plugins: Vec<bool> }
+pub struct Table { process: *mut c_void, base: usize, at: usize, numbers: HashMap<String, u16>, rows: HashMap<u64, usize>, used: Vec<u64>, plugins: Vec<bool> }
 unsafe impl Send for Table {}
 impl Table {
-    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![] } }
+    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![] } }
     /// Where an id's row is or will be: close to where its hash points, so that the code finds it.
     fn row(&mut self, id: u64) -> Option<usize> {
         if let Some(r) = self.rows.get(&id) { return Some(*r) }
@@ -246,6 +433,12 @@ impl Table {
         self.used[r] = id;
         self.rows.insert(id, r);
         Some(r)
+    }
+    fn write(&self, at: usize, b: &[u8]) { unsafe { windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory(self.process, at as _, b.as_ptr() as _, b.len(), std::ptr::null_mut()); } }
+    /// The channels that get typing dots.
+    pub fn typing(&self, ids: &[u64]) {
+        let ids = &ids[..ids.len().min(MOST)];
+        self.write(self.base + TYPING, &std::iter::once(ids.len() as u64).chain(ids.iter().copied()).flat_map(u64::to_le_bytes).collect::<Vec<_>>());
     }
     /// Notes which plugins want icons; whether that changed.
     pub fn show(&mut self, plugins: &[bool]) -> bool { let new = self.plugins != plugins; if new { self.plugins = plugins.into() } new }
@@ -257,7 +450,7 @@ impl Table {
             b[8 + i * 8..][..8].copy_from_slice(&(n as u64 | (x.places as u64) << 16 | (x.size as u64) << 24 | (if x.color == PLAIN { 0 } else { x.color << 8 | 0xff } as u64) << 32).to_le_bytes());
         }
         b[..8].copy_from_slice(&id.to_le_bytes());
-        unsafe { windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory(self.process, (self.at + r * ROW) as _, b.as_ptr() as _, ROW, std::ptr::null_mut()); }
+        self.write(self.at + r * ROW, &b);
     }
 }
 #[cfg(test)]
@@ -268,7 +461,11 @@ mod tests {
     fn real_client() {
         let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
         let pe = Pe::open(std::path::Path::new(&p)).unwrap();
-        let c = find(&pe).unwrap();
+        let mut c = Cave::default();
+        c.tools(&pe).unwrap();
+        c.names(&pe).unwrap();
+        c.dots(&pe).unwrap();
+        println!("{:x?} {:x?}", c.functions, c.values);
         let (b, p) = c.place(pe.base, pe.base + 0x3000_0000).unwrap();
         if let Some(o) = std::env::var_os("CUTECORD_TEST_OUT") { std::fs::write(o, &b[..TABLE]).unwrap(); for x in &p { println!("{:x} {:02x?} -> {:02x?}", x.rva, x.old, x.new) } }
     }

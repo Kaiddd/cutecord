@@ -47,10 +47,14 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
         Ok(x) => { report.push(("Settings section".into(), Ok(x.changes()))); Some(x) }
         Err(e) => { eprintln!("skipped: {e:#}"); report.push(("Settings section".into(), Err(format!("{e:#}")))); None }
     };
-    let cave = match cave::find(&pe) {
-        Ok(x) => { report.push(("Icons next to names".into(), Ok(x.changes()))); Some(x) }
-        Err(e) => { eprintln!("skipped: {e:#}"); report.push(("Icons next to names".into(), Err(format!("{e:#}")))); None }
-    };
+    let mut cave = cave::Cave::default();
+    let tools = cave.tools(&pe);
+    for (what, find) in [("Icons next to names", cave::Cave::names as fn(&mut cave::Cave, &scan::Pe) -> Result<()>), ("Typing dots", cave::Cave::dots)] {
+        let before = cave.changes();
+        report.push((what.into(), match &tools { Ok(()) => find(&mut cave, &pe).map(|_| cave.changes() - before).map_err(|e| format!("{e:#}")), Err(e) => Err(format!("{e:#}")) }));
+        if let Some((_, Err(e))) = report.last() { eprintln!("skipped: {e}") }
+    }
+    let cave = (cave.changes() > 0).then_some(cave);
     let mut add = |id: &str, r: &dyn Fn() -> Result<Vec<scan::Patch>>| if s.plugins.get(id) == Some(true) {
         let name = settings::info(id).map_or(id, |p| p.name).to_string();
         match r() { Ok(x) => { report.push((name, Ok(x.len()))); p.extend(x) } Err(e) => { eprintln!("skipped: {e:#}"); report.push((name, Err(format!("{e:#}")))) } }
