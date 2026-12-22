@@ -8,9 +8,15 @@ pub const APP_ID: &str = "1000000000000000001";
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const EMBED_LINKS: u64 = 1 << 14;
+pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const EXTERNAL_EMOJIS: u64 = 1 << 18;
 pub const EXTERNAL_STICKERS: u64 = 1 << 37;
 const ADMINISTRATOR: u64 = 1 << 3;
+
+/// The types of messages Discord has a Reply button for (Vencord's MessageTypeSets.REPLYABLE), from the table its client looks them up in.
+pub fn replyable(kind: u64) -> bool { matches!(kind, 0 | 7 | 19 | 20 | 23..=25 | 32..=42 | 45 | 46 | 69) }
+/// Those that count as written by somebody, which is what it lets you edit when that's you.
+pub fn editable(kind: u64) -> bool { matches!(kind, 0 | 19 | 20 | 23 | 26 | 41 | 45 | 47) }
 
 pub trait Json {
     fn s(&self, k: &str) -> Option<&str>;

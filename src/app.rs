@@ -188,11 +188,15 @@ impl App {
     }
 
     pub fn is_mine(&self, id: &str) -> bool { let st = self.st(); st.messages.get(id).and_then(|m| m.msg["author"].s("id")) == Some(&st.me) }
-    /// Whether a message is a real one that can be replied to or edited: not what only you can see, nor what Discord writes about a channel.
+    /// Whether Discord has a Reply button for a message, or an Edit button for one of yours: its own rules, read out of the client.
     pub fn can_answer(&self, ch: &str, id: &str) -> bool {
         let st = self.st();
-        let plain = st.messages.get(id).is_none_or(|m| bits(m.msg.get("flags")) & 64 == 0 && !matches!(m.msg["type"].as_u64(), Some(1..=6 | 12..=18 | 21 | 22)));
-        plain && st.can(ch, SEND_MESSAGES) && !st.local.contains_key(id) && !st.deleted.contains_key(id)
+        let plain = st.messages.get(id).is_none_or(|m| {
+            let (kind, flags) = (m.msg["type"].as_u64().unwrap_or(0), bits(m.msg.get("flags")));
+            // Voice messages can't be edited.
+            if m.msg["author"].s("id") == Some(&st.me) { editable(kind) && flags & (64 | 1 << 13) == 0 } else { replyable(kind) && flags & 64 == 0 }
+        });
+        plain && st.can(ch, SEND_MESSAGES) && st.can(ch, READ_MESSAGE_HISTORY) && !st.local.contains_key(id) && !st.deleted.contains_key(id)
     }
 
     /// MessageClickActions: only messages you may delete, exactly like Discord's own button.
@@ -876,6 +880,17 @@ mod tests {
             }
         }
         assert_eq!(["1", "2", "3", "4", "7", "8"].map(|i| app.can_answer("9", i)), [true, true, false, false, true, true]);
+        // The types and flags Discord has no button for: others' and your own.
+        {
+            let mut st = app.st();
+            for i in 0..80 { for (at, who) in [(1000, "6"), (2000, "5")] { st.cache_message(&json!({ "id": (at + i).to_string(), "channel_id": "9", "type": i, "author": { "id": who } })); } }
+            st.cache_message(&json!({ "id": "3000", "channel_id": "9", "type": 0, "flags": 8192, "author": { "id": "5" } }));
+            st.cache_message(&json!({ "id": "3001", "channel_id": "9", "type": 0, "flags": 8192, "author": { "id": "6" } }));
+        }
+        let of = |at: u64| (0..80).filter(|i| app.can_answer("9", &(at + i).to_string())).collect::<Vec<_>>();
+        assert_eq!(of(1000), [0, 7, 19, 20, 23, 24, 25, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 45, 46, 69]);
+        assert_eq!(of(2000), [0, 19, 20, 23, 26, 41, 45, 47]);
+        assert_eq!(["3000", "3001"].map(|i| app.can_answer("9", i)), [false, true]);
         for i in ["1", "2", "7", "8"] { app.delete_message("9", i) }
         // Requests keep a distance.
         for _ in 0..40 { tokio::time::sleep(Duration::from_millis(50)).await; if asked.lock().unwrap().len() > 1 { break } }

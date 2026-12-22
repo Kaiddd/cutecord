@@ -8,7 +8,9 @@ use std::sync::{atomic::Ordering, Arc};
 
 /// Shared memory: ViewRaw's icon (0: Discord's own), whether the mouse buttons are swapped, and whether it's hidden; the
 /// other button's icon, and whether it's there; at 8 how many messages have a history, and from `IDS` on which.
+/// At `LAST` the message whose bar was made last, how many buttons come after its Edit or Reply button, and which it has.
 pub const ROOM: usize = 0x5000;
+const LAST: usize = 0x10;
 const IDS: usize = 0x40;
 const MOST: usize = (ROOM - IDS) / 8;
 
@@ -45,9 +47,40 @@ cc_raw:
     push rdi
     sub rsp, 0x60
     mov rbx, rcx
-    mov rsi, rdx
     mov rdi, r8
     mov r10, [rip+cc_raw_slots+32]
+    // rsi: what's in the bar. The buttons that come after Edit or Reply (the last one is there unless it's 2), then which of those it is.
+    lea r11, [rip+cc_raw_slots+64]
+    xor r9d, r9d
+    mov ecx, 6
+20: mov rax, [r11+rcx*8-8]
+    cmp byte ptr [rsi+rax], 1
+    jne 21f
+    inc r9d
+21: dec ecx
+    jne 20b
+    mov rax, [r11+48]
+    cmp byte ptr [rsi+rax], 2
+    je 22f
+    inc r9d
+22: mov rax, [r11+56]
+    cmp byte ptr [rsi+rax], 1
+    mov eax, 1
+    je 23f
+    mov rax, [r11+64]
+    cmp byte ptr [rsi+rax], 1
+    mov eax, 2
+    je 23f
+    xor eax, eax
+23: mov [r10+0x10], rcx
+    mov [r10+0x18], r9d
+    mov [r10+0x1c], eax
+    mov rax, [rdi]
+    mov rcx, [rip+cc_raw_slots+48]
+    mov rax, [rax+rcx]
+    mov rax, [rax]
+    mov [r10+0x10], rax
+    mov rsi, rdx
     cmp byte ptr [r10+6], 0
     je 3f
     // The message, as the buttons find it.
@@ -99,18 +132,19 @@ cc_raw:
 16: .ascii "clear-history"
 17: .ascii "hover-bar-clear-history"
 .p2align 3
-cc_raw_slots: .fill 8, 8, 0
+cc_raw_slots: .fill 17, 8, 0
 cc_raw_end:
 "#);
 extern "C" { fn cc_raw(); static cc_raw_slots: u8; static cc_raw_end: u8; }
 
 fn at(p: *const u8) -> usize { p as usize - cc_raw as *const () as usize }
 /// `functions`: button, id, add, the reaction button. `icons`: those of Discord's to use without ours. `message`: where
-/// what buttons are made with has the message.
-fn fill(functions: [usize; 4], icons: [usize; 2], message: usize, calls: Vec<(Patch, usize)>) -> Extension {
+/// what buttons are made with has the message. `model`: where the bar says which buttons it has: six of those after Edit
+/// and Reply, the one that's different, Edit and Reply.
+fn fill(functions: [usize; 4], icons: [usize; 2], message: usize, model: [usize; 9], calls: Vec<(Patch, usize)>) -> Extension {
     let (n, slots) = (at(&raw const cc_raw_end), at(&raw const cc_raw_slots));
     let mut code = unsafe { std::slice::from_raw_parts(cc_raw as *const () as *const u8, n) }.to_vec();
-    for (i, n) in [icons[0], message, icons[1]].iter().enumerate() { code[slots + 40 + i * 8..][..8].copy_from_slice(&n.to_le_bytes()) }
+    for (i, n) in [icons[0], message, icons[1]].iter().chain(&model).enumerate() { code[slots + 40 + i * 8..][..8].copy_from_slice(&n.to_le_bytes()) }
     Extension::hooks(code, slots + 32, functions.iter().enumerate().map(|(i, f)| (slots + i * 8, *f)).collect(), calls)
 }
 
@@ -123,9 +157,17 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let from = pe.function_range(call)?.0;
     let d = pe.bytes(from, call + 5 - from).context("raw button: no code")?;
     // The reaction, edit and reply buttons are added the same way, one after another.
-    let one = r"\x8a\x4e.\x48\x8d\x55.\x88\x0a\xc6\x45.\x01\x4c\x8d\x45.\x48\x89\xc1\xe8(....)";
+    let one = r"\x8a\x4e(.)\x48\x8d\x55.\x88\x0a\xc6\x45.\x01\x4c\x8d\x45.\x48\x89\xc1\xe8(....)";
     let c = regex::bytes::Regex::new(&format!(r"(?s-u)\x48\x89\xc1\x48\x8b\x55.\xe8....\x90{one}\x90{one}\x90{one}$"))?.captures(d).context("raw button: another bar")?;
-    let m = c.get(1).unwrap();
+    let m = c.get(2).unwrap();
+    // What's in the bar is in rsi, from the first argument. After these come forwarding, two for threads, an official message, publishing, deleting and the menu.
+    let end = pe.function_range(from)?.1;
+    let r = regex::bytes::Regex::new(&format!(r"(?s-u)^\x90{one}\x90{one}\x90\x8a\x4e(.)\x48\x8d\x55.\x88\x0a\xc6\x45.\x01\x48\x8d\x5d.\x48\x89\xc1\x49\x89\xd8\xe8....\x90\x8a\x8e(....).{{20,40}}\xe8....\x90\x44\x8a\x86(....).{{8,16}}\xe8....\x90{one}\x90{one}\x90"))?
+        .captures(pe.bytes(call + 5, end - call - 5).context("raw button: no code")?).context("raw button: other buttons after it")?;
+    if !regex::bytes::Regex::new(r"(?s-u)^.{1,70}\x48\x89\xce")?.is_match(d) { bail!("{WHAT}: another bar") }
+    let far = |b: &[u8]| if b.len() == 1 { b[0] as usize } else { int(b) };
+    let model = [far(&r[1]), far(&r[3]), far(&r[5]), far(&r[6]), far(&r[8]), far(&r[10]), far(&r[7]), far(&c[3]), far(&c[5])];
+    if model.iter().any(|o| *o > 0x100) { bail!("{WHAT}: another bar") }
     let react = (from + m.end()).wrapping_add(int(m.as_bytes()));
     // It's the one with the reaction icon.
     let (a, z) = pe.function_range(react)?;
@@ -142,7 +184,7 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let message = c[3][0] as usize;
     let at = from + m.start();
     let patch = Patch { what: WHAT.into(), rva: at, old: m.as_bytes().into(), new: vec![] };
-    Ok(fill([bar.button, bar.id, bar.add, react], [icon, clock], message, vec![(patch, 0)]))
+    Ok(fill([bar.button, bar.id, bar.add, react], [icon, clock], message, model, vec![(patch, 0)]))
 }
 
 /// The settings, and the icons if Discord has ours, for the shared memory at `at`.
@@ -163,6 +205,21 @@ pub fn history(st: &State) -> Vec<u64> {
 /// What goes where for these: none while they change.
 fn listed(l: &[u64]) -> [(usize, Vec<u8>); 3] { [(8, vec![0; 4]), (IDS, l.iter().flat_map(|i| i.to_le_bytes()).collect()), (8, (l.len() as u32).to_le_bytes().into())] }
 pub fn tell_history(pid: u32, at: usize, l: &[u64]) { if at != 0 { for (o, b) in listed(l) { launch::poke(pid, at + o, &b) } } }
+
+/// The main button in the bar over a message.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Main { Edit, Reply, None }
+/// Which one that message has and how many buttons come after it, if its bar was the last to be made.
+pub fn main_button(app: &App, message: &str) -> Option<(Main, usize)> {
+    let (pid, at) = (app.pid.load(Ordering::Relaxed), app.raw_button.load(Ordering::Relaxed));
+    if at == 0 || pid == 0 { return None }
+    main_of(&launch::peek(pid, at + LAST, 16)?, message)
+}
+fn main_of(b: &[u8], message: &str) -> Option<(Main, usize)> {
+    let n = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+    if message.parse() != Ok(u64::from_le_bytes(b[..8].try_into().unwrap())) || n(8) > 7 { return None }
+    Some((match n(12) { 1 => Main::Edit, 2 => Main::Reply, _ => Main::None }, n(8) as usize))
+}
 
 /// "Clear history" was pressed.
 pub fn clear(app: &Arc<App>, message: u64) {
@@ -226,11 +283,13 @@ mod tests {
     fn the_button_is_before_the_reaction() {
         let mut room = vec![0u64; ROOM / 8];
         let shared = room.as_mut_ptr() as *mut u8;
-        let mut x = fill([cc_raw_button as *const () as usize, cc_raw_id as *const () as usize, cc_raw_add as *const () as usize, cc_raw_react as *const () as usize], [7, 9], 0x10, vec![]);
+        let mut x = fill([cc_raw_button as *const () as usize, cc_raw_id as *const () as usize, cc_raw_add as *const () as usize, cc_raw_react as *const () as usize], [7, 9], 0x10, [0, 1, 2, 3, 4, 5, 6, 7, 8], vec![]);
         x.share(shared as usize);
         let message = 1234u64;
         let with = [0u64, 0, &message as *const _ as u64];
         let ctx = with.as_ptr() as u64;
+        // Forward, and the menu; Reply.
+        let mut bar = [1u8, 0, 0, 0, 0, 1, 2, 0, 1];
         unsafe {
             let p = VirtualAlloc(std::ptr::null(), x.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
             let b = x.place(0, 0).unwrap().0;
@@ -239,11 +298,22 @@ mod tests {
                 (shared as *mut u16).write_volatile(icon);
                 shared.add(2).write_volatile(swapped);
                 let mut regs: [u64; 17] = std::array::from_fn(|i| 0x1111 * (i as u64 + 1));
-                for (i, v) in [(2, 5), (3, 6), (7, &ctx as *const _ as u64)] { regs[i] = v }
+                for (i, v) in [(2, 5), (3, 6), (4, bar.as_ptr() as u64), (7, &ctx as *const _ as u64)] { regs[i] = v }
                 let mut out = regs;
                 cc_reacted_test(p as usize, regs.as_ptr(), out.as_mut_ptr());
                 assert_eq!((out[0], &out[1..]), (10, &regs[1..]));
                 assert_eq!(std::mem::take(&mut *DID.lock().unwrap()), [format!("{ctx} view-raw {seen} {label} 5c 0 1"), "7 hover-bar-view-raw".into(), "add 8 to 5".into(), format!("react 9 6 {ctx}")]);
+                // What comes after its main button.
+                let last = || main_of(std::slice::from_raw_parts(shared.add(LAST), 16), "1234").unwrap();
+                assert_eq!(last(), (Main::Reply, 2));
+                for (b, is) in [([0u8, 0, 0, 0, 0, 1, 2, 0, 1], (Main::Reply, 1)), ([1, 0, 1, 0, 0, 1, 2, 1, 0], (Main::Edit, 3)), ([1, 1, 1, 1, 1, 1, 0, 1, 1], (Main::Edit, 7)), ([0, 0, 0, 0, 0, 0, 2, 0, 0], (Main::None, 0)), ([1, 0, 0, 0, 0, 1, 2, 0, 1], (Main::Reply, 2))] {
+                    bar = b;
+                    std::hint::black_box(&mut bar);
+                    cc_reacted_test(p as usize, regs.as_ptr(), out.as_mut_ptr());
+                    assert_eq!((out[0], &out[1..], last()), (10, &regs[1..], is));
+                }
+                assert_eq!(main_of(std::slice::from_raw_parts(shared.add(LAST), 16), "1235"), None);
+                DID.lock().unwrap().clear();
                 // Hidden: only Discord's own.
                 shared.add(3).write_volatile(1);
                 cc_reacted_test(p as usize, regs.as_ptr(), out.as_mut_ptr());
@@ -278,6 +348,8 @@ mod tests {
         x.share(0);
         let b = x.place(0, 0).unwrap().0;
         let n = |i: usize| b[at(&raw const cc_raw_slots) + i * 8] as usize | (b[at(&raw const cc_raw_slots) + i * 8 + 1] as usize) << 8;
+        println!("{:x?}", std::array::from_fn::<_, 9, _>(|i| n(8 + i)));
+        assert_eq!(std::array::from_fn(|i| n(8 + i)), [0x69, 0x32, 0x33, 0x81, 0x34, 0x35, 0x89, 0x65, 0x66]);
         assert!(n(6) == 0x10 && n(5) != 0 && n(7) != 0 && n(5) != n(7), "{:?}", [n(5), n(6), n(7)]);
     }
     #[test]
