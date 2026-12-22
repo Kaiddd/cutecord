@@ -452,15 +452,18 @@ mod tests {
     cc_reacted_as add
     cc_reacted_as post
     cc_reacted_as pill
+    .globl cc_reacted_trash
     cc_reacted_trash:
         test rsp, 7
         jne 2f
         test rsp, 8
         jne 3f
     2:  ud2
-    3:  sub rsp, 0x28
+    3:  sub rsp, 0x38
+        mov r10, [rsp+0x60]
+        mov [rsp+0x20], r10
         call rax
-        add rsp, 0x28
+        add rsp, 0x38
         movabs rcx, 0xdeaddeaddeaddead
         mov [rsp+0x08], rcx
         mov [rsp+0x10], rcx

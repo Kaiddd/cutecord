@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod cave;
 mod codec;
+mod copyfile;
 mod install;
 mod launch;
 mod logged;
@@ -100,7 +101,7 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, cave: Option<cave::Cave>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
-    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
+    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     safe::starting(exe);
@@ -123,8 +124,9 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let reacted = new(s.plugins.who_reacted, "WhoReacted", reacted::find);
     let logged = new(s.red_deletes(), "MessageLogger", logged::find);
     let colors = new(s.plugins.role_color_everywhere, "RoleColorEverywhere", colors::find);
+    let copy = new(s.plugins.copy_file_contents, "CopyFileContents", copyfile::find);
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
-    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, colors, video };
+    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, colors, copy, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -163,6 +165,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             app.voice.store(hook(f.voice.take(), voice::ROOM)?.unwrap_or(0), Ordering::Relaxed);
             *app.reacted.lock().unwrap() = reacted::Shown::new(hook(f.reacted.take(), reacted::ROOM)?.unwrap_or(0));
             reacted::listen(&app, p.pid);
+            *app.copied.lock().unwrap() = copyfile::Copied::new(hook(f.copy.take(), copyfile::ROOM)?.unwrap_or(0));
             let mut marks = logged::Marks::new(hook(f.logged.take(), logged::ROOM)?.unwrap_or(0), p.pid);
             marks.style(&s);
             marks.add(app.st().deleted.keys());
@@ -227,7 +230,7 @@ fn main() {
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
             match video_module(&e) { Ok((n, p)) => println!("  video decoders: {} in {n}", p.len()), Err(e) => println!("  {e:#}") }
-            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("RoleColorEverywhere", colors::find)] {
+            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("RoleColorEverywhere", colors::find), ("CopyFileContents", copyfile::find)] {
                 match scan::Pe::open(&e).and_then(|pe| find(&pe)) { Ok(x) => println!("  {name}: {}", x.changes()), Err(e) => println!("  {e:#}") }
             }
             println!("  rollout experiments: {}", scan::Pe::open(&e)?.rollout_experiments().unwrap_or_default().join(", "));

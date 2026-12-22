@@ -22,7 +22,7 @@ macro_rules! plugins {
 plugins! {
     call_timer "CallTimer" ["Voice", "Utility"] true "Adds a timer to vcs";
     color_sighted "ColorSighted" ["Appearance", "Accessibility"] true restart "Removes the colorblind-friendly icons from statuses, just like 2015-2017 Discord";
-    copy_file_contents "CopyFileContents" ["Utility"] true "Copy the contents of text file attachments from the message menu";
+    copy_file_contents "CopyFileContents" ["Utility"] true restart "Adds a button to text file attachments to copy their contents";
     copy_user_urls "CopyUserURLs" ["Utility", "Friends"] true "Adds a 'Copy User URL' option to the user context menu.";
     disable_call_idle "DisableCallIdle" ["Voice", "Utility"] true restart "Disables automatically getting kicked from a DM voice call after 3 minutes and being moved to an AFK voice channel.";
     disable_hardware_acceleration "DisableHardwareAcceleration" ["Client"] false restart "Decode videos and screenshares on the CPU. Discord removed this setting in its native client.";
@@ -57,7 +57,7 @@ plugins! {
     valid_user "ValidUser" ["Chat", "Utility"] true "Fix mentions for unknown users showing up as '@unknown-user'";
     view_icons "ViewIcons" ["Media", "Servers", "Appearance"] true "Adds View Avatar/Banner/Avatar Decoration to the user context menu.";
     view_raw "ViewRaw" ["Chat", "Developers"] true "Copy and view the raw content/data of any message or user";
-    voice_download "VoiceDownload" ["Voice", "Media"] true "Adds a download to voice messages.";
+    voice_download "VoiceDownload" ["Voice", "Media"] true restart "Adds a download to voice messages.";
     voice_messages "VoiceMessages" ["Voice"] true restart "Allows you to send voice messages like on mobile. To do so, click the plus button next to the message box and click Record Voice Message";
     volume_booster "VolumeBooster" ["Voice", "Utility"] true restart "Allows you to set the user and stream volume above the default maximum";
     who_reacted "WhoReacted" ["Reactions", "Chat", "Appearance"] true "Shows the users who reacted to a message";

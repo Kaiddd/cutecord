@@ -134,7 +134,7 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
     let list = match t {
         Target::Message { id, .. } => {
             let Some(m) = st.messages.get(id).map(|c| &c.msg) else { return vec![] };
-            vec![(p.copy_file_contents && text_file(m).is_some(), Do::CopyFile), (p.voice_download && app.voice.load(Ordering::Relaxed) == 0 && voice_file(m).is_some(), Do::SaveVoice), (p.who_reacted && app.reacted.lock().unwrap().at == 0 && !m.list("reactions").is_empty(), Do::WhoReacted),
+            vec![(p.copy_file_contents && app.copied.lock().unwrap().at == 0 && text_file(m).is_some(), Do::CopyFile), (p.voice_download && app.voice.load(Ordering::Relaxed) == 0 && voice_file(m).is_some(), Do::SaveVoice), (p.who_reacted && app.reacted.lock().unwrap().at == 0 && !m.list("reactions").is_empty(), Do::WhoReacted),
                 (p.view_raw && s.raw_in_message_menu, Do::Raw), (st.deleted.contains_key(id) || st.edits.contains_key(id), Do::Forget)]
         }
         Target::User(id) => {
@@ -182,7 +182,7 @@ async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
     }
 }
 
-fn told(r: Result<String, String>) -> Show { match r { Ok(t) => Show::Toast(t), Err(t) => Show::Sorry(t) } }
+pub fn told(r: Result<String, String>) -> Show { match r { Ok(t) => Show::Toast(t), Err(t) => Show::Sorry(t) } }
 
 async fn profile(app: &App, id: &str) -> Option<Value> {
     match app.lookup_json(&format!("/users/{id}/profile?with_mutual_guilds=false")).await { Some(p) => Some(p), None => app.lookup_json(&format!("/users/{id}")).await }
@@ -252,7 +252,9 @@ async fn fetch_attachment(app: &App, a: &Value, max: u64) -> Option<Bytes> {
 }
 
 async fn copy_file(app: &App, m: &Value) -> Result<String, String> {
-    let a = text_file(m).ok_or("This message has no text file")?;
+    copy_attachment(app, text_file(m).ok_or("This message has no text file")?).await
+}
+pub async fn copy_attachment(app: &App, a: &Value) -> Result<String, String> {
     if a["size"].as_u64() > Some(5 << 20) { return Err("Files over 5 MB aren't copied".into()) }
     let b = fetch_attachment(app, a, 5 << 20).await.ok_or("Couldn't download the file")?;
     crate::win::copy(std::str::from_utf8(&b).map_err(|_| "This isn't a text file")?);
