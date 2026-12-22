@@ -499,7 +499,7 @@ fn api_response(app: &App, s: &Settings, method: &str, segs: &[&str], query: &st
     guarded("api", || {
         let mut st = app.st();
         if let (["channels", ch, "messages"], "GET") = (segs, method) { st.screen = st.channel_guild.get(*ch).cloned().unwrap_or_default(); st.dm = st.dms.contains(*ch) }
-        if let ["users", id, "profile"] = segs { match v["user"].s("banner") { Some(b) => { st.banners.insert(id.to_string(), b.into()); } None => { st.banners.remove(*id); } } }
+        if let ["users", id, "profile"] = segs { st.note_profile(id, &v); match v["user"].s("banner") { Some(b) => { st.banners.insert(id.to_string(), b.into()); } None => { st.banners.remove(*id); } } }
         rewrite(&mut v, s, &mut st, None);
         app.recolor(&mut st);
         match segs {
@@ -553,7 +553,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let users = std::mem::take(&mut st.users);
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, raw_users: old.raw_users, banners: old.banners, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
+    *st = State { users, raw_users: old.raw_users, banners: old.banners, profiles: old.profiles, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
@@ -622,7 +622,9 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 if was != st.listed.contains(&i) { after = channels::categories(&[i], s, st) }
             },
             "CHANNEL_DELETE" => if let (Some(g), Some(id)) = (&gid, d.s("id")) { if let Some(x) = st.guilds.get_mut(g) { x.channels.remove(id); } st.hidden.remove(id); },
-            "THREAD_CREATE" => if let (Some(g), Some(id)) = (&gid, d.s("id")) { st.channel_guild.insert(id.into(), g.clone()); },
+            "THREAD_CREATE" | "THREAD_UPDATE" => if let Some(g) = &gid { st.note_thread(d, g) },
+            "THREAD_LIST_SYNC" => if let Some(g) = &gid { for x in d.list("threads") { st.note_thread(x, g) } },
+            "THREAD_DELETE" => if let Some(id) = d.s("id") { st.threads.remove(id); },
             "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => if let Some(g) = &gid {
                 if let (Some(x), Some(id)) = (st.guilds.get_mut(g), d["role"].s("id")) { x.roles.insert(id.into(), d["role"].clone()); }
                 st.recolor.insert((g.clone(), String::new()));

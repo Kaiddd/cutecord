@@ -122,6 +122,10 @@ pub struct State {
     pub raw_users: HashMap<String, Box<str>>,
     /// ViewIcons: the banners in the profiles that were opened.
     pub banners: HashMap<String, String>,
+    /// ViewRaw: the profiles that were opened.
+    pub profiles: HashMap<String, Box<str>>,
+    /// Threads, as Discord sent them.
+    pub threads: HashMap<String, Value>,
     /// Group chats, as Discord sent them.
     pub groups: HashMap<String, Value>,
     /// How many members of a thread are online, if its member list was opened.
@@ -334,6 +338,7 @@ impl State {
         }
         if g.get("channels").is_some() {
             e.channels = g.list("channels").iter().filter_map(|c| Some((c.s("id")?.to_string(), c.clone()))).collect();
+            for t in g.list("threads") { self.note_thread(t, id) }
             for c in g.list("channels").iter().chain(g.list("threads")) {
                 if let Some(cid) = c.s("id") {
                     self.channel_guild.insert(cid.into(), id.into());
@@ -343,6 +348,25 @@ impl State {
         }
         for x in g.list("stickers") { self.note_sticker(x, id) }
         for v in g.list("voice_states") { self.voice(v, false) }
+    }
+
+    /// A thread that's new or changed.
+    pub fn note_thread(&mut self, t: &Value, guild: &str) {
+        let Some(id) = t.s("id") else { return };
+        self.channel_guild.insert(id.into(), guild.into());
+        let old = self.threads.entry(id.into()).or_insert_with(|| json!({ "guild_id": guild }));
+        // Who's in it isn't part of a thread for Vencord.
+        for (k, v) in t.as_object().into_iter().flatten() { if !matches!(k.as_str(), "member_ids_preview" | "newly_created") { old[k] = v.clone() } }
+    }
+    /// The answer to a request for somebody's profile: what of it Vencord calls that.
+    pub fn note_profile(&mut self, id: &str, v: &Value) {
+        let mut p = json!({ "user_id": id });
+        let own = v["guild_member_profile"].as_object().filter(|p| p.contains_key("guild_id"));
+        let main = || v["user_profile"].as_object().into_iter().flatten().chain(v.as_object().into_iter().flatten().filter(|(k, _)| matches!(k.as_str(), "connected_accounts" | "application_role_connections" | "premium_since" | "premium_type" | "premium_guild_since" | "legacy_username" | "badges")));
+        match own { Some(o) => for (k, v) in o { p[k] = v.clone() }, None => for (k, v) in main() { p[k] = v.clone() } }
+        // They're only for what's on screen.
+        if self.profiles.len() > 200 { self.profiles.clear() }
+        self.profiles.insert(id.into(), p.to_string().into());
     }
 
     pub fn note_voice(&mut self, v: &Value) { self.voice(v, true) }

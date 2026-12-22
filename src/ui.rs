@@ -225,7 +225,7 @@ impl Menus {
         let more = || {
             let open = t.nodes()?;
             let of = tools::menu_of(open.iter().map(|n| n.id.as_str()))?;
-            let target = tools::target(of, &self.before, self.at, &app.st())?;
+            let target = { let st = app.st(); tools::exact(open.iter().map(|n| n.id.as_str()), of, &st).or_else(|| tools::target(of, &self.before, self.at, &st))? };
             let mut entries = tools::entries(app, &target);
             // Vencord adds only this one here.
             if of == tools::Of::Header { entries.retain(|e| *e == tools::Do::ServerInfo) }

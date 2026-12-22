@@ -32,16 +32,21 @@ impl Do {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Target { Message { channel: String, id: String }, User(String), Guild(String), Channel(String) }
+pub enum Target { Message { channel: String, id: String }, User(String), Guild(String), Channel(String),
+    /// One of several channels with this name: the one with a log.
+    Log(String),
+    Role { guild: String, id: String },
+    /// Somebody's open profile.
+    Profile(String) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Of { Message, User, Guild, Channel, /// The menu under the open server's name.
+pub enum Of { Message, User, Guild, Channel, Role, Profile, /// The menu under the open server's name.
     Header }
 
 /// What a menu is for, by its entries' ids (`cm3-root-copy-link`), which don't depend on the language.
 pub fn menu_of<'a>(ids: impl IntoIterator<Item = &'a str>) -> Option<Of> {
     let mut channel = None;
-    ids.into_iter().find_map(|i| match i.split_once("-root-").filter(|(a, _)| a.starts_with("cm"))?.1 {
+    ids.into_iter().find_map(|i| if ["copy", "invite", "ignore", "block", "unblock"].iter().any(|x| i.split_once("user-profile-overflow-").is_some_and(|(_, r)| r.starts_with(x))) { Some(Of::Profile) } else { match i.split_once("-root-").filter(|(a, _)| a.starts_with("cm"))?.1 {
         "add-reaction" | "quick-0" | "forward" | "mark-unread" | "copy-text" => Some(Of::Message),
         "user-profile" | "message-user" => Some(Of::User),
         "premium-subscribe" | "app-directory" => Some(Of::Header),
@@ -50,8 +55,24 @@ pub fn menu_of<'a>(ids: impl IntoIterator<Item = &'a str>) -> Option<Of> {
         "mark-channel-read" | "mute-channel" | "unmute-channel" | "edit-channel" | "channel-copy-link" => { channel = Some(Of::Channel); None }
         // What stays in the menu of a deleted picture.
         "copy-link" => { channel = channel.or(Some(Of::Message)); None }
+        "copy-role-id" | "view-as-role" => Some(Of::Role),
+        // All there is when a role on a profile is clicked.
+        i if i.starts_with(COPY_ID) => { channel = channel.or(Some(Of::Role)); None }
         _ => None,
-    }).or(channel)
+    } }).or(channel)
+}
+
+/// In developer mode menus say what they're for in an entry's id.
+const COPY_ID: &str = "devmode-copy-id-";
+pub fn exact<'a>(ids: impl IntoIterator<Item = &'a str>, of: Of, st: &State) -> Option<Target> {
+    let id = ids.into_iter().find_map(|i| i.split_once(COPY_ID)).map(|(_, i)| i.to_string())?;
+    match of {
+        Of::User | Of::Profile if st.users.contains_key(&id) => Some(if of == Of::User { Target::User(id) } else { Target::Profile(id) }),
+        Of::Guild if st.guilds.contains_key(&id) => Some(Target::Guild(id)),
+        Of::Channel if channel(st, &id).is_some() => Some(Target::Channel(id)),
+        Of::Role => st.guilds.iter().find(|(_, g)| g.roles.contains_key(&id)).map(|(g, _)| Target::Role { guild: g.clone(), id: id.clone() }),
+        _ => None,
+    }
 }
 
 /// One element of Discord's accessibility tree.
@@ -114,6 +135,18 @@ pub fn target(of: Of, nodes: &[Node], (x, y): (i32, i32), st: &State) -> Option<
             }
             found.map(|i| Target::User(i.into()))
         }
+        (Of::Role, _) => {
+            let row = nodes.iter().filter(|n| n.kind != Role::Menu && n.has(x, y)).min_by_key(|n| n.area())?;
+            let names: Vec<&str> = nodes.iter().filter(|c| c.inside(row)).map(|c| c.name.trim()).collect();
+            let guild = st.open.as_ref().and_then(|c| st.channel_guild.get(c))?;
+            let mut l = st.guilds.get(guild)?.roles.iter().filter(|(_, r)| r.s("name").is_some_and(|n| names.contains(&n.trim())));
+            match (l.next(), l.next()) { (Some((i, _)), None) => Some(Target::Role { guild: guild.clone(), id: i.clone() }), _ => None }
+        }
+        // The largest avatar.
+        (Of::Profile, _) => {
+            let of = |n: &Node| match people(st, &n.name)[..] { [one] if n.name.contains(", ") => Some(one.to_string()), _ => None };
+            nodes.iter().filter(|n| n.kind == Role::Other).filter_map(|n| Some((n.area(), of(n)?))).max_by_key(|n| n.0).map(|n| Target::Profile(n.1))
+        }
         (Of::Header, _) => match &st.open { Some(c) => st.channel_guild.get(c).cloned(), None => st.subscribed.clone() }.map(Target::Guild),
         (Of::Channel, _) => {
             let row = row()?;
@@ -128,10 +161,11 @@ pub fn target(of: Of, nodes: &[Node], (x, y): (i32, i32), st: &State) -> Option<
                 return match (l.next(), l.next()) { (Some((i, _)), None) => Some(Target::Channel(i.clone())), _ => None };
             }
             // Of those with one name, the one with a log.
-            let named: Vec<&String> = st.guilds.get(&st.screen)?.channels.iter().filter(|(_, c)| c.s("name").is_some_and(|n| names.contains(&n))).map(|(i, _)| i).collect();
+            let threads = st.threads.iter().filter(|(_, c)| c.s("guild_id").or(c.s("id").and_then(|i| st.channel_guild.get(i)).map(String::as_str)) == Some(&st.screen));
+            let named: Vec<&String> = st.guilds.get(&st.screen)?.channels.iter().chain(threads).filter(|(_, c)| c.s("name").is_some_and(|n| names.contains(&n))).map(|(i, _)| i).collect();
             if let [one] = named[..] { return Some(Target::Channel(one.clone())) }
             let mut l = st.guilds.get(&st.screen)?.channels.iter().filter(|(i, c)| c.s("name").is_some_and(|n| names.contains(&n)) && !st.log_of(i).is_empty());
-            match (l.next(), l.next()) { (Some((i, _)), None) => Some(Target::Channel(i.clone())), _ => None }
+            match (l.next(), l.next()) { (Some((i, _)), None) => Some(Target::Log(i.clone())), _ => None }
         }
         (Of::Guild, _) => {
             let row = row()?;
@@ -175,6 +209,9 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
             vec![(p.view_icons && u.is_some(), Do::Avatar), (p.view_icons && st.server_avatar(id).is_some(), Do::ServerAvatar), (p.view_icons && u.is_some_and(|u| u.decoration.is_some()), Do::Decoration), (p.view_icons && st.banners.contains_key(id), Do::Banner), (p.copy_user_urls, Do::CopyUrl), (p.view_raw && st.raw_users.contains_key(id), Do::Raw)]
         }
         Target::Channel(id) => vec![(p.view_icons && st.groups.contains_key(id), Do::Avatar), (p.message_logger && !st.log_of(id).is_empty(), Do::ForgetAll), (p.view_raw && channel(&st, id).is_some(), Do::Raw)],
+        Target::Log(_) => vec![(p.message_logger, Do::ForgetAll)],
+        Target::Role { .. } => vec![(p.view_raw, Do::Raw)],
+        Target::Profile(id) => vec![(p.view_raw && st.profiles.contains_key(id), Do::Raw)],
         Target::Guild(id) => {
             let Some(g) = st.guilds.get(id) else { return vec![] };
             vec![(p.server_info, Do::ServerInfo), (p.view_icons && g.icon.is_some(), Do::Avatar), (p.view_icons && g.banner.is_some(), Do::Banner), (p.view_raw, Do::Raw)]
@@ -182,12 +219,10 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
     };
     list.into_iter().filter(|e| e.0).map(|e| e.1).collect()
 }
-/// A channel as Discord described it, if it's certain that it's this one: menus only tell a name.
+/// A channel, thread or group as Discord described it.
 fn channel<'a>(st: &'a State, id: &str) -> Option<&'a Value> {
     if let Some(g) = st.groups.get(id) { return Some(g) }
-    let all = &st.guilds.get(st.channel_guild.get(id)?)?.channels;
-    let c = all.get(id)?;
-    (all.values().filter(|x| x.s("name") == c.s("name")).count() == 1).then_some(c)
+    st.threads.get(id).or_else(|| st.guilds.get(st.channel_guild.get(id)?)?.channels.get(id))
 }
 /// Servers and groups have an icon, not an avatar.
 pub fn name(d: Do, t: &Target) -> &'static str { if d == Do::Avatar && matches!(t, Target::Guild(_) | Target::Channel(_)) { "View Icon" } else { d.label().1 } }
@@ -204,6 +239,8 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
         (Do::Raw, Target::User(id)) => match app.st().raw_users.get(id).and_then(|u| serde_json::from_str(u).ok()) { Some(u) => raw(u, "User", None, &app.s()), None => say("This user isn't loaded") },
         (Do::Raw, Target::Guild(id)) => match app.st().guilds.get(id).map(|g| g.raw.clone()) { Some(g) => raw(g, "Guild", None, &app.s()), None => say("This server isn't loaded") },
         (Do::Raw, Target::Channel(id)) => match channel(&app.st(), id).cloned() { Some(c) => raw(c, "Channel", None, &app.s()), None => say("This channel isn't loaded") },
+        (Do::Raw, Target::Role { guild, id }) => match app.st().guilds.get(guild).and_then(|g| g.roles.get(id)).cloned() { Some(r) => raw(r, "Role", None, &app.s()), None => say("This role isn't loaded") },
+        (Do::Raw, Target::Profile(id)) => match app.st().profiles.get(id).and_then(|p| serde_json::from_str(p).ok()) { Some(p) => raw(p, "Profile", None, &app.s()), None => say("This profile isn't loaded") },
         (Do::CopyUrl, Target::User(id)) => { crate::win::copy(&format!("<https://discord.com/users/{id}>")); Show::Toast("Copied user URL to clipboard!".into()) }
         (Do::Avatar, Target::User(id)) => { let h = app.st().users.get(id).and_then(|u| u.avatar.clone()); image(app, Some(match h { Some(h) => ("avatars", id.clone(), h), None => ("embed", "avatars".into(), plain(id)) })).await }
         (Do::Avatar, Target::Channel(id)) => { let h = app.st().groups.get(id).and_then(|g| g.s("icon")).map(str::to_string); image(app, Some(match h { Some(h) => ("channel-icons", id.clone(), h), None => ("embed", "avatars".into(), plain(id)) })).await }
@@ -223,7 +260,7 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
         }
         (Do::Highlight, Target::Message { channel, id }) => { app.toggle_highlight(channel, id); Show::Nothing }
         (Do::Forget, Target::Message { channel, id }) => { app.forget_message(channel, id); Show::Nothing }
-        (Do::ForgetAll, Target::Channel(id)) => { app.forget_channel(id); Show::Nothing }
+        (Do::ForgetAll, Target::Channel(id) | Target::Log(id)) => { app.forget_channel(id); Show::Nothing }
         (_, Target::Message { id, .. }) => {
             let Some(m) = app.st().messages.get(id).map(|c| c.msg.clone()) else { return say("This message isn't loaded anymore") };
             match d { Do::CopyFile => told(copy_file(app, &m).await), Do::SaveVoice => told(save_voice(app, &m).await), _ => Show::Nothing }
@@ -360,6 +397,10 @@ mod tests {
         assert_eq!(menu_of(["rail-home", "cm1-root-premium-subscribe"]), Some(Of::Header));
         assert_eq!(menu_of(["cm3-root-copy-link", "cm3-root-copy-id"]), Some(Of::Message));
         assert_eq!(menu_of(["cm3-root-something", "rail-home"]), None);
+        assert_eq!(menu_of(["cm3-root-devmode-copy-id-1", "cm3-root-user-profile"]), Some(Of::User));
+        for l in [&["cm3-root-duplicate-role", "cm3-root-view-as-role"][..], &["cm3-root-devmode-copy-id-1"]] { assert_eq!(menu_of(l.iter().copied()), Some(Of::Role)) }
+        for i in ["user-profile-overflow-copy-info-1", "cm1-root-user-profile-overflow-block"] { assert_eq!(menu_of([i]), Some(Of::Profile)) }
+        assert_eq!(menu_of(["user-profile-overflow-menu"]), None);
     }
     #[test]
     fn finds_what_was_clicked() {
@@ -397,11 +438,16 @@ mod tests {
         let list = vec![n(Role::Row, "", "general, unread", 0, 0, 200, 30), n(Role::Text, "", "general", 30, 5, 80, 20), n(Role::Row, "", "memes", 0, 30, 200, 30), n(Role::Text, "", "memes", 30, 35, 80, 20)];
         assert_eq!(target(Of::Channel, &list, (50, 10), &st), None);
         st.edits.insert("77".into(), vec!["before".into()]);
-        assert_eq!(target(Of::Channel, &list, (50, 10), &st), Some(Target::Channel("5".into())));
+        assert_eq!(target(Of::Channel, &list, (50, 10), &st), Some(Target::Log("5".into())));
         assert_eq!(target(Of::Channel, &list, (50, 40), &st), Some(Target::Channel("7".into())));
-        // Which one of two with the same name it is isn't certain enough to show what's in it.
+        // A thread, and one that the menu names itself.
+        st.threads.insert("8".into(), json!({ "id": "8", "guild_id": "9", "name": "plans" }));
+        let thread = [n(Role::Row, "", "plans", 0, 0, 200, 30)];
+        assert_eq!(target(Of::Channel, &thread, (50, 10), &st), Some(Target::Channel("8".into())));
+        assert_eq!(exact(["cm3-root-mute-channel", "cm3-root-devmode-copy-id-8"], Of::Channel, &st), Some(Target::Channel("8".into())));
+        assert_eq!(exact(["cm3-root-devmode-copy-id-123"], Of::Channel, &st), None);
         for (c, g) in [("5", "9"), ("6", "9"), ("7", "9")] { st.channel_guild.insert(c.into(), g.into()); }
-        assert!(channel(&st, "5").is_none() && channel(&st, "7").is_some());
+        assert!(channel(&st, "8").is_some() && channel(&st, "7").is_some() && channel(&st, "123").is_none());
         // Groups: by their name, or by who's in them.
         st.dm = true;
         st.users.insert("4".into(), User { username: "eve".into(), name: Some("Eve".into()), ..Default::default() });
@@ -410,6 +456,25 @@ mod tests {
         let list = vec![n(Role::Row, "", "", 0, 0, 200, 30), n(Role::Text, "", "Bobby, Eve", 30, 5, 80, 20), n(Role::Row, "", "", 0, 30, 200, 30), n(Role::Text, "", "general", 30, 35, 80, 20)];
         assert_eq!([10, 40].map(|y| target(Of::Channel, &list, (50, y), &st)), ["70", "71"].map(|i| Some(Target::Channel(i.into()))));
         assert_eq!(name(Do::Avatar, &Target::Channel("70".into())), "View Icon");
+    }
+    #[test]
+    fn roles_and_profiles() {
+        let mut st = state();
+        let mut g = Guild::default();
+        for (i, name) in [("20", "Mods"), ("21", "Twins"), ("22", "Twins")] { g.roles.insert(i.into(), json!({ "id": i, "name": name })); }
+        st.guilds.insert("9".into(), g);
+        st.channel_guild.insert("5".into(), "9".into());
+        st.open = Some("5".into());
+        let list = [n(Role::Other, "", "", 0, 0, 400, 400), n(Role::Other, "", "bob, Online", 10, 10, 80, 80), n(Role::Other, "", "", 0, 100, 90, 20), n(Role::Text, "", "Mods", 20, 102, 60, 16), n(Role::Text, "", "Twins", 100, 102, 60, 16)];
+        let role = |i: &str| Some(Target::Role { guild: "9".into(), id: i.into() });
+        assert_eq!([(30, 110), (110, 110)].map(|at| target(Of::Role, &list, at, &st)), [role("20"), None]);
+        assert_eq!(exact(["cm3-root-devmode-copy-id-22"], Of::Role, &st), role("22"));
+        assert_eq!(target(Of::Profile, &list, (300, 30), &st), Some(Target::Profile("2".into())));
+        // What Vencord shows of a profile: the one for this server, or the usual one.
+        st.note_profile("2", &json!({ "user": { "id": "2" }, "user_profile": { "bio": "hi" }, "premium_type": 2, "mutual_guilds": [] }));
+        assert_eq!(serde_json::from_str::<Value>(&st.profiles["2"]).unwrap(), json!({ "user_id": "2", "bio": "hi", "premium_type": 2 }));
+        st.note_profile("2", &json!({ "user": { "id": "2" }, "user_profile": { "bio": "hi" }, "guild_member_profile": { "guild_id": "9", "bio": "yo" } }));
+        assert_eq!(serde_json::from_str::<Value>(&st.profiles["2"]).unwrap(), json!({ "user_id": "2", "guild_id": "9", "bio": "yo" }));
     }
     #[test]
     fn raw_data_is_what_discord_said() {
