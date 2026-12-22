@@ -253,21 +253,22 @@ impl Link {
         let mut out = self.out.lock().unwrap();
         if out.api != url[..end] { out.api = url[..end].into() }
     }
-    /// Has Discord's client make a request, like one of its own.
-    pub async fn fetch(&self, method: &str, path: &str) -> Option<(u16, Value)> {
+    /// Has Discord's client make a request, like one of its own. One with a body (JSON) needs a new message of the client's
+    /// in this session, to be like that one.
+    pub async fn fetch(&self, method: &str, path: &str, body: &str) -> Option<(u16, Value)> {
         let m = METHODS.iter().position(|m| *m == method)?;
         let (rx, id, entry) = {
             let mut out = self.out.lock().unwrap();
             let [taken] = self.words::<1>(offset_of!(Room, wants_taken))?;
             if out.api.is_empty() || out.wants - taken >= FEW { return None }
             let url = format!("{}{path}", out.api);
-            let at = self.give(url.as_bytes())?;
+            let at = self.give(&[url.as_bytes(), body.as_bytes()].concat())?;
             out.later.push_back((Instant::now() + LATER, at));
             out.number += 1;
-            let (id, entry) = (out.number, offset_of!(Room, want) + out.wants % FEW * 32);
+            let (id, entry) = (out.number, offset_of!(Room, want) + out.wants % FEW * 48);
             let (tx, rx) = oneshot::channel();
             out.waiting.insert(id, tx);
-            self.write(entry, &[id, m, at, url.len()]).ok()?;
+            self.write(entry, &[id, m, at, url.len(), at + url.len(), body.len()]).ok()?;
             out.wants += 1;
             self.write(offset_of!(Room, wants), &[out.wants]).ok()?;
             (rx, id, entry)
@@ -325,6 +326,8 @@ mod tests {
     static SENT: Mutex<Vec<String>> = Mutex::new(vec![]);
     static MADE: Mutex<Vec<(u8, String, String)>> = Mutex::new(vec![]);
     static LET_GO: AtomicUsize = AtomicUsize::new(0);
+    /// Which method the requests that were made had when they were copied.
+    static LIKE: Mutex<Vec<usize>> = Mutex::new(vec![]);
     fn text(at: usize, len: usize) -> String { unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(at as *const u8, len)).into() } }
     extern "win64" fn alloc(size: usize, align: usize) -> usize { LIVE.fetch_add(size as isize, SeqCst); unsafe { std::alloc::alloc(Layout::from_size_align(size, align).unwrap()) as usize } }
     extern "win64" fn free(at: usize, size: usize, align: usize) { LIVE.fetch_sub(size as isize, SeqCst); unsafe { std::alloc::dealloc(at as _, Layout::from_size_align(size, align).unwrap()) } }
@@ -347,6 +350,7 @@ mod tests {
             let u = put_text(&text(*from.add(0xa0 / 8), *from.add(0xa8 / 8)));
             for i in 0..3 { *out.add(0x98 / 8 + i) = u[i] }
             for o in [0x100, 0x128] { let x = *from.add(o / 8); if x != 0 { (*(x as *const AtomicUsize)).fetch_add(1, SeqCst); } }
+            if *from.add(0x60 / 8) == 1 { *out.add(0x60 / 8) = 1; let f: extern "win64" fn(*mut usize, usize, usize, usize) = std::mem::transmute(*(*from.add(0x68 / 8) as *const usize)); f(out.add(0x68 / 8), from as usize + 0x80, *from.add(0x70 / 8), *from.add(0x78 / 8)) }
         }
         out as usize
     }
@@ -355,16 +359,19 @@ mod tests {
     #[repr(C)]
     struct Table { drop: extern "win64" fn(*mut Made), size: usize, align: usize, poll: extern "win64" fn(*mut usize, *mut Made, *mut Cx) -> *mut usize }
     static MADE_TABLE: Table = Table { drop: drop_made, size: size_of::<Made>(), align: 8, poll: poll_made };
-    // A body of Discord's is freed by its fifth function.
-    extern "win64" fn drop_bytes(_: usize, at: usize, len: usize) { free(at, len, 1) }
-    fn bytes_table() -> usize { static T: std::sync::OnceLock<Box<[usize; 5]>> = std::sync::OnceLock::new(); T.get_or_init(|| Box::new([0, 0, 0, 0, drop_bytes as *const () as usize])).as_ptr() as usize }
+    // A body of Discord's is copied by its first function and freed by its fifth.
+    extern "win64" fn copy_bytes(out: *mut [usize; 4], _: usize, at: usize, len: usize) { unsafe { *out = [bytes_table(), put_text(&text(at, len))[1], len, OWNER] } }
+    /// It gets the body's owner itself, not where that is.
+    const OWNER: usize = 0x77;
+    extern "win64" fn drop_bytes(owner: usize, at: usize, len: usize) { assert_eq!(owner, OWNER); free(at, len, 1) }
+    fn bytes_table() -> usize { static T: std::sync::OnceLock<Box<[usize; 5]>> = std::sync::OnceLock::new(); T.get_or_init(|| Box::new([copy_bytes as *const () as usize, 0, 0, 0, drop_bytes as *const () as usize])).as_ptr() as usize }
     extern "win64" fn drop_made(m: *mut Made) {
         unsafe {
             let r = &(*m).req;
             LET_GO.fetch_add(1, SeqCst);
             drop_headers(r.as_ptr());
             if r[0x98 / 8] != 0 { free(r[0xa0 / 8], r[0x98 / 8], 1) }
-            if r[0x60 / 8] == 1 { let d: extern "win64" fn(usize, usize, usize) = std::mem::transmute(*(r[0x68 / 8] as *const usize).add(4)); d(m as usize + 0x80, r[0x70 / 8], r[0x78 / 8]) }
+            if r[0x60 / 8] == 1 { let d: extern "win64" fn(usize, usize, usize) = std::mem::transmute(*(r[0x68 / 8] as *const usize).add(4)); d(r[0x80 / 8], r[0x70 / 8], r[0x78 / 8]) }
             for o in [0x100, 0x128] { if r[o / 8] != 0 { (*(r[o / 8] as *const AtomicUsize)).fetch_sub(1, SeqCst); } }
         }
     }
@@ -375,6 +382,7 @@ mod tests {
             if (*m).polls == 1 { (*cx).waker().wake_by_ref(); *out = -2isize as usize; return out }
             let r = &(*m).req;
             let (url, body) = (text(r[0xa0 / 8], r[0xa8 / 8]), if r[0x60 / 8] == 1 { text(r[0x70 / 8], r[0x78 / 8]) } else { String::new() });
+            LIKE.lock().unwrap().push(r[0xb0 / 8]);
             MADE.lock().unwrap().push((r[0xd0 / 8] as u8, url.clone(), body));
             if url.contains("broken") { *out = -1isize as usize; return out }
             no_headers(out);
@@ -426,8 +434,9 @@ mod tests {
             let mut r = [0usize; 40];
             no_headers(r.as_mut_ptr());
             for (i, v) in put_text(url).into_iter().enumerate() { r[0x98 / 8 + i] = v }
-            if let Some(b) = body { let b = put_text(b); r[0x60 / 8] = 1; r[0x68 / 8] = bytes_table(); (r[0x70 / 8], r[0x78 / 8]) = (b[1], b[2]) }
+            if let Some(b) = body { let b = put_text(b); r[0x60 / 8] = 1; r[0x68 / 8] = bytes_table(); (r[0x70 / 8], r[0x78 / 8], r[0x80 / 8]) = (b[1], b[2], OWNER) }
             r[0xc8 / 8] = 3;
+            r[0xb0 / 8] = method as usize;
             r[0xd0 / 8] = method as usize;
             r[0x100 / 8] = self.extra.as_ptr() as usize;
             unsafe { (*(self.extra.as_ptr() as *const AtomicUsize)).fetch_add(1, SeqCst); }
@@ -495,7 +504,7 @@ mod tests {
 
         // Requests before there's a session go through and aren't copied.
         assert_eq!(client.run(client.request(1, "https://discord.com/api/v9/users/@me", None)).await, Some((200, r#"{"from":"discord"}"#.into())));
-        assert!(link.fetch("DELETE", "/early").await.is_none());
+        assert!(link.fetch("DELETE", "/early", "").await.is_none());
 
         // Nothing is added before the session runs, or while Discord doesn't read.
         let mut noop = Cx::from_waker(Waker::noop());
@@ -591,22 +600,27 @@ mod tests {
         let stop = Arc::new(tokio::sync::Notify::new());
         let s2 = stop.clone();
         let task = tokio::spawn(async move { tokio::select! { _ = s2.notified() => {} _ = std::future::poll_fn(|cx| { assert_eq!(round(cx, 0)[0], -2isize as usize); Poll::<()>::Pending }) => {} } });
-        assert_eq!(link.fetch("GET", "/users/5").await, Some((200, serde_json::json!({ "from": "discord" }))));
-        assert_eq!(link.fetch("DELETE", "/channels/1/messages/lost").await.unwrap().0, 404);
-        assert!(link.fetch("GET", "/broken").await.is_none());
-        let made: Vec<_> = std::mem::take(&mut *MADE.lock().unwrap()).into_iter().map(|m| (m.0, m.1)).collect();
-        assert_eq!(made, [(1, api("/users/5")), (4, api("/channels/1/messages/lost")), (1, api("/broken"))]);
+        assert_eq!(link.fetch("GET", "/users/5", "").await, Some((200, serde_json::json!({ "from": "discord" }))));
+        assert_eq!(link.fetch("DELETE", "/channels/1/messages/lost", "").await.unwrap().0, 404);
+        assert!(link.fetch("GET", "/broken", "").await.is_none());
+        // One with a body is like the message from before, but has neither that one's body nor its address.
+        LIKE.lock().unwrap().clear();
+        assert_eq!(link.fetch("POST", "/channels/1/attachments", r#"{"files":[]}"#).await.unwrap().0, 200);
+        assert_eq!(link.fetch("GET", "/users/7", "").await.unwrap().0, 200);
+        assert_eq!(*LIKE.lock().unwrap(), [2, 1]);
+        let made: Vec<_> = std::mem::take(&mut *MADE.lock().unwrap()).into_iter().map(|m| (m.0, m.1, m.2)).collect();
+        assert_eq!(made, [(1, "/users/5", ""), (4, "/channels/1/messages/lost", ""), (1, "/broken", ""), (2, "/channels/1/attachments", r#"{"files":[]}"#), (1, "/users/7", "")].map(|(m, u, b)| (m, api(u), b.to_string())));
         // The next login brings a new copy, and frees the old one.
         link.runs(true);
         get("/users/@me").await;
-        assert!(link.fetch("GET", "/users/6").await.is_some());
+        assert!(link.fetch("GET", "/users/6", "").await.is_some());
         stop.notify_one();
         task.await.unwrap();
 
-        // Nothing is left but the one copy (its headers), and nobody else's counts changed.
+        // Nothing is left but the two copies (their headers), and nobody else's counts changed.
         tokio::time::sleep(Duration::from_millis(100)).await;
         round(&mut noop, 0);
-        assert_eq!((LIVE.load(SeqCst), client.extra[0], client.client[0]), (24, 1, 2));
+        assert_eq!((LIVE.load(SeqCst), client.extra[0], client.client[0]), (48, 1, 2));
         assert_eq!(OWNERS.load(SeqCst) as usize, LET_GO.load(SeqCst));
         assert!(side.ticks.load(SeqCst) > 0);
     }
