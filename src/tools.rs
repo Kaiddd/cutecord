@@ -21,7 +21,7 @@ impl Do {
             Do::Forget => ("\u{E81C}", "Remove Message History"),
             Do::CopyUrl => ("\u{E71B}", "Copy User URL"),
             Do::Avatar => ("\u{E91B}", "View Avatar"),
-            Do::Decoration => ("\u{E91B}", "View Decoration"),
+            Do::Decoration => ("\u{E91B}", "View Avatar Decoration"),
             Do::Banner => ("\u{E91B}", "View Banner"),
             Do::ServerInfo => ("\u{E946}", "Server Info"),
         }
@@ -201,8 +201,12 @@ async fn picture(app: &App, url: &str, max: u32) -> Option<Picture> {
 async fn image(app: &App, i: Option<(&str, String, String)>) -> Show {
     let Some((kind, id, h)) = i else { return Show::Sorry("There is no image".into()) };
     let base = if id.is_empty() { format!("{}/{kind}/{h}", app.cdn) } else { format!("{}/{kind}/{id}/{h}", app.cdn) };
-    match picture(app, &format!("{base}.png?size=1024"), 1024).await {
-        Some(p) => Show::Dialog(Dialog { plain: true, pictures: vec![p], buttons: vec![("Open in Browser".into(), Press::Open(format!("{base}.{}?size=4096", if h.starts_with("a_") { "gif" } else { "png" })))], ..Default::default() }),
+    let s = app.s();
+    // Animated pictures (their names start with a_) only move as webp or gif.
+    let link = |size: u32| if id.is_empty() { format!("{base}.png?size={size}") } else if h.starts_with("a_") { format!("{base}.webp?size={size}&animated=true") } else { format!("{base}.{}?size={size}", if matches!(s.icon_format.as_str(), "png" | "jpg") { &s.icon_format } else { "webp" }) };
+    // Shown here as png, which Windows always reads. Decorations only exist as png.
+    match picture(app, &format!("{base}.png?size={}", s.icon_size.clamp(16, 4096)), 1024).await {
+        Some(p) => Show::Dialog(Dialog { plain: true, pictures: vec![p], buttons: vec![("Open in Browser".into(), Press::Open(link(4096)))], ..Default::default() }),
         None => Show::Sorry("Couldn't load the image".into()),
     }
 }
