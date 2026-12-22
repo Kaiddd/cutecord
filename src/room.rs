@@ -2,8 +2,9 @@
 //!
 //! Discord moves a menu that would go over the window's bottom edge up until it fits. Here that edge is
 //! a bit higher, for menus that open at the mouse, so that there's always place for more entries below.
-//! Two of Discord's instructions read the window's height for this: one where it puts something next to a
-//! point, one where a menu decides how tall it can be. Each then goes through a copy that subtracts the room.
+//! A few of Discord's instructions read the window's height for this: where it puts something next to a point
+//! (there are two such functions), and where a menu decides how tall it can be. Each then goes through a copy
+//! that subtracts the room.
 use crate::scan::{Patch, Pe};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
@@ -52,33 +53,39 @@ impl Room {
     }
 }
 
-/// `movss xmmN, [rsp+at]` in `d`: where, how long, and N.
-fn stack_loads(d: &[u8], at: u32) -> Vec<(usize, usize, u8)> {
+/// Every `movss xmmN, [rsp+x]` in `d`: its x, where it is, how long, and N.
+fn stack_loads(d: &[u8]) -> Vec<(u32, usize, usize, u8)> {
     let mut out = vec![];
     for i in memchr::memmem::find_iter(d, &[0x0f, 0x10]) {
         let high = i >= 1 && d[i - 1] == 0x44;
         let Some(s) = i.checked_sub(1 + high as usize) else { continue };
-        let (Some(m), Some(0x24), 0xf3) = (d.get(i + 2), d.get(i + 3), d[s]) else { continue };
-        let n = match m & 0xc7 { 0x44 if d.get(i + 4).is_some_and(|x| *x as u32 == at) && at < 128 => 5, 0x84 if d.get(i + 4..i + 8) == Some(&at.to_le_bytes()) => 8, _ => continue };
-        out.push((s, i + n - s, (m >> 3 & 7) + if high { 8 } else { 0 }));
+        let (Some(m), Some(0x24), 0xf3, Some(x)) = (d.get(i + 2), d.get(i + 3), d[s], d.get(i + 4..i + 8)) else { continue };
+        let (x, n) = match m & 0xc7 { 0x44 if x[0] < 128 => (x[0] as u32, 5), 0x84 => (u32::from_le_bytes(x.try_into().unwrap()), 8), _ => continue };
+        out.push((x, s, i + n - s, (m >> 3 & 7) + if high { 8 } else { 0 }));
     }
     out
 }
 
+/// Where a function takes the window's height, if it's f(.., width, height, the window's width, its height, margin, ..):
+/// five numbers in a row, each read once.
+fn window_height(f: &[u8]) -> Option<(usize, usize, u8)> {
+    let l = stack_loads(f);
+    let once = |x: u32| { let mut m = l.iter().filter(|l| l.0 == x); m.next().filter(|_| m.next().is_none()) };
+    let mut rows = l.iter().filter(|l| l.0 >= 0x48 && (0..5).all(|i| once(l.0 + i * 8).is_some()));
+    match (rows.next(), rows.next()) { (Some(r), None) => once(r.0 + 24).map(|l| (l.1, l.2, l.3)), _ => None }
+}
+
 pub fn find(pe: &Pe) -> Result<Room> {
-    // Which corner ends up at the point when it's flipped to its other side: two small tables, both in this function.
+    // Which corner ends up at the point when it's flipped to its other side: a small table in the function.
     let (text, d) = pe.section(".text")?;
-    let mut at: Vec<(usize, usize)> = vec![];
+    let mut loads: Vec<Load> = vec![];
     for i in memchr::memmem::find_iter(d, &[1, 0, 3, 2, 4, 5, 7, 6]) {
         let (a, b) = pe.function_range(text.rva + i)?;
-        if b - a < 0x800 && !at.contains(&(a, b)) && pe.bytes(a, b - a).is_some_and(|f| memchr::memmem::find(f, &[2, 3, 0, 1, 5, 4, 6, 7]).is_some()) { at.push((a, b)) }
+        if b - a > 0x800 { continue }
+        let f = pe.bytes(a, b - a).context("function outside the file")?;
+        if let Some((s, n, reg)) = window_height(f) { let l = Load { rva: a + s, old: f[s..s + n].into(), reg, second: false }; if !loads.contains(&l) { loads.push(l) } }
     }
-    let [(a, b)] = at[..] else { bail!("{WHAT}: found {} functions that place something", at.len()) };
-    let f = pe.bytes(a, b - a).context("function outside the file")?;
-    // f(result, x, y, width, height, the window's width, its height, margin, ..): the 7th is 0x40 above the frame.
-    let [0x48, 0x83, 0xec, frame, ..] = f else { bail!("{WHAT}: unexpected start") };
-    let [(s, n, reg)] = stack_loads(f, *frame as u32 + 0x40)[..] else { bail!("{WHAT}: the height isn't read once") };
-    let mut loads = vec![Load { rva: a + s, old: f[s..s + n].into(), reg, second: false }];
+    if !(1..=3).contains(&loads.len()) { bail!("{WHAT}: found {} functions that place something", loads.len()) }
 
     // The menu takes `Some(the window's size)` for its own limit: `mov word [window+..], 0x101; mov dword [menu+..], 1; movsd xmmN, [window+..]`.
     let re = Regex::new(r"(?s-u)\x66\x41?\xc7[\x80-\x87].{4}\x01\x01\x41?\xc7[\x80-\x87].{4}\x01\x00\x00\x00(\xf2\x41?\x0f\x10[\x80-\xbf].{4})\xf2").unwrap();
@@ -98,7 +105,9 @@ mod tests {
     fn goes_through_a_copy_that_leaves_room() {
         let one = Load { rva: 0x1000, old: vec![0xf3, 0x0f, 0x10, 0xac, 0x24, 0x98, 0, 0, 0], reg: 5, second: false };
         let two = Load { rva: 0x2000, old: vec![0xf2, 0x0f, 0x10, 0x83, 0x20, 0x3c, 0, 0], reg: 0, second: true };
-        assert_eq!(stack_loads(&[&[0x90][..], &one.old].concat(), 0x98), [(1, 9, 5)]);
+        let arg = |x: u8| [0xf3, 0x0f, 0x10, 0xac, 0x24, x, 0, 0, 0];
+        assert_eq!(window_height(&[0x80, 0x88, 0x90, 0x98, 0xa0].map(arg).concat()), Some((27, 9, 5)));
+        assert_eq!(window_height(&[0x80, 0x88, 0x90, 0x98].map(arg).concat()), None);
         let (b, p) = Room { loads: vec![one.clone(), two] }.place(0x100000, 0x200000, (190., 80.)).unwrap();
         assert_eq!((&b[4..8], &b[16..20]), (&80f32.to_le_bytes()[..], &190f32.to_le_bytes()[..]));
         assert_eq!(p[0].new[..5], [0xe9, 0x1b, 0xf0, 0x0f, 0]);
