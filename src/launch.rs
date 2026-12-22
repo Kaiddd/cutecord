@@ -203,14 +203,34 @@ pub fn direct(exe: &Path, args: &[OsString], env: &[(String, String)]) -> Result
     Proc::open(c.id())
 }
 
+/// Puts a hook into a client that hasn't started, and says where the memory it shares with cutecord is.
+/// `None` when that didn't work, but Discord can start; an error when it can't.
+pub fn hook(p: &Proc, mut x: Extension, room: usize) -> Result<Option<usize>> {
+    let at = unsafe { VirtualAllocEx(p.h, std::ptr::null(), room, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as usize;
+    if at == 0 { eprintln!("skipped: no memory to share"); return Ok(None) }
+    x.share(at);
+    let b = image_base(p.h)?;
+    Ok(optional(extend(p.h, b, "hook", (x.len(), x.len()), |to| x.place(b, to)))?.map(|_| at))
+}
+/// Discord also runs without this, unless it's half done.
+fn optional(r: Result<usize>) -> Result<Option<usize>> { match r { Err(e) if e.is::<Half>() => Err(e), Err(e) => { eprintln!("skipped: {e:#}"); Ok(None) } Ok(at) => Ok(Some(at)) } }
+/// Writes to memory shared with the running client.
+pub fn poke(pid: u32, at: usize, b: &[u8]) {
+    unsafe {
+        let h = OpenProcess(PROCESS_VM_WRITE | PROCESS_VM_OPERATION, 0, pid);
+        if h.is_null() { return }
+        WriteProcessMemory(h, at as _, b.as_ptr() as _, b.len(), std::ptr::null_mut());
+        CloseHandle(h);
+    }
+}
+
 /// Patches a client that hasn't started running, and lets it run.
 pub fn begin(p: &Proc, patches: &[Patch], section: Option<&Extension>, room: Option<(&Room, (f32, f32))>, cave: Option<&Cave>) -> Result<Option<Table>> {
     let b = image_base(p.h)?;
     patches.iter().try_for_each(|x| apply(p.h, b, x))?;
-    let ok = |r: Result<usize>| match r { Err(e) if e.is::<Half>() => Err(e), Err(e) => { eprintln!("skipped: {e:#}"); Ok(None) } Ok(at) => Ok(Some(at)) };
-    if let Some(x) = section { ok(extend(p.h, b, "settings section", (x.len(), x.len()), |at| x.place(b, at)))?; }
-    if let Some((x, n)) = room { ok(extend(p.h, b, "room under menus", (x.len(), x.len()), |at| x.place(b, at, n)))?; }
-    let table = match cave { Some(x) => ok(extend(p.h, b, "icons next to names", (Cave::LEN, Cave::CODE), |at| x.place(b, at)))?.map(|at| Table::new(p.h, at, x)), None => None };
+    if let Some(x) = section { optional(extend(p.h, b, "settings section", (x.len(), x.len()), |at| x.place(b, at)))?; }
+    if let Some((x, n)) = room { optional(extend(p.h, b, "room under menus", (x.len(), x.len()), |at| x.place(b, at, n)))?; }
+    let table = match cave { Some(x) => optional(extend(p.h, b, "icons next to names", (Cave::LEN, Cave::CODE), |at| x.place(b, at)))?.map(|at| Table::new(p.h, at, x)), None => None };
     resume(p.pid)?;
     Ok(table)
 }

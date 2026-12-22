@@ -1,12 +1,12 @@
 //! The loopback proxy between Discord and discord.com. Addresses carry a random key, so nothing else
 //! on this PC can use it. If anything here can't handle some traffic, that traffic passes unchanged.
-use crate::{codec::Codec, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
+use crate::{codec::Codec, favorites, launch, reacted, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
 use anyhow::Result;
 use axum::{body::Body, extract::{ws::{self, WebSocket}, FromRequestParts, Request, State as Ax, WebSocketUpgrade}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}, Router};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::{collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::Duration};
+use std::{collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::Duration};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest, Message};
 
@@ -32,6 +32,12 @@ pub struct App {
     pub report: RwLock<(String, crate::Report)>,
     /// The settings Discord was started with.
     pub started: RwLock<Option<Settings>>,
+    /// FavoriteEmojiFirst: the memory shared with Discord, and how often it was written to.
+    pub favorites: Mutex<Option<(usize, usize)>>,
+    /// VoiceDownload: the memory shared with Discord. 0: there's no button in the player.
+    pub voice: AtomicUsize,
+    /// WhoReacted: what's in the memory shared with Discord.
+    pub reacted: Mutex<reacted::Shown>,
     /// Discord's own font files, from the installed client.
     pub fonts: RwLock<Vec<Vec<u8>>>,
     /// The icons next to names, in Discord's memory.
@@ -53,7 +59,7 @@ impl App {
         Ok(Arc::new(Self {
             up: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.
@@ -127,6 +133,20 @@ impl App {
         rewrite(&mut m, &self.s(), &mut st, g.as_deref());
         drop(st);
         self.emit(json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }));
+    }
+
+    /// Has Discord draw a message again.
+    pub fn redraw(&self, ch: &str, id: &str) {
+        let g = self.st().channel_guild.get(ch).cloned();
+        self.emit(json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": { "id": id, "channel_id": ch, "guild_id": g } }));
+    }
+
+    /// The account's favourite emojis, from the settings Discord syncs. `all`: these are all the settings.
+    fn note_favorites(&self, proto: &Value, all: bool) {
+        let Some(keys) = favorites::read(proto).or(all.then(Vec::new)) else { return };
+        let Some(m) = &mut *self.favorites.lock().unwrap() else { return };
+        for (o, b) in favorites::writes(&keys, m.1) { launch::poke(self.pid.load(Ordering::Relaxed), m.0 + o, &b) }
+        m.1 += 1;
     }
 
     /// A read-only lookup with the account's own session.
@@ -245,6 +265,7 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
 
     let mut bytes = axum::body::to_bytes(body, 1 << 30).await?;
     let mut changed = false;
+    if let (["users", "@me", "settings-proto", "2"], &Method::PATCH) = (segs, &method) { if let Ok(b) = serde_json::from_slice::<Value>(&bytes) { app.note_favorites(&b["settings"], false) } }
     match segs {
         ["channels", ch, "messages"] | ["channels", ch, "messages", _] if method == Method::POST || method == Method::PATCH => {
             if let Ok(mut b) = serde_json::from_slice::<Value>(&bytes) {
@@ -309,6 +330,7 @@ async fn api_response(app: &App, s: &Settings, method: &Method, segs: &[String],
             match &mut v { Value::Array(a) => a.iter_mut().filter(|m| messages::is_message(m)).for_each(|m| messages::add_mentions(m, &users)), m => messages::add_mentions(m, &users) }
         }
     }
+    if let ["users", "@me", "settings-proto", "2"] = segs[..] { app.note_favorites(&v["settings"], method == Method::GET) }
     guarded("api", || {
         let mut st = app.st();
         rewrite(&mut v, s, &mut st, None);
@@ -446,10 +468,15 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
     let t = v.s("t").unwrap_or("").to_string();
     // An answer to cutecord, which the client never asked for.
     if t == "GUILD_MEMBERS_CHUNK" { if let Some(tx) = v["d"].s("nonce").and_then(|n| app.asked.lock().unwrap().get(n).cloned()) { let _ = tx.send(v["d"].take()); return vec![] } }
+    if let Some(by) = match t.as_str() { "MESSAGE_REACTION_ADD" => Some(1), "MESSAGE_REACTION_REMOVE" => Some(-1), "MESSAGE_REACTION_REMOVE_ALL" | "MESSAGE_REACTION_REMOVE_EMOJI" => Some(0), _ => None } {
+        { let mut st = app.st(); st.note_user(&v["d"]["member"]["user"]); st.react(&v["d"], by); }
+        reacted::changed(app, &v["d"], by);
+    }
     let mut st = app.st();
     let st = &mut *st;
     let mut after = vec![];
     let gid = v["d"].s("guild_id").map(str::to_string);
+    if t == "USER_SETTINGS_PROTO_UPDATE" && v["d"]["settings"]["type"] == 2 { app.note_favorites(&v["d"]["settings"]["proto"], v["d"]["partial"] != true) }
     {
         let d = &mut v["d"];
         match t.as_str() {
@@ -485,9 +512,6 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "RELATIONSHIP_REMOVE" => if let Some(id) = d.s("id") { st.relations.remove(id); },
             "VOICE_STATE_UPDATE" => st.note_voice(d),
             "SESSIONS_REPLACE" => people::sessions(d.as_array().map_or(&[], |a| a), st),
-            "MESSAGE_REACTION_ADD" => st.react(d, 1),
-            "MESSAGE_REACTION_REMOVE" => st.react(d, -1),
-            "MESSAGE_REACTION_REMOVE_ALL" | "MESSAGE_REACTION_REMOVE_EMOJI" => st.react(d, 0),
             "TYPING_START" => channels::typing_start(d, st),
             "MESSAGE_CREATE" => if let (Some(c), Some(u)) = (d.s("channel_id"), d["author"].s("id")) { channels::typing_stop(c, u, st) },
             "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" if s.plugins.message_logger => {

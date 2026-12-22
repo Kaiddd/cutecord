@@ -26,13 +26,21 @@ enum To { Image(usize), Blob(usize) }
 
 /// Data to put near Discord's code, and the places that should use it. Final once both addresses are known.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
-pub struct Extension { blob: Vec<u8>, pointers: Vec<(usize, To)>, offsets: Vec<(usize, usize, usize)>, leas: Vec<(usize, Vec<u8>, usize)>, patches: Vec<Patch> }
+pub struct Extension { blob: Vec<u8>, #[serde(default)] memory: usize, pointers: Vec<(usize, To)>, offsets: Vec<(usize, usize, usize)>, leas: Vec<(usize, Vec<u8>, usize)>, patches: Vec<Patch> }
 
 impl Extension {
     pub fn len(&self) -> usize { self.blob.len() }
     pub fn changes(&self) -> usize { self.leas.len() + self.patches.len() }
     fn align(&mut self, n: usize) -> usize { self.blob.resize(self.blob.len().next_multiple_of(n), 0); self.blob.len() }
     fn text(&mut self, t: &str) -> usize { let at = self.blob.len(); self.blob.extend(t.bytes()); at }
+
+    /// Code to run instead of functions of Discord's, by changing calls of them. `memory`: where the address of the
+    /// shared memory goes in it. `functions`: where the addresses of Discord's functions go, and the functions.
+    /// `calls`: the calls, and where in the code they go now.
+    pub fn hooks(code: Vec<u8>, memory: usize, functions: Vec<(usize, usize)>, calls: Vec<(Patch, usize)>) -> Self {
+        Self { blob: code, memory, pointers: functions.into_iter().map(|(o, f)| (o, To::Image(f))).collect(), leas: calls.into_iter().map(|(c, o)| (c.rva, c.old, o)).collect(), ..Default::default() }
+    }
+    pub fn share(&mut self, at: usize) { self.blob[self.memory..self.memory + 8].copy_from_slice(&(at as u64).to_le_bytes()) }
 
     /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`.
     pub fn place(&self, base: usize, at: usize) -> Result<(Vec<u8>, Vec<Patch>)> {

@@ -21,7 +21,7 @@ fn varint(b: &[u8], at: &mut usize) -> Option<u64> {
     None
 }
 /// (field number, wire type, value range) of each field in `b[from..to]`.
-fn fields(b: &[u8], from: usize, to: usize) -> Option<Vec<(u64, u64, usize, usize)>> {
+pub fn fields(b: &[u8], from: usize, to: usize) -> Option<Vec<(u64, u64, usize, usize)>> {
     let (mut at, mut out) = (from, vec![]);
     while at < to {
         let k = varint(b, &mut at)?;

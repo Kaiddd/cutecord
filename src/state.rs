@@ -249,7 +249,7 @@ impl State {
     }
 }
 
-fn same_emoji(a: &Value, b: &Value) -> bool { a.s("id") == b.s("id") && (a.s("id").is_some() || a.s("name") == b.s("name")) }
+pub fn same_emoji(a: &Value, b: &Value) -> bool { a.s("id") == b.s("id") && (a.s("id").is_some() || a.s("name") == b.s("name")) }
 
 pub fn role_ids(m: &Value) -> Vec<String> { m.list("roles").iter().filter_map(|r| r.as_str().map(Into::into)).collect() }
 

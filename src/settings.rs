@@ -28,6 +28,7 @@ plugins! {
     disable_hardware_acceleration "DisableHardwareAcceleration" ["Client"] false restart "Decode videos and screenshares on the CPU. Discord removed this setting in its native client.";
     experiments "Experiments" ["Developers", "Utility"] true restart "Enable Access to Experiments & other dev-only features in Discord!";
     fake_nitro "FakeNitro" ["Emotes", "Chat"] true "Allows you to send fake emojis and stickers";
+    favorite_emoji_first "FavoriteEmojiFirst" ["Emotes", "Customisation"] true restart "Puts your favorite emoji first in the emoji autocomplete.";
     fix_images_quality "FixImagesQuality" ["Media", "Appearance"] true "Improves quality of images by loading them at their original resolution";
     force_owner_crown "ForceOwnerCrown" ["Roles", "Appearance", "Servers"] true "Force the owner crown next to usernames even if the server is large.";
     keep_current_channel "KeepCurrentChannel" ["Utility", "Organisation"] true "Attempt to navigate to the channel you were in before loading Discord.";
@@ -69,6 +70,8 @@ pub enum Kind {
     Choice(&'static [(&'static str, &'static str)]),
     /// Ids, separated by commas.
     Ids,
+    /// Text or a number.
+    Text,
     Rules, Lines,
 }
 pub struct Opt { pub id: &'static str, pub plugin: &'static str, pub name: &'static str, pub kind: Kind, pub about: &'static str }
@@ -101,6 +104,9 @@ pub const OPTIONS: &[Opt] = &[
     opt("channel_filter", "show_hidden_channels", "Channel Filter", Kind::Choice(&[("all", "All hidden channels"), ("voice", "Only voice and stage channels"), ("voice_with_users", "Only voice and stage channels with users connected")]), "Which hidden channels to show. Other hidden channels only show their name and topic if Discord didn't hide them, but in voice channels you can still see who's connected."),
     opt("show_mode", "show_hidden_channels", "Show Mode", Kind::Choice(&[("lock", "Plain style with Lock Icon instead"), ("eye", "Muted style with hidden eye icon on the right")]), "The mode used to display hidden channels."),
     opt("text_replace", "text_replace", "Rules", Kind::Rules, "Find, what to put instead, and the text a message must contain for the rule to apply (optional)"),
+    opt("reaction_limit", "who_reacted", "Reaction Limit", Kind::Choice(&[("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8"), ("9", "9"), ("10", "10")]), "Only show for messages with at most this many reactions"),
+    opt("reactor_limit", "who_reacted", "Reactor Limit", Kind::Text, "Only show for reactions with at most this many users who reacted (0 to always show)"),
+    opt("who_reacted_not_read_only", "who_reacted", "Disable Read Only Channels", Kind::Switch, "Disable showing for messages sent in channels that you cannot send messages, such as announcement channels"),
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -138,6 +144,9 @@ pub struct Settings {
     pub fake_nitro_stickers: bool,
     pub fake_nitro_emoji_size: u32,
     pub text_replace: Vec<Rule>,
+    pub reaction_limit: u32,
+    pub reactor_limit: u32,
+    pub who_reacted_not_read_only: bool,
     pub loading_quotes: Vec<String>,
     /// VolumeBooster's volumes above 200%, which Discord isn't told about.
     pub boosted_volumes: crate::volume::Boosts,
@@ -154,7 +163,7 @@ impl Default for Settings {
             channel_filter: "all".into(), show_mode: "lock".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, fake_nitro_emojis: true, fake_nitro_stickers: true,
-            reply_ping_users: vec![], fake_nitro_emoji_size: 48, text_replace: vec![], loading_quotes: q.map(Into::into).into(), boosted_volumes: Default::default(),
+            reply_ping_users: vec![], fake_nitro_emoji_size: 48, text_replace: vec![], reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_quotes: q.map(Into::into).into(), boosted_volumes: Default::default(),
         }
     }
 }
@@ -250,6 +259,7 @@ mod tests {
                 Kind::Switch => { let was = s.option(o.id); s.set_option(o.id, !was); assert_eq!(s.option(o.id), !was, "{}", o.id) }
                 Kind::Choice(c) => for (v, _) in c { s.set_text(o.id, v); assert_eq!(s.text(o.id), *v, "{}", o.id) },
                 Kind::Ids => { s.set_text(o.id, "12, 34 x"); assert_eq!(s.text(o.id), "12, 34", "{}", o.id) }
+                Kind::Text => { s.set_text(o.id, "7"); assert_eq!(s.text(o.id), "7", "{}", o.id) }
                 Kind::Rules | Kind::Lines => {}
             }
         }
