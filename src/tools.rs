@@ -2,7 +2,7 @@
 //!
 //! What a menu belongs to comes from Discord's accessibility tree: messages carry their id, people and
 //! servers are found by the name they're shown under. If that isn't certain, nothing is added.
-use crate::{draw::Picture, pop::{Block, Dialog, Press, Show}, proxy::App, state::*};
+use crate::{draw::Picture, pop::{Block, Dialog, Press, Show}, proxy::App, settings::Settings, state::*};
 use bytes::Bytes;
 use serde_json::Value;
 use std::{sync::{atomic::Ordering, Arc}, time::Duration};
@@ -135,7 +135,7 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
         Target::Message { id, .. } => {
             let Some(m) = st.messages.get(id).map(|c| &c.msg) else { return vec![] };
             vec![(p.copy_file_contents && text_file(m).is_some(), Do::CopyFile), (p.voice_download && app.voice.load(Ordering::Relaxed) == 0 && voice_file(m).is_some(), Do::SaveVoice), (p.who_reacted && app.reacted.lock().unwrap().at == 0 && !m.list("reactions").is_empty(), Do::WhoReacted),
-                (p.view_raw, Do::Raw), (st.deleted.contains_key(id) || st.edits.contains_key(id), Do::Forget)]
+                (p.view_raw && s.raw_in_message_menu, Do::Raw), (st.deleted.contains_key(id) || st.edits.contains_key(id), Do::Forget)]
         }
         Target::User(id) => {
             let u = st.users.get(id);
@@ -159,9 +159,9 @@ pub fn start(app: &Arc<App>, d: Do, t: Target) {
 async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
     let say = |t: &str| Show::Sorry(t.into());
     match (d, t) {
-        (Do::Raw, Target::Message { id, .. }) => match app.st().messages.get(id).map(|c| c.msg.clone()) { Some(m) => raw(&m, m.s("content")), None => say("This message isn't loaded anymore") },
-        (Do::Raw, Target::User(id)) => match profile(app, id).await { Some(p) => raw(&p, None), None => say("Discord didn't return this user") },
-        (Do::Raw, Target::Guild(id)) => match app.lookup_json(&format!("/guilds/{id}?with_counts=true")).await { Some(g) => raw(&g, None), None => say("Discord didn't return this server") },
+        (Do::Raw, Target::Message { id, .. }) => match app.st().messages.get(id).map(|c| c.msg.clone()) { Some(m) => raw(m.clone(), "Message", m.s("content"), &app.s()), None => say("This message isn't loaded anymore") },
+        (Do::Raw, Target::User(id)) => match profile(app, id).await { Some(p) => raw(p, "User", None, &app.s()), None => say("Discord didn't return this user") },
+        (Do::Raw, Target::Guild(id)) => match app.lookup_json(&format!("/guilds/{id}?with_counts=true")).await { Some(g) => raw(g, "Guild", None, &app.s()), None => say("Discord didn't return this server") },
         (Do::CopyUrl, Target::User(id)) => { crate::win::copy(&format!("<https://discord.com/users/{id}>")); Show::Toast("Copied user URL to clipboard!".into()) }
         (Do::Avatar, Target::User(id)) => { let h = app.st().users.get(id).and_then(|u| u.avatar.clone()); image(app, h.map(|h| ("avatars", id.clone(), h))).await }
         (Do::Decoration, Target::User(id)) => { let h = app.st().users.get(id).and_then(|u| u.decoration.clone()); image(app, h.map(|h| ("avatar-decoration-presets", String::new(), h))).await }
@@ -188,16 +188,36 @@ async fn profile(app: &App, id: &str) -> Option<Value> {
     match app.lookup_json(&format!("/users/{id}/profile?with_mutual_guilds=false")).await { Some(p) => Some(p), None => app.lookup_json(&format!("/users/{id}")).await }
 }
 
-fn raw(v: &Value, content: Option<&str>) -> Show {
-    let json = serde_json::to_string_pretty(v).unwrap_or_default();
-    let mut d = Dialog { title: "View Raw".into(), width: 800., ..Default::default() };
-    d.buttons.push((if content.is_some() { "Copy Message JSON" } else { "Copy JSON" }.into(), Press::Copy(json.clone())));
+fn sorted(v: Value) -> Value {
+    match v {
+        Value::Array(a) => a.into_iter().map(sorted).collect(),
+        Value::Object(o) => { let mut l: Vec<_> = o.into_iter().map(|(k, v)| (k, sorted(v))).collect(); l.sort_by_key(|(k, _)| k.to_lowercase()); Value::Object(l.into_iter().collect()) }
+        v => v,
+    }
+}
+/// ViewRaw's text for something.
+fn json_text(mut v: Value, s: &Settings) -> String {
+    if s.raw_strip {
+        let hide = |v: &mut Value| if let Some(o) = v.as_object_mut() { for k in ["email", "phone", "store_country", "personal_connection_id"] { o.shift_remove(k); } };
+        for k in ["author", "user"] { if let Some(u) = v.get_mut(k) { hide(u) } }
+        if v.s("username").is_some() { hide(&mut v) }
+    }
+    if s.raw_sort { v = sorted(v) }
+    let mut out = vec![];
+    let mut w = serde_json::Serializer::with_formatter(&mut out, serde_json::ser::PrettyFormatter::with_indent(b"    "));
+    let _ = serde::Serialize::serialize(&v, &mut w);
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn raw(v: Value, kind: &str, content: Option<&str>, s: &Settings) -> Show {
+    let json = json_text(v, s);
+    let mut d = Dialog { title: format!("Raw {kind} Data"), width: 800., ..Default::default() };
+    d.buttons.push((format!("Copy {kind} Data"), Press::Copy(json.clone())));
     if let Some(c) = content.filter(|c| !c.is_empty()) {
-        d.blocks.extend([Block::Heading("Content".into()), Block::Code(c.into())]);
+        d.blocks.extend([Block::Heading("Message Content".into()), Block::Code(c.into()), Block::Heading("Message Data".into())]);
         d.buttons.push(("Copy Raw Content".into(), Press::Copy(c.into())));
     }
-    let what = if content.is_some() { "Message Data" } else { "Data" };
-    d.blocks.extend([Block::Heading(what.into()), Block::Code(json)]);
+    d.blocks.push(Block::Code(json));
     Show::Dialog(d)
 }
 
@@ -302,6 +322,15 @@ mod tests {
         crate::plugins::rewrite(&mut m, &s, &mut st, None);
         st.guilds.insert("9".into(), Guild { name: "Home".into(), ..Default::default() });
         st
+    }
+    #[test]
+    fn raw_data_is_sorted_and_has_nothing_private() {
+        let v = json!({ "id": "1", "author": { "username": "a", "email": "x", "phone": null }, "Content": "hi" });
+        let mut s = Settings::default();
+        assert_eq!(json_text(v.clone(), &s), "{\n    \"author\": {\n        \"username\": \"a\"\n    },\n    \"Content\": \"hi\",\n    \"id\": \"1\"\n}");
+        (s.raw_sort, s.raw_strip) = (false, false);
+        assert_eq!(serde_json::from_str::<Value>(&json_text(v.clone(), &s)).unwrap(), v);
+        assert!(json_text(v, &s).starts_with("{\n    \"id\""));
     }
     #[test]
     fn menus_are_told_apart() {

@@ -30,11 +30,12 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
         }
     }
     st.cache_message(m);
-    if s.plugins.valid_reply && m.get("referenced_message").is_some_and(Value::is_null) {
+    if s.plugins.valid_reply && m.get("referenced_message").map_or(m["type"] == 19, Value::is_null) {
         let r = m.get("message_reference").and_then(|r| r.s("message_id")).and_then(|r| st.messages.get(r)).map(|c| c.msg.clone());
         // Left undecorated: the tree walk reaches it next and treats it like any other message.
         if let Some(r) = r { m["referenced_message"] = r }
     }
+    if s.plugins.fake_nitro { super::outgoing::unfake(m, s) }
     decorate(m, st);
 }
 
@@ -98,6 +99,23 @@ pub fn history(list: &mut Value, channel: &str, query: &str, st: &State) {
         if let Some(c) = st.messages.get(d) { a.push(c.msg.clone()) }
     }
     a.sort_by_key(|m| std::cmp::Reverse(id(m)));
+}
+
+/// "Message could not be loaded": replies Discord sent without the message they answer. Channel and id of those.
+pub fn unloaded(v: &Value, st: &State) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    for m in v.as_array().into_iter().flatten().filter(|m| is_message(m) && m["type"] == 19 && m.get("referenced_message").is_none()) {
+        let r = &m["message_reference"];
+        let (Some(ch), Some(id)) = (r.s("channel_id").or(m.s("channel_id")), r.s("message_id")) else { continue };
+        if !st.messages.contains_key(id) && !out.iter().any(|o| o.1 == id) { out.push((ch.into(), id.into())) }
+    }
+    out
+}
+/// Fills one in. Null, for one that's gone, makes Discord say it was deleted.
+pub fn load(v: &mut Value, id: &str, found: &Value) {
+    for m in v.as_array_mut().into_iter().flatten() {
+        if m["type"] == 19 && m.get("referenced_message").is_none() && m["message_reference"].s("message_id") == Some(id) { m["referenced_message"] = found.clone() }
+    }
 }
 
 /// Mentioned users that the message doesn't describe and the client may not know.
@@ -172,6 +190,22 @@ mod tests {
         crate::plugins::rewrite(&mut r, &s, &mut st, None);
         let c = r["referenced_message"]["content"].as_str().unwrap();
         assert!(c.starts_with("original\n-# ") && c.matches("deleted").count() == 1);
+    }
+    #[test]
+    fn replies_that_were_not_loaded_are_asked_for_once() {
+        let (s, mut st) = (Settings::default(), State::default());
+        let reply = |to: &str| { let mut m = msg(5, "x", false); m["type"] = 19.into(); m["message_reference"] = json!({ "message_id": to, "channel_id": "9" }); m };
+        incoming(&mut msg(3, "here", false), &s, &mut st);
+        let mut gone = reply("4");
+        gone["referenced_message"] = Value::Null;
+        let mut page = json!([reply("1"), reply("1"), reply("2"), reply("3"), gone, msg(6, "y", false)]);
+        assert_eq!(unloaded(&page, &st), [("9".to_string(), "1".to_string()), ("9".into(), "2".into())]);
+        load(&mut page, "1", &msg(1, "found", false));
+        load(&mut page, "2", &Value::Null);
+        crate::plugins::rewrite(&mut page, &s, &mut st, None);
+        let shown: Vec<_> = page.as_array().unwrap().iter().map(|m| m["referenced_message"].s("content").unwrap_or("-")).collect();
+        assert_eq!(shown, ["found", "found", "-", "here", "-", "-"]);
+        assert!(page[2]["referenced_message"].is_null() && page[5].get("referenced_message").is_none());
     }
     #[test]
     fn own_edits_are_left_alone() {

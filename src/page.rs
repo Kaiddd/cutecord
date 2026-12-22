@@ -617,6 +617,7 @@ mod tests {
             type Step = fn(&mut Page);
             let steps: &[(&str, usize, Step)] = &[("main", 0, |_| {}), ("plugins", 1, |_| {}), ("backup", 2, |_| NOTE.lock().unwrap().clear()), ("patches", 3, |_| {}),
                 ("dialog", 1, |p| p.act(Act::Details("message_logger"), 0.)), ("choice", 1, |p| { p.act(Act::Details("show_me_your_name"), 0.); p.act(Act::Choose("name_format"), 0.) }),
+                ("text", 1, |p| { p.act(Act::Close, 0.); p.act(Act::Details("fake_nitro"), 0.) }),
                 ("rules", 1, |p| { p.act(Act::Close, 0.); p.act(Act::Details("text_replace"), 0.); p.app.settings.write().unwrap().text_replace = vec![Rule { find: "teh".into(), replace: "the".into(), ..Default::default() }]; p.build().unwrap(); }),
                 ("restart", 1, |p| { p.act(Act::Close, 0.); p.app.settings.write().unwrap().plugins.volume_booster = false; p.build().unwrap(); }),
                 ("filter", 1, |p| p.act(Act::FilterMenu, 0.)), ("search", 1, |p| { p.menu = None; p.edit = Some(Edit { key: Key::Search, text: wide("voice"), at: 5, from: 2, shift: 0. }); p.store() })];

@@ -36,6 +36,7 @@ plugins! {
     member_count "MemberCount" ["Servers", "Utility"] true "Shows the number of online members, total members, and users in voice channels on the server — in the member list.";
     message_click_actions "MessageClickActions" ["Chat", "Shortcuts"] true "Hold Backspace and click to delete, double click to edit/reply";
     message_logger "MessageLogger" ["Chat", "Utility"] true "Temporarily logs deleted and edited messages.";
+    no_f1 "NoF1" ["Utility"] true restart "Disables F1 help bind.";
     no_onboarding_delay "NoOnboardingDelay" ["Utility", "Servers"] true restart "Skips the slow and annoying onboarding delay";
     no_reply_mention "NoReplyMention" ["Chat", "Notifications"] true "Disables reply pings by default";
     no_track "NoTrack" ["Privacy"] true restart "Disable Discord's tracking (analytics), metrics and crash reports";
@@ -57,7 +58,7 @@ plugins! {
     view_raw "ViewRaw" ["Chat", "Developers"] true "Copy and view the raw content/data of any message or user";
     voice_download "VoiceDownload" ["Voice", "Media"] true "Adds a download to voice messages.";
     voice_messages "VoiceMessages" ["Voice"] true restart "Allows you to send voice messages like on mobile. To do so, click the plus button next to the message box and click Record Voice Message";
-    volume_booster "VolumeBooster" ["Voice", "Utility"] true restart "Allows you to set the user and stream volume above the default maximum, up to 400%";
+    volume_booster "VolumeBooster" ["Voice", "Utility"] true restart "Allows you to set the user and stream volume above the default maximum";
     who_reacted "WhoReacted" ["Reactions", "Chat", "Appearance"] true "Shows the users who reacted to a message";
 }
 pub fn info(id: &str) -> Option<&'static Info> { PLUGINS.iter().find(|p| p.id == id) }
@@ -77,21 +78,33 @@ pub enum Kind {
 pub struct Opt { pub id: &'static str, pub plugin: &'static str, pub name: &'static str, pub kind: Kind, pub about: &'static str }
 const fn opt(id: &'static str, plugin: &'static str, name: &'static str, kind: Kind, about: &'static str) -> Opt { Opt { id, plugin, name, kind, about } }
 
+/// FakeNitro's picture sizes.
+const SIZES: Kind = Kind::Choice(&[("16", "16px"), ("32", "32px"), ("48", "48px"), ("56", "56px"), ("64", "64px"), ("96", "96px"), ("128", "128px"), ("160", "160px"), ("256", "256px"), ("512", "512px"), ("1024", "1024px")]);
+
 pub const OPTIONS: &[Opt] = &[
     opt("timer_format", "call_timer", "Format", Kind::Choice(&[("stopwatch", "30d 23:00:42"), ("human", "30d 23h 00m 42s")]), "The timer format."),
     opt("typing_in_current_channel", "typing_indicator", "Include Current Channel", Kind::Switch, "Whether to show the typing indicator for the currently selected channel"),
     opt("typing_in_muted_channels", "typing_indicator", "Include Muted Channels", Kind::Switch, "Whether to show the typing indicator for muted channels."),
     opt("typing_by_ignored_users", "typing_indicator", "Include Ignored Users", Kind::Switch, "Whether to show the typing indicator for ignored users."),
     opt("typing_by_blocked_users", "typing_indicator", "Include Blocked Users", Kind::Switch, "Whether to show the typing indicator for blocked users."),
-    opt("fake_nitro_emojis", "fake_nitro", "Enable Emoji Bypass", Kind::Switch, "Allows sending fake emojis"),
-    opt("fake_nitro_emoji_size", "fake_nitro", "Emoji Size", Kind::Choice(&[("16", "16"), ("32", "32"), ("48", "48"), ("56", "56"), ("64", "64"), ("96", "96"), ("128", "128"), ("256", "256")]), "Size of the emojis when sending"),
-    opt("fake_nitro_stickers", "fake_nitro", "Enable Sticker Bypass", Kind::Switch, "Allows sending fake stickers"),
+    opt("fake_nitro_emojis", "fake_nitro", "Enable Emoji Bypass", Kind::Switch, "Allows sending fake emojis (also bypasses missing permission to use custom emojis)"),
+    opt("fake_nitro_emoji_size", "fake_nitro", "Emoji Size", SIZES, "Size of the emojis when sending"),
+    opt("fake_nitro_transform_emojis", "fake_nitro", "Transform Emojis", Kind::Switch, "Whether to transform fake emojis into real ones"),
+    opt("fake_nitro_stickers", "fake_nitro", "Enable Sticker Bypass", Kind::Switch, "Allows sending fake stickers (also bypasses missing permission to use stickers)"),
+    opt("fake_nitro_sticker_size", "fake_nitro", "Sticker Size", SIZES, "Size of the stickers when sending"),
+    opt("fake_nitro_transform_stickers", "fake_nitro", "Transform Stickers", Kind::Switch, "Whether to transform fake stickers into real ones"),
+    opt("fake_nitro_transform_compound", "fake_nitro", "Transform Compound Sentence", Kind::Switch, "Whether to transform fake stickers and emojis in compound sentences (sentences with more content than just the fake emoji or sticker link)"),
+    opt("fake_nitro_links", "fake_nitro", "Use Hyper Links", Kind::Switch, "Whether to use hyperlinks when sending fake emojis and stickers"),
+    opt("fake_nitro_link_text", "fake_nitro", "Hyper Link Text", Kind::Text, "What text the hyperlink should use. {{NAME}} will be replaced with the emoji/sticker name."),
     opt("original_images_in_chat", "fix_images_quality", "Original Images In Chat", Kind::Switch, "Also load very large images (above 2.4 megapixels) as they are. May cause lag."),
-    opt("loading_quotes", "loading_quotes", "Quotes", Kind::Lines, "One of these is shown while Discord loads"),
+    opt("loading_preset_quotes", "loading_quotes", "Enable Plugin Preset Quotes", Kind::Switch, "Enable the quotes preset by this plugin"),
+    opt("loading_discord_quotes", "loading_quotes", "Enable Discord Preset Quotes", Kind::Switch, "Enable Discord's preset quotes"),
+    opt("loading_quotes", "loading_quotes", "Additional Quotes", Kind::Lines, "Additional custom quotes to possibly appear"),
     opt("voice_activity", "member_count", "Voice Activity", Kind::Switch, "Show voice activity with member count in the member list"),
     opt("click_to_delete", "message_click_actions", "Enable Delete On Click", Kind::Switch, "Enable delete on click while holding backspace"),
     opt("click_to_edit", "message_click_actions", "Enable Double Click To Edit", Kind::Switch, "Enable double click to edit"),
     opt("click_to_reply", "message_click_actions", "Enable Double Click To Reply", Kind::Switch, "Enable double click to reply"),
+    opt("click_needs_modifier", "message_click_actions", "Require Modifier", Kind::Switch, "Only do double click actions when shift/ctrl is held"),
     opt("log_deletes", "message_logger", "Log Deletes", Kind::Switch, "Whether to log deleted messages"),
     opt("log_edits", "message_logger", "Log Edits", Kind::Switch, "Whether to log edited messages"),
     opt("logger_ignore_bots", "message_logger", "Ignore Bots", Kind::Switch, "Whether to ignore messages by bots"),
@@ -99,14 +112,29 @@ pub const OPTIONS: &[Opt] = &[
     opt("logger_ignore_users", "message_logger", "Ignore Users", Kind::Ids, "Comma-separated list of user IDs to ignore"),
     opt("logger_ignore_channels", "message_logger", "Ignore Channels", Kind::Ids, "Comma-separated list of channel IDs to ignore"),
     opt("logger_ignore_servers", "message_logger", "Ignore Servers", Kind::Ids, "Comma-separated list of server IDs to ignore"),
-    opt("reply_ping_users", "no_reply_mention", "User List", Kind::Ids, "User IDs that replies may still ping, separated by commas"),
+    opt("allow_badge_tracking", "no_track", "Allow Badge Tracking", Kind::Switch, "Still send the events needed for badges to track your progress (eg: hours played, hours streamed)"),
+    opt("free_will_lockout", "permission_free_will", "Lockout", Kind::Switch, "Bypass the permission lockout prevention (\"Pretty sure you don't want to do this\")"),
+    opt("free_will_onboarding", "permission_free_will", "Onboarding", Kind::Switch, "Bypass the onboarding requirements (\"Making this change will make your server incompatible [...]\")"),
+    opt("reply_ping_users", "no_reply_mention", "User List", Kind::Ids, "List of user ids to allow or exempt pings for (separated by commas or spaces)"),
+    opt("reply_ping_roles", "no_reply_mention", "Role List", Kind::Ids, "List of role ids to allow or exempt pings for (separated by commas or spaces)"),
+    opt("reply_ping_listed", "no_reply_mention", "Should Ping Listed", Kind::Choice(&[("false", "Do not ping the listed users / roles"), ("true", "Only ping the listed users / roles")]), "Behaviour"),
     opt("name_format", "show_me_your_name", "Mode", Kind::Choice(&[("{nick} ({username})", "Nickname (Username)"), ("{username} ({nick})", "Username (Nickname)"), ("{username}", "Username only")]), "How to display usernames and nicks"),
     opt("channel_filter", "show_hidden_channels", "Channel Filter", Kind::Choice(&[("all", "All hidden channels"), ("voice", "Only voice and stage channels"), ("voice_with_users", "Only voice and stage channels with users connected")]), "Which hidden channels to show. Other hidden channels only show their name and topic if Discord didn't hide them, but in voice channels you can still see who's connected."),
     opt("show_mode", "show_hidden_channels", "Show Mode", Kind::Choice(&[("lock", "Plain style with Lock Icon instead"), ("eye", "Muted style with hidden eye icon on the right")]), "The mode used to display hidden channels."),
     opt("text_replace", "text_replace", "Rules", Kind::Rules, "Find, what to put instead, and the text a message must contain for the rule to apply (optional)"),
+    opt("raw_in_message_menu", "view_raw", "Message Context Menu", Kind::Switch, "Show in message context menu"),
+    opt("raw_sort", "view_raw", "Sort Keys", Kind::Switch, "Alphabetically sort the keys of the raw data."),
+    opt("raw_strip", "view_raw", "Strip Sensitive Data", Kind::Switch, "Remove sensitive data from the raw data, such as your email and phone number."),
     opt("icon_format", "view_icons", "Format", Kind::Choice(&[("webp", "webp"), ("png", "png"), ("jpg", "jpg")]), "Choose the image format to use for non-animated images. Animated images will always use .webp"),
+    opt("volume_multiplier", "volume_booster", "Volume Multiplier", Kind::Choice(&[("1.0", "1"), ("1.5", "1.5"), ("2.0", "2"), ("2.5", "2.5"), ("3.0", "3"), ("3.5", "3.5"), ("4.0", "4"), ("4.5", "4.5"), ("5.0", "5")]), "How far above the default maximum of 200% volumes can go"),
     opt("icon_size", "view_icons", "Image Size", Kind::Choice(&[("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024"), ("2048", "2048"), ("4096", "4096")]), "The image size to use"),
 ];
+
+/// LoadingQuotes' own.
+pub const QUOTES: &[&str] = &["fluffing the pillows...", "teaching wumpus to purr", "warming up your friends list", "sprinkling glitter on the gateway",
+    "you look really nice today", "petting every single pixel", "the hamsters are on their tea break", "tucking your messages in",
+    "counting sheep, then hugging them", "putting tiny hats on the packets", "nyaa~ almost there", "brewing something cozy",
+    "drink some water, okay?", "finding the comfiest socks", "sending a cat to fetch your DMs", "stay cute, it's nearly done"];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
@@ -137,35 +165,52 @@ pub struct Settings {
     pub click_to_delete: bool,
     pub click_to_edit: bool,
     pub click_to_reply: bool,
-    /// User ids that replies may still ping.
+    pub click_needs_modifier: bool,
+    /// Who replies may still ping, or, with `reply_ping_listed` off, may not.
     pub reply_ping_users: Vec<String>,
+    pub reply_ping_roles: Vec<String>,
+    pub reply_ping_listed: bool,
     pub fake_nitro_emojis: bool,
     pub fake_nitro_stickers: bool,
     pub fake_nitro_emoji_size: u32,
+    pub fake_nitro_sticker_size: u32,
+    pub fake_nitro_transform_emojis: bool,
+    pub fake_nitro_transform_stickers: bool,
+    pub fake_nitro_transform_compound: bool,
+    pub fake_nitro_links: bool,
+    pub fake_nitro_link_text: String,
     pub text_replace: Vec<Rule>,
+    /// Off in Vencord, which also has a button on messages. This is the only way to it here.
+    pub raw_in_message_menu: bool,
+    pub raw_sort: bool,
+    pub raw_strip: bool,
     pub icon_format: String,
     pub icon_size: u32,
     /// WhoReacted's, for the avatars in reactions. Not on the settings page while those are off.
     pub reaction_limit: u32,
     pub reactor_limit: u32,
     pub who_reacted_not_read_only: bool,
+    pub loading_preset_quotes: bool,
+    pub loading_discord_quotes: bool,
     pub loading_quotes: Vec<String>,
+    /// On in Vencord. Off here until somebody asks for it, since it sends something again.
+    pub allow_badge_tracking: bool,
+    pub free_will_lockout: bool,
+    pub free_will_onboarding: bool,
+    pub volume_multiplier: f32,
     /// VolumeBooster's volumes above 200%, which Discord isn't told about.
     pub boosted_volumes: crate::volume::Boosts,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        let q = ["fluffing the pillows...", "teaching wumpus to purr", "warming up your friends list", "sprinkling glitter on the gateway",
-            "you look really nice today", "petting every single pixel", "the hamsters are on their tea break", "tucking your messages in",
-            "counting sheep, then hugging them", "putting tiny hats on the packets", "nyaa~ almost there", "brewing something cozy",
-            "drink some water, okay?", "finding the comfiest socks", "sending a cat to fetch your DMs", "stay cute, it's nearly done"];
         Self {
             plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, log_deletes: true, log_edits: true, logger_ignore_bots: false, logger_ignore_self: false,
             channel_filter: "all".into(), show_mode: "lock".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
-            click_to_delete: true, click_to_edit: true, click_to_reply: true, fake_nitro_emojis: true, fake_nitro_stickers: true,
-            reply_ping_users: vec![], fake_nitro_emoji_size: 48, text_replace: vec![], icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_quotes: q.map(Into::into).into(), boosted_volumes: Default::default(),
+            click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
+            fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
+            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, fake_nitro_emoji_size: 48, text_replace: vec![], raw_in_message_menu: true, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], allow_badge_tracking: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., boosted_volumes: Default::default(),
         }
     }
 }
@@ -200,6 +245,7 @@ impl Settings {
         let v = match self.value(id) {
             Some(toml::Value::Boolean(_)) => t.parse().ok().map(toml::Value::Boolean),
             Some(toml::Value::Integer(_)) => t.parse().ok().map(toml::Value::Integer),
+            Some(toml::Value::Float(_)) => t.parse().ok().map(toml::Value::Float),
             Some(toml::Value::Array(_)) => Some(toml::Value::Array(t.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).map(|x| x.into()).collect())),
             _ => Some(t.into()),
         };
@@ -208,7 +254,13 @@ impl Settings {
     pub fn set_option(&mut self, id: &str, on: bool) { self.set_text(id, &on.to_string()) }
     /// Whether going from `then` to these settings needs Discord to start again.
     pub fn needs_restart(&self, then: &Self) -> bool {
-        PLUGINS.iter().any(|p| p.restart && self.plugins.get(p.id) != then.plugins.get(p.id)) || self.plugins.loading_quotes && self.loading_quotes != then.loading_quotes
+        PLUGINS.iter().any(|p| p.restart && self.plugins.get(p.id) != then.plugins.get(p.id)) || self.at_start() != then.at_start()
+    }
+    /// Options that only matter when Discord starts, as text. Those of plugins that are off don't count.
+    pub fn at_start(&self) -> String {
+        let p = &self.plugins;
+        let q = p.loading_quotes.then_some((self.loading_preset_quotes, self.loading_discord_quotes, &self.loading_quotes));
+        format!("{q:?} {:?} {:?}", p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier))
     }
     /// Replaces everything with a file made by Export.
     pub fn import(text: &str) -> anyhow::Result<Self> {
@@ -219,7 +271,8 @@ impl Settings {
     pub fn load() -> Self {
         let p = dir().join("settings.toml");
         match std::fs::read_to_string(&p) {
-            Ok(t) => toml::from_str(&t).unwrap_or_else(|e| {
+            // The presets used to be saved as the user's own quotes.
+            Ok(t) => toml::from_str(&t).map(|mut s: Self| { if s.loading_quotes == QUOTES { s.loading_quotes.clear() } s }).unwrap_or_else(|e| {
                 // Never overwrite a file the user broke by hand.
                 let _ = std::fs::copy(&p, p.with_extension("toml.bad"));
                 eprintln!("settings.toml: {e}; using defaults (your file was kept as settings.toml.bad)");
@@ -273,7 +326,13 @@ mod tests {
         let (a, mut b) = (Settings::default(), Settings::default());
         b.plugins.message_logger = false;
         assert!(!b.needs_restart(&a));
+        b.free_will_lockout = false;
+        assert!(b.needs_restart(&a));
+        let mut a = b.clone();
         b.plugins.volume_booster = false;
         assert!(b.needs_restart(&a));
+        a.plugins.volume_booster = false;
+        b.volume_multiplier = 3.;
+        assert!(!b.needs_restart(&a));
     }
 }
