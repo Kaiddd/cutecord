@@ -53,12 +53,14 @@ pub enum Show { Menu(Menu), NoMenu, Dialog(Dialog), Toast(String), /// A toast a
     Timer { at: RECT, name: String, since: u64 }, NoTimer,
     /// MemberCount's line on top of the member list: online, all, in voice (empty: not shown).
     Count { at: RECT, n: [String; 3] }, NoCount, /// A tooltip like Discord's, below the middle of `at`.
-    Tip { at: RECT, text: String }, NoTip,
+    Tip { at: RECT, text: String, above: bool }, NoTip,
     /// A hidden channel's page over its chat, with holes where something of Discord's is on top. `bg` is the chat's colour.
     Lock(Lock), NoLock }
 #[derive(Clone, PartialEq)]
 pub struct Lock { pub at: RECT, pub page: crate::plugins::channels::Page, /// Who's connected: name and picture, and how many of those are loaded.
-    pub people: Vec<(String, String, u64)>, pub faces: usize, pub holes: Vec<RECT>, pub bg: u32 }
+    pub people: Vec<(String, String, u64)>, pub faces: usize, pub holes: Vec<RECT>, pub bg: u32,
+    /// The channel's topic, the pictures of the emojis in it, and which of its spoilers were opened.
+    pub topic: Option<Part>, pub emojis: Vec<String>, pub seen: Vec<usize> }
 
 /// Shows something from any thread.
 pub fn send(app: &App, s: Show) {
@@ -105,10 +107,10 @@ pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
         Show::NoTimer => { close(Kind::Timer); Ok(()) }
         Show::Count { at, n } => count(app, owner, at, &n),
         Show::NoCount => { close(Kind::Count); close(Kind::Tip); Ok(()) }
-        Show::Tip { at, text } => tip(app, owner, at, &text),
+        Show::Tip { at, text, above } => tip(app, owner, at, &text, above),
         Show::NoTip => { close(Kind::Tip); Ok(()) }
         Show::Lock(l) => lock(app, owner, l),
-        Show::NoLock => { close(Kind::Lock); Ok(()) }
+        Show::NoLock => { close(Kind::Lock); close(Kind::Tip); Ok(()) }
     };
     if let Err(e) = r { eprintln!("showing something failed: {e}") }
 }
@@ -311,49 +313,57 @@ fn count(app: &Arc<App>, owner: HWND, at: RECT, n: &[String; 3]) -> Result<()> {
 /// The triangle on top of a tooltip, and how much is free above it.
 const ARROW: f32 = 5.;
 const ABOVE: f32 = 8.;
-fn tip(app: &Arc<App>, owner: HWND, at: RECT, t: &str) -> Result<()> {
+fn tip(app: &Arc<App>, owner: HWND, at: RECT, t: &str, up: bool) -> Result<()> {
     let d = drawing(app, owner)?;
-    let (l, w, h) = d.text(t, 14., 500, 260., 1)?;
+    let (l, w, h) = d.text(t, 14., 500, 400., 1)?;
     let (a, k) = (area(owner), d.scale);
     let (pw, ph) = (w + 24., h + 16. + ARROW);
     let middle = (at.left + at.right) / 2;
     let edge = (8. * k) as i32;
     let x = (middle - (pw * k) as i32 / 2).min(a.right - edge - (pw * k) as i32).max(a.left + edge);
-    let y = at.bottom + ((ABOVE - ARROW) * k) as i32;
+    let y = if up { at.top - ((ph + ABOVE - ARROW) * k) as i32 } else { at.bottom + ((ABOVE - ARROW) * k) as i32 };
     let mut p = open(app, owner, Kind::Tip, RECT { left: x, top: y, right: x + (pw * k) as i32, bottom: y + (ph * k) as i32 }, d)?;
     p.d.bg = MENU_BG.with(|b| *b.borrow());
-    p.name = (middle - x) as f32 / k;
-    p.body = Layer { items: vec![item(Shape::Text(Ink::Text), None, Some(l), 12., ARROW + 8., w, h)], height: ph, scroll: 0., x: 0., y: 0., w: pw, view: ph };
+    (p.name, p.up) = ((middle - x) as f32 / k, up);
+    p.body = Layer { items: vec![item(Shape::Text(Ink::Text), None, Some(l), 12., if up { 8. } else { ARROW + 8. }, w, h)], height: ph, scroll: 0., x: 0., y: 0., w: pw, view: ph };
     present(p)
 }
 /// Vencord's lock screen, measured like its style sheet.
 fn lock(app: &Arc<App>, owner: HWND, l: Lock) -> Result<()> {
     // Only the holes changed: the page stays as it is, also where it's scrolled to.
-    let kept = POPS.with(|p| p.borrow_mut().iter_mut().find(|p| p.kind == Kind::Lock && p.lock.as_ref().is_some_and(|o| Lock { holes: vec![], ..o.clone() } == Lock { holes: vec![], ..l.clone() })).map(|p| { p.lock = Some(l.clone()); p.draw() }));
+    // Without what doesn't change how it looks.
+    let look = |l: &Lock| Lock { holes: vec![], seen: vec![], ..l.clone() };
+    let kept = POPS.with(|p| p.borrow_mut().iter_mut().find(|p| p.kind == Kind::Lock && p.lock.as_ref().is_some_and(|o| look(o) == look(&l) && (l.seen.is_empty() || l.seen == o.seen))).map(|p| { p.lock = Some(Lock { seen: p.lock.take().map(|o| o.seen).unwrap_or_default(), ..l.clone() }); p.draw() }));
     if let Some(r) = kept { return r }
     let mut d = drawing(app, owner)?;
     d.bg = [l.bg & 255, l.bg >> 8 & 255, l.bg >> 16 & 255].map(|c| c as f32 / 255.);
     let (w, h) = ((l.at.right - l.at.left) as f32 / d.scale, (l.at.bottom - l.at.top) as f32 / d.scale);
-    let faces: Vec<_> = { let f = app.faces.lock().unwrap(); l.people.iter().map(|p| f.get(&p.1).cloned().flatten()).collect() };
+    let (faces, emojis): (Vec<_>, Vec<_>) = { let f = app.faces.lock().unwrap(); (l.people.iter().map(|p| f.get(&p.1).cloned().flatten()).collect(), l.emojis.iter().map(|u| f.get(u).cloned().flatten()).collect()) };
     let mut n = 0;
     let places: Vec<_> = faces.iter().map(|f| f.as_ref().map(|_| { n += 1; n - 1 })).collect();
-    d.set_pictures(faces.into_iter().flatten().collect());
-    let (items, height) = lock_items(&d, &l, &places, w, h)?;
+    let mut all: Vec<Picture> = faces.into_iter().flatten().collect();
+    let signs: Vec<_> = emojis.into_iter().map(|p| p.map(|p| { let at = (all.len(), p.w, p.h); all.push(p); at })).collect();
+    d.set_pictures(all);
+    let mut links = vec![];
+    let (items, height) = lock_items(&d, &l, &places, &signs, &mut links, w, h)?;
     let scroll = POPS.with(|p| p.borrow().iter().find(|p| p.kind == Kind::Lock && p.lock.as_ref().is_some_and(|o| o.page.title == l.page.title && o.page.details == l.page.details)).map_or(0., |p| p.body.scroll));
     let mut p = open(app, owner, Kind::Lock, l.at, d)?;
     p.body = Layer { items, height, scroll: scroll.min((height - h).max(0.)), x: 0., y: 0., w, view: h };
-    p.lock = Some(l);
+    (p.lock, p.press) = (Some(l), links);
     present(p)
 }
-fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], w: f32, h: f32) -> Result<(Vec<Item>, f32)> {
+fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], signs: &[Option<(usize, u32, u32)>], links: &mut Vec<Press>, w: f32, h: f32) -> Result<(Vec<Item>, f32)> {
     let p = &l.page;
     let cw = w.min(560.) - 32.;
     let x = (w - cw) / 2.;
     let (mut items, mut y) = (vec![], 48.);
     items.push(item(Shape::Lock, None, None, x + (cw - 120.) / 2., y + 15., 120., 90.));
     y += 136.;
-    for (t, size, weight, ink) in [(Some(&p.title), 24., 700, Ink::Text), (p.topic.as_ref(), 16., 400, Ink::Text), (Some(&p.about), 16., 400, Ink::Muted)] {
-        let Some(t) = t else { continue };
+    for (t, size, weight, ink) in [(Some(&p.title), 24., 700, Ink::Text), (None, 16., 400, Ink::Text), (Some(&p.about), 16., 400, Ink::Muted)] {
+        let Some(t) = t else {
+            if let Some(t) = &l.topic { y = said(d, std::slice::from_ref(t), &Said { seen: &l.seen, pictures: signs, from: 0, center: true }, &mut items, links, (x, y, cw))? + 8. }
+            continue;
+        };
         let (l, _, th) = d.text(t, size, weight, cw, 0)?;
         unsafe { l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? }
         items.push(item(Shape::Text(ink), None, Some(l), x, y, cw, th));
@@ -405,8 +415,9 @@ fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], w: f32, h: f32) -> Re
         let (label, value) = &p.details[i];
         let (l, _, lh) = d.text(label, 12., 500, one, 1)?;
         items.push(item(Shape::Text(Ink::Muted), None, Some(l), cx, cy, one, lh));
-        let (l, _, vh) = d.text(value, 16., 500, one, 0)?;
+        let (l, vw, vh) = d.text(value, 16., 500, one, 0)?;
         items.push(item(Shape::Text(Ink::Text), None, Some(l), cx, cy + lh + 4., one, vh));
+        if *label == "Created" { items.push(item(Shape::Blank, Some(Act::When), None, cx, cy + lh + 4., vw, vh)) }
         Ok(lh + 4. + vh)
     })?;
     let height = y + 32.;
@@ -450,8 +461,11 @@ fn fill(app: &Arc<App>, owner: HWND, mut f: Fill) -> Result<()> {
     if d.fill(&mut f) { dialog(app, owner, d) } else { Ok(()) }
 }
 
+/// What a message is shown with: the spoilers that are open, where its emojis are among the pictures and how big they are,
+/// how many buttons there are before its links, and whether it's in the middle.
+struct Said<'a> { seen: &'a [usize], pictures: &'a [Option<(usize, u32, u32)>], from: usize, center: bool }
 /// A message, below `y`; returns where it ends.
-fn said(d: &Draw, parts: &[Part], c: &Dialog, it: &mut Vec<Item>, more: &mut Vec<Press>, (x, mut y, w): (f32, f32, f32)) -> Result<f32> {
+fn said(d: &Draw, parts: &[Part], c: &Said, it: &mut Vec<Item>, more: &mut Vec<Press>, (x, mut y, w): (f32, f32, f32)) -> Result<f32> {
     let quote = |it: &mut Vec<Item>, from: Option<f32>, to: f32| if let Some(from) = from { it.push(item(Shape::Quote, None, None, x, from, 4., to - from)) };
     let (top, mut open) = (y, None);
     for p in parts {
@@ -469,6 +483,7 @@ fn said(d: &Draw, parts: &[Part], c: &Dialog, it: &mut Vec<Item>, more: &mut Vec
         let (size, weight, line, ink) = match p.kind { Look::Head(1) => (24., 700, 33., Ink::Text), Look::Head(2) => (20., 700, 27.5, Ink::Text), Look::Head(_) => (16., 700, 22., Ink::Text), Look::Small => (13., 400, 18., Ink::Muted), _ => (16., 400, 22., Ink::Text) };
         if matches!(p.kind, Look::Head(_)) && y > top { y += 16. }
         let (l, _, h) = d.rich(p, size, weight, line, w)?;
+        if c.center { unsafe { l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? } }
         if !p.point.is_empty() { let (l, tw, h) = d.text(&p.point, 16., 400, 60., 1)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), left - tw - 8., y, tw, h)) }
         let hidden = |m: &Mark| m.spoiler.is_some_and(|s| !c.seen.contains(&s));
         let mut t = item(Shape::Text(ink), None, Some(l.clone()), left, y, w, h);
@@ -483,15 +498,15 @@ fn said(d: &Draw, parts: &[Part], c: &Dialog, it: &mut Vec<Item>, more: &mut Vec
             let at = ranges(&l, m.from, m.to).into_iter().map(|r| (left + r.left, y + r.top, r.width, r.height));
             if hidden(m) { it.extend(at.map(|r| item(Shape::Blank, m.spoiler.map(Act::Reveal), None, r.0, r.1, r.2, r.3))); continue }
             if let Paint::Emoji(n) = m.paint {
-                let Some(p) = c.pictures.get(n) else { continue };
-                let k = 22. / p.w.max(p.h).max(1) as f32;
-                let (pw, ph) = (p.w as f32 * k, p.h as f32 * k);
+                let Some(&Some((n, w, h))) = c.pictures.get(n) else { continue };
+                let k = 22. / w.max(h).max(1) as f32;
+                let (pw, ph) = (w as f32 * k, h as f32 * k);
                 it.extend(at.map(|r| item(Shape::Image(n, 0.), None, None, r.0 + (r.2 - pw) / 2., r.1 + (r.3 - ph) / 2., pw, ph)));
                 continue;
             }
             let act = match m.go.clone() {
                 Some(Go::Profile(id)) => Act::Profile(id),
-                Some(go) => { more.push(match go { Go::Web(u) => Press::Open(u), Go::Channel(g, ch) => Press::Go(g, ch), Go::Profile(_) => unreachable!() }); Act::Press(c.buttons.len() + more.len() - 1) }
+                Some(go) => { more.push(match go { Go::Web(u) => Press::Open(u), Go::Channel(g, ch) => Press::Go(g, ch), Go::Profile(_) => unreachable!() }); Act::Press(c.from + more.len() - 1) }
                 None => continue,
             };
             it.extend(at.map(|r| item(if m.paint == Paint::Link { Shape::Under } else { Shape::Blank }, Some(act), None, r.0, r.1, r.2, r.3)));
@@ -558,7 +573,7 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
                 Block::Input => { it.push(item(Shape::Field(Key::Message), Some(Act::Edit(Key::Message)), None, x, y, cw, INPUT)); y += INPUT + 24. }
                 Block::Heading(t) => { let (l, _, h) = d.text(t, 16., 600, cw, 0)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h)); y += h + 8. }
                 Block::Text(t) => { let (l, _, h) = d.text(t, 14., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Muted), None, Some(l), x, y, cw, h)); y += h + 20. }
-                Block::Said(parts) => y = said(&d, parts, &c, it, &mut more, (x, y, cw))? + 20.,
+                Block::Said(parts) => y = said(&d, parts, &Said { seen: &c.seen, pictures: &c.pictures.iter().enumerate().map(|(n, p)| Some((n, p.w, p.h))).collect::<Vec<_>>(), from: c.buttons.len(), center: false }, it, &mut more, (x, y, cw))? + 20.,
                 Block::Code(t) => { let (l, h) = d.code(t, cw - 24.)?; it.push(item(Shape::Code, None, None, x, y, cw, h + 20.)); it.push(item(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 10., cw - 24., h)); y += h + 40. }
                 Block::Banner(n) => { let h = (cw * 135. / 240.).min(334.); it.push(item(Shape::Image(*n, 8.), view(*n), None, x, y, cw, h)); y += h + 20. }
                 Block::Info(f) => {
@@ -619,7 +634,8 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
 
 /// What a message leads to once the window isn't in use anymore.
 enum After { Handled, Close, Run(Do, Target), Again(Dialog), /// A picture's address.
-    View(String), /// EditMessages: the new text, or none for the original.
+    View(String), /// A hidden channel's page.
+    Page(Lock), /// EditMessages: the new text, or none for the original.
     Write(Target, Option<String>) }
 
 impl Pop {
@@ -693,11 +709,12 @@ impl Pop {
                 Kind::Toast => { let r = round(0.5, 0.5, w - 1., h - 1., 8.); rt.FillRoundedRectangle(&r, &brush(bg, 1.)?); rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None); }
                 Kind::Count => {}
                 Kind::Tip => {
-                    let r = round(0.5, ARROW + 0.5, w - 1., h - ARROW - 1., 8.);
+                    let r = round(0.5, if self.up { 0.5 } else { ARROW + 0.5 }, w - 1., h - ARROW - 1., 8.);
                     rt.FillRoundedRectangle(&r, &brush(bg, 1.)?);
                     rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
                     let m = self.name;
-                    rt.FillGeometry(&self.d.outline(&format!("M{} {}L{} 0L{} {}Z", m - ARROW, ARROW + 1., m, m + ARROW, ARROW + 1.))?, &brush(bg, 1.)?, None);
+                    let (base, end) = if self.up { (h - ARROW - 1., h) } else { (ARROW + 1., 0.) };
+                    rt.FillGeometry(&self.d.outline(&format!("M{} {base}L{m} {end}L{} {base}Z", m - ARROW, m + ARROW))?, &brush(bg, 1.)?, None);
                 }
                 // It reaches into the window's rounded corner.
                 Kind::Lock => rt.FillRoundedRectangle(&round(-20., -20., w + 20., h + 20., if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush(bg, 1.)?),
@@ -730,6 +747,18 @@ impl Pop {
         [&self.body, &self.foot].into_iter().filter(|l| x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.view)
             .find_map(|l| l.items.iter().rev().filter(|i| i.act.is_some()).find(|i| i.has(x - l.x, y - l.y + l.scroll))?.act)
     }
+    /// Something else is pointed at. The date on a hidden channel's page says more then.
+    fn point_at(&mut self, h: Option<Act>) {
+        let was = std::mem::replace(&mut self.hover, h);
+        if (was == Some(Act::When)) == (h == Some(Act::When)) { return }
+        let tip = (|| {
+            let (l, i) = (self.lock.as_ref()?, self.body.items.iter().find(|i| h == Some(Act::When) && i.act == h)?);
+            let (k, top) = (self.d.scale, i.y - self.body.scroll);
+            let at = RECT { left: l.at.left + (i.x * k) as i32, top: l.at.top + (top * k) as i32, right: l.at.left + ((i.x + i.w) * k) as i32, bottom: l.at.top + ((top + i.h) * k) as i32 };
+            Some(Show::Tip { at, text: crate::server::full_date(l.page.created), above: true })
+        })();
+        send(&self.app, tip.unwrap_or(Show::NoTip));
+    }
     fn event(&mut self, m: u32, wp: WPARAM, lp: LPARAM) -> Option<After> {
         let (x, y) = ((lp.0 & 0xffff) as i16 as f32 / self.d.scale, (lp.0 >> 16 & 0xffff) as i16 as f32 / self.d.scale);
         let l = &mut self.body;
@@ -740,19 +769,19 @@ impl Pop {
             } else {
                 let h = self.hit(x, y);
                 unsafe {
-                    SetCursor(LoadCursorW(None, if matches!(h, Some(Act::Edit(_))) { IDC_IBEAM } else if h.is_some() { IDC_HAND } else { IDC_ARROW }).ok());
+                    SetCursor(LoadCursorW(None, if matches!(h, Some(Act::Edit(_))) { IDC_IBEAM } else if h.is_some() && h != Some(Act::When) { IDC_HAND } else { IDC_ARROW }).ok());
                     let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 });
                 }
                 if h == self.hover { return Some(After::Handled) }
-                self.hover = h;
+                self.point_at(h);
             },
-            WM_MOUSELEAVE => self.hover = None,
+            WM_MOUSELEAVE => self.point_at(None),
             WM_MOUSEWHEEL if matches!(self.hover, Some(Act::Edit(_))) => if let Some((.., view, _, h)) = self.field() {
                 let e = self.edit.as_mut().unwrap();
                 e.shift = (e.shift - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 60.).clamp(0., (h - view).max(0.));
             },
             WM_CHAR => { let c = wp.0 as u16; let e = self.edit.as_mut()?; if c >= 32 && c != 127 { e.put(&[c]); self.reveal() } }
-            WM_MOUSEWHEEL => l.scroll = (l.scroll - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 100.).clamp(0., l.end()),
+            WM_MOUSEWHEEL => { l.scroll = (l.scroll - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 100.).clamp(0., l.end()); self.point_at(None) }
             WM_LBUTTONDOWN => {
                 if l.thumb().is_some() && x > l.x + l.w - 16. && x <= l.x + l.w && y >= l.y && y <= l.y + l.view { self.drag = Some((y, l.scroll)); unsafe { SetCapture(self.hwnd); } }
                 else if self.edit.is_some() {
@@ -774,7 +803,7 @@ impl Pop {
                     Some(Act::Press(n)) => match self.press.get(n)? {
                         Press::Copy(t) => { crate::win::copy(t); send(&self.app, Show::Toast("Copied to clipboard!".into())); After::Handled }
                         Press::Open(u) => { crate::win::open(u); After::Handled }
-                        Press::Go(g, ch) => { self.app.go_to(g, ch, std::time::Duration::ZERO); After::Close }
+                        Press::Go(g, ch) => { self.app.go_to(g, ch, std::time::Duration::ZERO); if self.kind == Kind::Lock { After::Handled } else { After::Close } }
                         Press::Save => self.save()?,
                         Press::Reset => After::Write(self.target.clone()?, None),
                         Press::Restart => { self.app.restart.store(true, Ordering::Relaxed); After::Close }
@@ -792,6 +821,8 @@ impl Pop {
                         }
                         After::Again(d)
                     } }
+                    Some(Act::When) => After::Handled,
+                    Some(Act::Reveal(n)) if self.kind == Kind::Lock => { let mut l = self.lock.clone()?; l.seen.push(n); After::Page(l) }
                     Some(Act::Reveal(n)) => { let mut d = self.dialog.take()?; d.seen.push(n); d.scroll = self.body.scroll; After::Again(d) }
                     Some(Act::View(n)) => After::View(self.dialog.as_ref()?.views.get(n)?.1.clone()),
                     Some(Act::Edit(_)) => After::Handled,
@@ -811,7 +842,7 @@ impl Pop {
                 let c = crate::win::cursor();
                 let at = POINT { x: c.0, y: c.1 };
                 let now = self.tips.iter().position(|(r, _)| at.x >= r.left && at.x < r.right && at.y >= r.top && at.y < r.bottom).filter(|_| unsafe { WindowFromPoint(at) } == self.owner);
-                if now != self.tip { self.tip = now; send(&self.app, now.map_or(Show::NoTip, |n| { let (at, text) = self.tips[n].clone(); Show::Tip { at, text } })) }
+                if now != self.tip { self.tip = now; send(&self.app, now.map_or(Show::NoTip, |n| { let (at, text) = self.tips[n].clone(); Show::Tip { at, text, above: false } })) }
                 return Some(After::Handled);
             }
             WM_TIMER if self.kind == Kind::Menu => { unsafe { let _ = KillTimer(Some(self.hwnd), 1); } self.d.bg = menu_colour(self.owner, self.probe) }
@@ -844,6 +875,7 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             app.rt.spawn(async move { send(&to, match tools::picture(&to, &url.replace(".webp?", ".png?").replace("&animated=true", ""), 1024).await { Some(p) => Show::View(p, url), None => Show::Sorry("Couldn't load the image".into()) }) });
         }
         Some((k, _, app, After::Write(t, text))) => { close(k); if let Target::Message { channel, id } = t { app.fake_message(&channel, &id, text) } }
+        Some((_, owner, app, After::Page(l))) => if let Err(e) = lock(&app, owner, l) { eprintln!("showing something failed: {e}") },
         Some((_, owner, app, After::Again(d))) => if let Err(e) = dialog(&app, owner, d) { eprintln!("showing something failed: {e}") },
         Some((k, owner, app, After::Run(d, t))) => {
             close(k);
@@ -1020,11 +1052,12 @@ mod tests {
             }
             p.key(VK_END, false, true);
             shot(&mut p, "editor");
-            for (name, at) in [("count", RECT { left: -8900, top: 200, right: -8650, bottom: 220 }), ("tip", RECT { left: -8800, top: 200, right: -8700, bottom: 220 })] {
-                if name == "tip" { tip(&app, owner, at, "1,234 total server members").unwrap() } else { count(&app, owner, at, &["56".into(), "1,234".into(), "3".into()]).unwrap() }
+            for (name, at) in [("count", RECT { left: -8900, top: 200, right: -8650, bottom: 220 }), ("tip", RECT { left: -8800, top: 200, right: -8700, bottom: 220 }), ("tip_above", RECT { left: -8600, top: 400, right: -8500, bottom: 420 })] {
+                if name != "count" { tip(&app, owner, at, if name == "tip" { "1,234 total server members".into() } else { crate::server::full_date(1_485_900_000) }.as_str(), name != "tip").unwrap() } else { count(&app, owner, at, &["56".into(), "1,234".into(), "3".into()]).unwrap() }
                 let mut p = POPS.with(|p| p.borrow_mut().pop()).unwrap();
                 if name == "count" { assert_eq!(p.tips.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), ["56 online in this channel", "1,234 total server members", "3 members in voice"]) }
                 shot(&mut p, name);
+                if name == "tip_above" { let mut r = RECT::default(); GetWindowRect(p.hwnd, &mut r).unwrap(); assert!(r.bottom < 400 && r.bottom > 390) }
                 let _ = DestroyWindow(p.hwnd);
             }
             for c in wide("third") { p.event(WM_CHAR, WPARAM(c as usize), LPARAM(0)); }
@@ -1058,9 +1091,9 @@ mod tests {
         let app = crate::app::App::new(Default::default()).unwrap();
         if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) { *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect() }
         let details = |d: &[(&'static str, &str)]| d.iter().map(|(a, b)| (*a, b.to_string())).collect::<Vec<_>>();
-        let text = crate::plugins::channels::Page { title: "secret-plans".into(), topic: Some("What we do next, and when".into()), about: "You don't have access to this text channel.".into(), tags: vec!["Age-restricted", "Spoiler"], connected: None,
+        let text = crate::plugins::channels::Page { title: "secret-plans".into(), topic: Some("What we **do** next, and when: https://example.com ||soon||".into()), about: "You don't have access to this text channel.".into(), tags: vec!["Age-restricted", "Spoiler"], connected: None, created: 1_485_900_000,
             details: details(&[("Category", "Text"), ("Created", "January 31, 2017"), ("Slowmode", "1 hour and 30 minutes"), ("Hides inactive threads after", "3 days")]) };
-        let voice = crate::plugins::channels::Page { title: "Staff".into(), topic: None, about: "You don't have access to this voice channel.".into(), tags: vec![], connected: Some(vec![]), details: details(&[("Category", "None"), ("Created", "January 31, 2017"), ("Bitrate", "64 kbps")]) };
+        let voice = crate::plugins::channels::Page { title: "Staff".into(), topic: None, about: "You don't have access to this voice channel.".into(), tags: vec![], connected: Some(vec![]), created: 1_485_900_000, details: details(&[("Category", "None"), ("Created", "January 31, 2017"), ("Bitrate", "64 kbps")]) };
         let owner = unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 1280, 800, None, None, None, None).unwrap() };
         let people = vec!["Alice".to_string(), "Bob".into(), "Eve".into()];
         // One of them has a picture: a red one.
@@ -1071,7 +1104,7 @@ mod tests {
         app.faces.lock().unwrap().insert("Bob".into(), Some(Picture::decode(&red, 64).unwrap()));
         for (name, w, h, page, people, holes) in [("lock", 830, 710, &text, vec![], vec![]), ("lock_voice", 830, 710, &voice, people, vec![RECT { left: -8990, top: 110, right: -8800, bottom: 300 }]), ("lock_small", 360, 300, &voice, vec![], vec![])] {
             let clear = !holes.is_empty();
-            lock(&app, owner, Lock { at: RECT { left: -9000, top: 100, right: -9000 + w, bottom: 100 + h }, page: page.clone(), faces: 0, people: people.into_iter().map(|n: String| (n.clone(), n, 5)).collect(), holes, bg: 0x1e1a1a }).unwrap();
+            lock(&app, owner, Lock { at: RECT { left: -9000, top: 100, right: -9000 + w, bottom: 100 + h }, page: page.clone(), faces: 0, people: people.into_iter().map(|n: String| (n.clone(), n, 5)).collect(), holes, bg: 0x1e1a1a, topic: page.topic.as_ref().map(|t| crate::markdown::topic(t, &crate::markdown::Names { st: &Default::default(), msg: &serde_json::Value::Null, emojis: &Default::default() })), emojis: vec![], seen: vec![] }).unwrap();
             POPS.with(|l| {
                 let mut l = l.borrow_mut();
                 let p = l.iter_mut().find(|p| p.kind == Kind::Lock).unwrap();
@@ -1083,6 +1116,12 @@ mod tests {
                 assert_eq!(px.chunks(4).any(|c| c[2] > 250 && c[0] < 5 && c[1] < 5), clear, "{name}: the picture");
                 assert_eq!((alpha(100, 100) == 0, alpha(205, 100)), (clear, 255));
                 std::fs::write(std::path::Path::new(&out).join(format!("{name}_{w}x{h}.bgra")), px).unwrap();
+                // The date and the topic's spoiler are where they can be pointed at.
+                let of = |a: Act| p.body.items.iter().find(|i| i.act == Some(a)).map(|i| (i.x + i.w / 2., i.y + i.h / 2.));
+                let (x, y) = of(Act::When).unwrap();
+                if h > 300 { assert!(p.hit(x, y) == Some(Act::When)) }
+                assert!(of(Act::Reveal(0)).is_some() == (name == "lock") && p.press.len() == (name == "lock") as usize);
+                if let Some((x, y)) = of(Act::Reveal(0)) { assert!(matches!(p.event(WM_LBUTTONUP, WPARAM(0), LPARAM(((y * p.d.scale) as isize) << 16 | (x * p.d.scale) as isize)), Some(After::Page(l)) if l.seen == [0])) }
                 // Only the small one has something to scroll to.
                 p.event(WM_MOUSEWHEEL, WPARAM((-120i32 << 16) as u32 as usize), LPARAM(0));
                 assert_eq!(p.body.scroll > 0., h == 300);

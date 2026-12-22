@@ -380,11 +380,17 @@ impl Locked {
             }
         }
         let (at, area) = (at?, pop::area(hwnd));
-        let (page, people) = {
+        let (page, people, topic, emojis) = {
             let (s, st) = (app.s(), app.st());
             let page = crate::plugins::channels::page(&self.channel, &s, &st, crate::server::long_day)?;
             let people: Vec<_> = page.connected.iter().flatten().map(|i| { let (name, picture) = crate::plugins::channels::member(i, &self.channel, &st, &app.cdn); (name, picture, i.parse().unwrap_or(0)) }).collect();
-            (page, people)
+            // Its emojis, once their pictures are there.
+            let raw = page.topic.as_deref().unwrap_or("");
+            let mut emojis = vec![];
+            let known = crate::markdown::emojis(raw).into_iter().take(20).filter_map(|e| { let u = format!("{}/emojis/{e}.png?size=48", app.cdn); app.face(&u).then(|| { emojis.push(u); (e, emojis.len() - 1) }) }).collect();
+            let msg = serde_json::json!({ "channel_id": self.channel });
+            let topic = page.topic.as_ref().map(|t| crate::markdown::topic(t, &crate::markdown::Names { st: &st, msg: &msg, emojis: &known }));
+            (page, people, topic, emojis)
         };
         if !under_header(at, area, unsafe { GetDpiForWindow(hwnd) } as i32) { return None }
         if self.sent.is_none() {
@@ -393,7 +399,7 @@ impl Locked {
         }
         // Enough to fill a few screens; the rest go without a picture.
         let faces = people.iter().take(100).filter(|p| app.face(&p.1)).count();
-        Some(pop::Lock { faces, at: RECT { right: area.right, bottom: area.bottom, ..at }, page, people, holes, bg: self.ground })
+        Some(pop::Lock { faces, at: RECT { right: area.right, bottom: area.bottom, ..at }, page, people, topic, emojis, seen: vec![], holes, bg: self.ground })
     }
 }
 

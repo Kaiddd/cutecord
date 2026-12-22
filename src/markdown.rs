@@ -68,6 +68,13 @@ pub fn parse(t: &str, names: &Names) -> Vec<Part> {
     p.out
 }
 
+/// A channel's topic: one text without headings, lists or blocks.
+pub fn topic(t: &str, names: &Names) -> Part {
+    let mut p = Parser { names, out: vec![], spoilers: 0 };
+    p.part(Kind::Text, false, 0, String::new(), t.trim());
+    p.out.remove(0)
+}
+
 struct Parser<'a> { names: &'a Names<'a>, out: Vec<Part>, spoilers: usize }
 #[derive(Clone, Default)]
 struct Look { style: u8, go: Option<Go>, spoiler: Option<usize> }
@@ -308,5 +315,6 @@ mod tests {
         assert_eq!(look(">>> a\n```b```\n- c"), [p(Text, true, 0, "", "a"), p(Code, true, 0, "", "b"), p(Text, true, 1, "•", "c")]);
         assert_eq!(look("a\n\nb"), [p(Text, false, 0, "", "a\n\nb")]);
         assert_eq!(look(""), []);
+        assert_eq!(topic("# a\n- **b** ", &Names { st: &State::default(), msg: &Value::Null, emojis: &HashMap::new() }).text, "# a\n- b");
     }
 }

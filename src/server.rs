@@ -28,6 +28,8 @@ pub fn ago(secs: u64) -> String {
     let (d, t) = parts(secs);
     match now_secs() { n if d == day(n) => format!("Today at {t}"), n if d == day(n.saturating_sub(86400)) => format!("Yesterday at {t}"), _ => format!("{d} {t}").trim_end().into() }
 }
+/// "Tuesday, January 31, 2017 at 3:20 PM".
+pub fn full_date(secs: u64) -> String { format!("{}, {} at {}", week_day(secs), long_day(secs), parts(secs).1) }
 fn week_day(secs: u64) -> String {
     use windows_sys::Win32::{Foundation::{FILETIME, SYSTEMTIME}, Globalization::*, System::Time::*};
     unsafe {

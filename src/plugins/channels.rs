@@ -215,7 +215,8 @@ fn lasting(secs: u64) -> String {
 
 /// Vencord's lock screen. `connected`: who's in a voice channel, or none if it isn't one.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Page { pub title: String, pub topic: Option<String>, pub about: String, pub tags: Vec<&'static str>, pub connected: Option<Vec<String>>, pub details: Vec<(&'static str, String)> }
+pub struct Page { pub title: String, pub topic: Option<String>, pub about: String, pub tags: Vec<&'static str>, pub connected: Option<Vec<String>>, pub details: Vec<(&'static str, String)>, /// When it was made.
+    pub created: u64 }
 
 /// What the lock screen says about a hidden channel, from what Discord sent on its own. `day` writes a date.
 pub fn page(channel: &str, s: &Settings, st: &State, day: impl Fn(u64) -> String) -> Option<Page> {
@@ -251,7 +252,7 @@ pub fn page(channel: &str, s: &Settings, st: &State, day: impl Fn(u64) -> String
         title: if secret { format!("Hidden {name} channel") } else { c.s("name").unwrap_or("").into() },
         topic: c.s("topic").filter(|t| !secret && !t.is_empty()).map(|t| t.chars().take(1024).collect()),
         about: if secret { "You don't have access, so Discord hides its name and contents.".into() } else { format!("You don't have {} this {name} channel.", if hidden { "access to" } else { "permission to connect to" }) },
-        tags, connected, details: f,
+        tags, connected, details: f, created: snowflake_secs(channel),
     })
 }
 

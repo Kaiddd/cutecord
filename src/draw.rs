@@ -48,7 +48,8 @@ pub enum Act {
     AddRule(bool), DropRule(usize), Rule(usize),
     /// In cutecord's menus and dialogs: a menu entry; button n.
     Tool(crate::tools::Do), Press(usize), /// Shows a spoiler.
-    Reveal(usize),
+    Reveal(usize), /// Says when a hidden channel was made.
+    When,
     /// Tab n of a dialog; one of its pictures, larger.
     Tab(usize), View(usize),
     /// Somebody's profile.
