@@ -258,7 +258,7 @@ pub async fn copy_attachment(app: &App, a: &Value) -> Result<String, String> {
     if a["size"].as_u64() > Some(5 << 20) { return Err("Files over 5 MB aren't copied".into()) }
     let b = fetch_attachment(app, a, 5 << 20).await.ok_or("Couldn't download the file")?;
     crate::win::copy(std::str::from_utf8(&b).map_err(|_| "This isn't a text file")?);
-    Ok("Copied file contents to clipboard!".into())
+    Ok("Copied to clipboard!".into())
 }
 
 /// The download button of a voice message was pressed. `shown`: what its player shows.
