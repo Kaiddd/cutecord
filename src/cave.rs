@@ -109,6 +109,12 @@ const VOICE: u32 = 7;
 // and in a box's style +da0 whether it's placed freely, +da8 how far from the top, +db0 from the left, +db8 its width, and then its height;
 // +dc0 whether ViewIcons is on.
 // For the voice panel: +dc8 since when you're in the channel there (0: no timer), in seconds, +dd0 scope(window, app) -> its address (38h bytes).
+// For colours like those of Discord's own buttons with icons: +de0 theme(app) -> what says where its colours are, +de8 where the colour of icons
+// is in there, +df0 the one when they're pointed at, +df8 where a style has the text's colour, +e00 colour for a style(result, rgba),
+// +e08 new style(result), +e10 where a box has the style for when it's pointed at, +e18 and for when its group is, +e20 what a box has(box).
+// For the list of friends, in a style: +e28 whether it grows or shrinks, +e30 its size before that, +e38 round corners, +e40 the background, +e70 width and height;
+// in a theme: +e48 a button's background, +e50 the one when its row is pointed at; from rbp in the row's function: +e58 the user's id, +e60 the app.
+// +e68 makes room for one more in a list(list).
 std::arch::global_asm!(r#"
 .globl cute_cave
 .globl cute_cave_end
@@ -570,6 +576,7 @@ cute_cave_tip:
     push rdi
     push r12
     sub rsp, 0x238
+    mov [rsp + 0x228], r8
     mov rbx, rcx
     mov rsi, rdx
     movzx edi, byte ptr [rdx + 4]
@@ -590,7 +597,15 @@ cute_cave_tip:
     lea rdx, [rsp + 0x110]
     mov r8, [rsi + 24]
     call cute_cave_id
+    cmp edi, 7
+    jne 1f
+    cmp qword ptr [rip + D + 0xde0], 0
+    je 1f
+    mov rcx, [rsp + 0x228]
+    movzx edx, byte ptr [rsi + 2]
+    call cute_cave_colours
     // The text: how long it is, and then the text itself.
+1:
     mov eax, edi
     cmp edi, 7
     jne 1f
@@ -637,6 +652,234 @@ cute_cave_tip:
     mov rdx, r12
     call [rip + D + 0x9b0]
     add rsp, 0x238
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+
+// Gives the box at r12, which has an id, the colours of Discord's icons that can be clicked, for the app in rcx. With 0 in edx it also
+// looks like the buttons in the list of friends.
+cute_cave_colours:
+    push rbx
+    push rsi
+    push rdi
+    push r13
+    sub rsp, 0x2c8
+    mov edi, edx
+    // A theme is somewhere by itself (0), or shared in one of two ways, which it comes behind.
+    call [rip + D + 0xde0]
+    mov ecx, [rax + 0x10]
+    mov rbx, [rax + 0x18]
+    test ecx, ecx
+    jz 2f
+    add rbx, 0x10
+    cmp ecx, 1
+    jne 2f
+    add rbx, 0x60
+2:  mov rcx, r12
+    call [rip + D + 0x9b8]
+    mov rsi, rax
+    mov rax, [rip + D + 0xde8]
+    mov edx, [rbx + rax]
+    mov rcx, rsi
+    call cute_cave_text_colour
+    mov rcx, r12
+    call [rip + D + 0xe20]
+    mov r13, rax
+    // Pointed at:
+    lea rcx, [rsp + 0x40]
+    call [rip + D + 0xe08]
+    mov rax, [rip + D + 0xdf0]
+    mov edx, [rbx + rax]
+    lea rcx, [rsp + 0x40]
+    call cute_cave_text_colour
+    lea rdx, [rsp + 0x40]
+    call cute_cave_kept
+    mov rcx, [rip + D + 0xe10]
+    mov [r13 + rcx], rax
+    test edi, edi
+    jnz 3f
+    // 36 pixels (0 says it's that) each way, with what's in it in the middle (4), and never less.
+    movabs rcx, 0x4210000000000000
+    mov rax, [rip + D + 0xe70]
+    mov [rsi + rax], rcx
+    mov [rsi + rax + 8], rcx
+    mov rax, [rip + D + 0x9c0]
+    mov byte ptr [rsi + rax - 4], 4
+    mov byte ptr [rsi + rax - 1], 4
+    mov rax, [rip + D + 0xe28]
+    mov ecx, 1
+    mov [rsi + rax], rcx
+    mov [rsi + rax + 8], rcx
+    mov rax, [rip + D + 0xe30]
+    mov ecx, -1
+    mov [rsi + rax], rcx
+    // As round as it gets: 9999 pixels.
+    mov rax, [rip + D + 0xe38]
+    movabs rcx, 0x461c3c0000000000
+    mov [rsi + rax], rcx
+    mov [rsi + rax + 8], rcx
+    mov [rsi + rax + 16], rcx
+    mov [rsi + rax + 24], rcx
+    mov rax, [rip + D + 0xe48]
+    mov edx, [rbx + rax]
+    mov rcx, rsi
+    call cute_cave_background
+    // Its row is pointed at: the group's name, and the style.
+    lea rcx, [rsp + 0x40]
+    call [rip + D + 0xe08]
+    mov rax, [rip + D + 0xe50]
+    mov edx, [rbx + rax]
+    lea rcx, [rsp + 0x40]
+    call cute_cave_background
+    lea rdx, [rsp + 0x40]
+    call cute_cave_kept
+    test rax, rax
+    jz 3f
+    mov [rsp + 0x38], rax
+    lea rcx, [rsp + 0x20]
+    lea rdx, [rip + 9f]
+    mov r8d, 10
+    call [rip + D + 0x9a8]
+    add r13, [rip + D + 0xe18]
+    movups xmm0, [rsp + 0x20]
+    movups xmm1, [rsp + 0x30]
+    movups [r13], xmm0
+    movups [r13 + 0x10], xmm1
+3:  add rsp, 0x2c8
+    pop r13
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+9:  .ascii "friend-row"
+
+// Gives text and icons in the style at rcx the colour edx.
+cute_cave_text_colour:
+    push rbx
+    sub rsp, 0x30
+    mov rbx, rcx
+    lea rcx, [rsp + 0x20]
+    call [rip + D + 0xe00]
+    add rbx, [rip + D + 0xdf8]
+    mov dword ptr [rbx], 1
+    movups xmm0, [rsp + 0x20]
+    movups [rbx + 4], xmm0
+    add rsp, 0x30
+    pop rbx
+    ret
+
+// Gives the style at rcx the background edx.
+cute_cave_background:
+    push rbx
+    sub rsp, 0x30
+    mov rbx, rcx
+    lea rcx, [rsp + 0x20]
+    call [rip + D + 0xe00]
+    add rbx, [rip + D + 0xe40]
+    mov qword ptr [rbx], 0
+    movups xmm0, [rsp + 0x20]
+    movups [rbx + 8], xmm0
+    xorps xmm0, xmm0
+    movups [rbx + 0x18], xmm0
+    movups [rbx + 0x28], xmm0
+    movups [rbx + 0x38], xmm0
+    add rsp, 0x30
+    pop rbx
+    ret
+
+// Puts the style at rdx into memory of its own, which is returned, or 0 without any.
+cute_cave_kept:
+    push rsi
+    push rdi
+    sub rsp, 0x28
+    mov rsi, rdx
+    call [rip + D + 0x9d8]
+    mov ecx, 0x280
+    mov edx, 8
+    call [rip + D + 0x9e0]
+    test rax, rax
+    jz 1f
+    mov rdi, rax
+    mov ecx, 0x50
+    rep movsq
+1:  add rsp, 0x28
+    pop rdi
+    pop rsi
+    ret
+
+// Puts the list of buttons at r8 into the box at rdx with the function in r11 (rcx: for the result), after somebody's voice icon.
+// The row's function has who it is and the app.
+cute_cave_friend:
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    push r13
+    sub rsp, 0x70
+    mov rbx, rcx
+    mov rsi, rdx
+    mov rdi, r8
+    mov r13, r11
+    mov rax, [rip + D + 0xe58]
+    mov r10, [rbp + rax]
+    call cute_cave_find
+    test r10, r10
+    jz 5f
+    // What's there for direct messages, if it's about voice (7).
+    lea r12, [r10 + 8]
+    mov ecx, 15
+1:  cmp word ptr [r12], 0
+    jz 5f
+    test byte ptr [r12 + 2], 32
+    jz 2f
+    cmp byte ptr [r12 + 4], 7
+    je 3f
+2:  add r12, 8
+    dec ecx
+    jnz 1b
+    jmp 5f
+3:  mov rcx, [r10]
+    mov eax, [r10 + 124]
+    mov rdx, r12
+    mov r9d, 33
+    lea r8, [rsp + 0x50]
+    call cute_cave_what
+    // A button, whose icon has 20 pixels.
+    mov word ptr [rsp + 0x52], 0x1400
+    lea rcx, [rsp + 0x20]
+    lea rdx, [rsp + 0x50]
+    mov rax, [rip + D + 0xe60]
+    mov r8, [rbp + rax]
+    call cute_cave_tip
+    mov rax, [rdi + 16]
+    cmp rax, [rdi]
+    jne 4f
+    mov rcx, rdi
+    call [rip + D + 0xe68]
+4:  mov rax, [rdi + 16]
+    inc qword ptr [rdi + 16]
+    shl rax, 5
+    mov rcx, [rdi + 8]
+    // All others move by one: 32 bytes.
+    jz 7f
+6:  movups xmm0, [rcx + rax - 0x20]
+    movups xmm1, [rcx + rax - 0x10]
+    movups [rcx + rax], xmm0
+    movups [rcx + rax + 0x10], xmm1
+    sub rax, 0x20
+    jnz 6b
+7:  movups xmm0, [rsp + 0x20]
+    movups xmm1, [rsp + 0x30]
+    movups [rcx], xmm0
+    movups [rcx + 0x10], xmm1
+5:  mov rcx, rbx
+    mov rdx, rsi
+    mov r8, rdi
+    call r13
+    add rsp, 0x70
+    pop r13
     pop r12
     pop rdi
     pop rsi
@@ -2041,14 +2284,14 @@ cute_cave_look:
     ret
 cute_cave_end:
 "#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_panel: u8; static cute_cave_end: u8;
+extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_panel: u8; static cute_cave_friend: u8; static cute_cave_end: u8;
     static cute_cave_click: u8; static cute_cave_view: u8; static cute_cave_draw: u8; static cute_cave_tree: u8; static cute_cave_nothing: u8; static cute_cave_gone: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
 fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
 
 /// Our code that runs instead of a function of Discord's.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed, Picture, Panel }
+enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed, Picture, Panel, Friend }
 /// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
@@ -2086,6 +2329,14 @@ pub fn centered(pe: &Pe, start: usize) -> Result<usize> {
     let two = Regex::new(r"(?s-u)\xc6\x80..\x00\x00\x02")?.find(d).context("icons next to names: style looks different")?.end() - 1;
     let re: String = d.iter().enumerate().map(|(i, x)| if (at - a + 1..at - a + 5).contains(&i) { ".".into() } else { format!(r"\x{:02x}", if i == two { 4 } else { *x }) }).collect();
     pe.code_matches(&Regex::new(&format!("(?s-u){re}"))?)?.into_iter().find(|f| calls(pe, *f, f + b - a).first().is_some_and(|c| c.1 == to)).context("icons next to names: centered lines not found")
+}
+fn int(b: &[u8]) -> i32 { i32::from_le_bytes(b.try_into().unwrap()) }
+/// What makes a row in the list of friends: where it is, and its code.
+fn friend(pe: &Pe) -> Result<(usize, &[u8])> {
+    let buttons = pe.users_of(b"fa-msg")?;
+    let [f] = pe.users_of(b"friend-row-name")?.into_iter().filter(|f| buttons.contains(f)).collect::<Vec<_>>()[..] else { bail!("{WHAT}: the list of friends not found") };
+    let (a, b) = pe.function_range(f)?;
+    Ok((a, pe.bytes(a, b - a).context("code")?))
 }
 /// The only match in the code.
 fn only(pe: &Pe, re: &str, what: &str) -> Result<usize> {
@@ -2491,6 +2742,127 @@ impl Cave {
         self.values.extend([(0x9c0, look), (0x9c8, inside as u64)]);
         Ok(())
     }
+    /// UserVoiceShow: icons that can be clicked have the colours of Discord's own.
+    pub fn colours(&mut self, pe: &Pe) -> Result<()> {
+        const LOOKS: &str = "icons next to names: colours of icons look different";
+        if !self.functions.iter().any(|f| f.0 == 0x9b8) { bail!("{WHAT}: how to add things to click not found") }
+        let (a, d) = friend(pe)?;
+        let to = |at: usize| calls(pe, at, at + 5).first().map(|c| c.1);
+        // Buttons for friends: mov rcx, [rbp + app]; call theme; nop; mov rcx, [rax + 10h]; mov rdx, [rax + 18h]; test rcx, rcx; then
+        // cmp ecx, 2; jne; add rax, 10h; jmp; add rax, 70h
+        let theme = Regex::new(r"(?s-u)\x48\x8b\x8d(....)(\xe8)....\x90\x48\x8b\x48\x10\x48\x8b\x50\x18\x48\x85\xc9")?;
+        let mut themes: Vec<_> = theme.captures_iter(d).filter_map(|m| Some((int(&m[1]), to(a + m.get(2)?.start())?))).collect();
+        themes.dedup();
+        let [(_, theme)] = themes[..] else { bail!("{LOOKS}: {} themes", themes.len()) };
+        if !Regex::new(r"(?s-u)\x83\xf9\x02\x75.\x48\x83\xc0\x10\xeb.\x48\x83\xc0\x70")?.is_match(d) { bail!("{LOOKS}: kinds of themes") }
+        // The icon's: mov r8d, [rax + colour]; ..; call, which sets it in the style of its box: mov dword [rax + text], 1; movups xmm0, ..; movups [rax + text + 4], xmm0
+        let (loads, sets) = (Regex::new(r"(?s-u)\x44\x8b\x80(....)")?, Regex::new(r"(?s-u)\xc7\x80(....)\x01\x00\x00\x00\x0f\x10\x85....\x0f\x11\x80(....)")?);
+        let mut icons = vec![];
+        for m in loads.captures_iter(d) {
+            let at = a + m.get(0).context("code")?.end();
+            let Some((_, f)) = calls(pe, at, at + 70).first().copied() else { continue };
+            let Some((b, e)) = pe.function_range(f).ok().filter(|r| r.1 - r.0 < 0x100) else { continue };
+            if let Some(s) = sets.captures(pe.bytes(b, e - b).context("code")?) { if int(&s[2]) == int(&s[1]) + 4 { icons.push((int(&m[1]), int(&s[1]))) } }
+        }
+        icons.sort(); icons.dedup();
+        let [(usual, text)] = icons[..] else { bail!("{LOOKS}: {icons:x?}") };
+        // text colour(result, style, rgba): .. mov r8d, 280h; call to copy; nop; lea rcx, ..; mov edx, edi; call; nop; mov dword [rbp + text], 1; movups; movups
+        let coloured = only(pe, r"(?s-u)\x44\x89\xc7\x48\x89\xce\x48\x8d\x4d.\x41\xb8\x80\x02\x00\x00\xe8....\x90\x48\x8d\x8d....\x89\xfa\xe8....\x90\xc7\x45.\x01\x00\x00\x00\x0f\x10\x85....\x0f\x11\x45.", "ways to colour text")?;
+        let b = pe.bytes(coloured, 72).context("code")?;
+        if (b[39] as i8 as i32 - b[9] as i8 as i32) != text || b[54] != b[39] + 4 { bail!("{LOOKS}: styles") }
+        let colour = to(coloured + 30 + 1).context(LOOKS)?;
+        // Discord does that for what's pointed at, mostly with the colour after the usual one.
+        let set = pe.function_start(coloured)?;
+        let next = pe.callers(set)?.into_iter().filter(|c| pe.bytes(c - 60, 60).and_then(|b| loads.captures_iter(b).last().map(|m| int(&m[1]))) == Some(usual + 4)).count();
+        if next < 10 { bail!("{LOOKS}: {next}") }
+        // Such a style gets memory of its own, and then a place: call what a box has; nop; mov rcx, rax; add rax, place; mov [rbp + ..], rax; cmp qword [rcx + place], 0; je
+        // or, for groups: call; nop; add rax, place; mov [rbp + ..], rax; mov rcx, rax; call to drop; nop; movaps xmm0, ..
+        let most = |re: &str| -> Result<(usize, u32)> {
+            let re = Regex::new(re)?;
+            let mut n: HashMap<(usize, u32), usize> = HashMap::new();
+            for at in pe.code_matches(&re)? { let m = re.captures(pe.bytes(at, 40).context("code")?).context("code")?; if let Some(f) = to(at) { *n.entry((f, int(&m[1]) as u32)).or_default() += 1 } }
+            let mut n: Vec<_> = n.into_iter().map(|n| (n.1, n.0)).collect();
+            n.sort(); n.reverse();
+            match n[..] { [(x, f), (y, _), ..] if x > 20 && x * 2 > y * 3 => Ok(f), _ => bail!("{LOOKS}: {n:x?}") }
+        };
+        let (has, place) = most(r"(?s-u)\xe8....\x90\x48\x89\xc1\x48\x05(....)\x48\x89\x85....\x48\x83\xb9....\x00\x74")?;
+        let (same, group) = most(r"(?s-u)\xe8....\x90\x48\x05(....)\x48\x89\x85....\x48\x89\xc1\xe8....\x90\x0f\x28\x85")?;
+        // What makes a style is what comes first in those that colour text: lea rcx, ..; call; and then text colour, ready, memory.
+        let (ready, memory) = (self.functions.iter().find(|f| f.0 == 0x9d8).context(LOOKS)?.1, self.functions.iter().find(|f| f.0 == 0x9e0).context(LOOKS)?.1);
+        let mut new: Vec<usize> = pe.callers(set)?.into_iter().filter_map(|c| {
+            let (x, y) = pe.function_range(c).ok().filter(|r| r.1 - r.0 < 0x200)?;
+            match calls(pe, x, y).iter().map(|c| c.1).collect::<Vec<_>>()[..] { [new, s, r, m, _, h, ..] if s == set && r == ready && m == memory && h == has => Some(new), _ => None }
+        }).collect();
+        new.sort(); new.dedup();
+        let ([new], true) = (&new[..], same == has) else { bail!("{LOOKS}: {} styles", new.len()) };
+        self.functions.extend([(0xde0, theme), (0xe00, colour), (0xe08, *new), (0xe20, has)]);
+        self.values.extend([(0xde8, usual as u64), (0xdf0, usual as u64 + 4), (0xdf8, text as u64), (0xe10, place as u64), (0xe18, group as u64)]);
+        Ok(())
+    }
+    /// UserVoiceShow: before the buttons in the list of friends.
+    pub fn friends(&mut self, pe: &Pe) -> Result<()> {
+        const LOOKS: &str = "icons next to names: the list of friends looks different";
+        let look = self.values.iter().find(|v| v.0 == 0x9c0).context(LOOKS)?.1 as i32;
+        if !self.functions.iter().any(|f| f.0 == 0xde0) { bail!("{WHAT}: colours of icons not found") }
+        let (a, d) = friend(pe)?;
+        let to = |at: usize| calls(pe, at, at + 5).first().map(|c| c.1);
+        // Each button goes into a list: mov rsi, [rbp + length]; cmp rsi, [rbp + room]; jne; lea rcx, [rbp + room]; call grow; nop; mov rax, [rbp + start]; mov rcx, rsi; shl rcx, 5
+        let grows = Regex::new(r"(?s-u)\x48\x8b\xb5(....)\x48\x3b\xb5(....)\x75.\x48\x8d\x8d(....)(\xe8)....\x90\x48\x8b\x85(....)\x48\x89\xf1\x48\xc1\xe1\x05")?;
+        let mut lists: Vec<_> = grows.captures_iter(d).filter(|m| m[2] == m[3] && int(&m[1]) == int(&m[2]) + 16 && int(&m[5]) == int(&m[2]) + 8).filter_map(|m| Some((int(&m[2]), to(a + m.get(4)?.start())?))).collect();
+        lists.dedup();
+        let [(list, grow)] = lists[..] else { bail!("{LOOKS}: {} lists", lists.len()) };
+        // The list goes into a box: mov rax, [rbp + length]; lea r8, ..; mov [r8 + 10h], rax; movups xmm0, [rbp + room]; movaps [r8], xmm0; ..; lea rcx, ..; lea rdx, ..; call
+        let used = Regex::new(r"(?s-u)\x48\x8b\x85(....)\x4c\x8d\x85....\x49\x89\x40\x10\x0f\x10\x85(....)\x41\x0f\x29\x00(?:\xc6\x85.....){0,4}\x48\x8d\x8d....\x48\x8d\x95....(\xe8)")?;
+        let used: Vec<_> = used.captures_iter(d).filter(|m| int(&m[2]) == list && int(&m[1]) == list + 16).collect();
+        let [m] = &used[..] else { bail!("{LOOKS}: {} uses", used.len()) };
+        let at = a + m.get(3).context("code")?.start();
+        let all = to(at).context(LOOKS)?;
+        // That takes the three parts of the list, 32 bytes for each thing in it, and copies the box.
+        let (x, y) = pe.function_range(all)?;
+        let takes = Regex::new(r"(?s-u)\x49\x8b\x00\x49\x8b\x48\x08\x4d\x8b\x40\x10\x49\xc1\xe0\x05\x49\x01\xc8.*\x41\xb8\x88\x00\x00\x00")?;
+        if !takes.is_match(pe.bytes(x, y - x).context("code")?) { bail!("{LOOKS}: how it's filled") }
+        // The row's id: lea r15, [rbp + user], later mov [r8], r15; lea rax, how it's written; ..; lea rdx, "friend-row:{}"
+        let ids = Regex::new(r"(?s-u)\x4c\x8d\xbd(....)")?;
+        let id = int(&ids.captures_iter(&d[..at - a]).last().context(LOOKS)?[1]);
+        let named = Regex::new(r"(?s-u)^.{0,400}?\x4c\x8d\x85....\x4d\x89\x38\x48\x8d\x05....\x49\x89\x40\x08(?:\xc6\x85.....){0,3}\x48\x8d\x15(....)")?;
+        let m = named.captures(&d[at - a..]).context("icons next to names: the list of friends looks different: ids")?;
+        let g = m.get(1).context("code")?;
+        if pe.bytes((at + g.end()).wrapping_add(int(&m[1]) as isize as usize), 14) != Some(b"\x0bfriend-row:\xc0\x00") { bail!("{LOOKS}: ids") }
+        // .. which is in what the row is made from: mov rax, [r14 + user]; ..; mov [rbp + user], rax
+        let theme = Regex::new(r"(?s-u)\x48\x8b\x8d(....)\xe8....\x90\x48\x8b\x48\x10\x48\x8b\x50\x18\x48\x85\xc9")?;
+        let app = int(&theme.captures(d).context(LOOKS)?[1]);
+        // The buttons: what sets which part of their style, always the same for each of them.
+        let (mut width, mut round, mut fixed, mut back, mut bytes) = (vec![], vec![], vec![], vec![], vec![]);
+        let size = Regex::new(r"(?s-u)\x66\x0f\x7e\xd0\x48\xc1\xe0\x20\x48\x89\x82(....)\x48\x89\x82(....)")?;
+        let corners = Regex::new(r"(?s-u)\x0f\x28\x05....\x0f\x11\x82(....)\x0f\x11\x82(....)")?;
+        let none = Regex::new(r"(?s-u)\x0f\x28\x05....\x0f\x11\x82(....)\xb8\xff\xff\xff\xff\x48\x89\x82(....)")?;
+        let byte = Regex::new(r"(?s-u)\xc6\x82(....)(.)\x41\xb8")?;
+        let fill = Regex::new(r"(?s-u)\x48\x8d\x4d(.)\x41\xb8....\xe8....\x90\x48\x8d\x8d....\x89\xfa\xe8....\x90\x48\xc7\x85(....)\x00\x00\x00\x00\x0f\x10\x85....\x0f\x11\x85")?;
+        let mut seen: Vec<usize> = calls(pe, a, a + d.len()).into_iter().map(|c| c.1).collect();
+        seen.sort(); seen.dedup();
+        for f in seen {
+            let Some((x, y)) = pe.function_range(f).ok().filter(|r| r.0 == f && r.1 - r.0 < 0x100) else { continue };
+            let b = pe.bytes(x, y - x).context("code")?;
+            if let Some(m) = size.captures(b) { if int(&m[2]) == int(&m[1]) + 8 { width.push(int(&m[1])) } }
+            if let Some(m) = corners.captures(b) { if int(&m[2]) == int(&m[1]) + 16 { round.push(int(&m[1])) } }
+            if let Some(m) = none.captures(b) { fixed.push((int(&m[1]), int(&m[2]))) }
+            if let Some(m) = byte.captures(b) { bytes.push((int(&m[1]), m[2][0])) }
+            if let Some(m) = fill.captures(b) { back.push((f, int(&m[2]) - m[1][0] as i8 as i32)) }
+        }
+        let ([width], [round], [(grow_, basis)], [(fill, back)]) = (&width[..], &round[..], &fixed[..], &back[..]) else { bail!("{LOOKS}: {width:x?} {round:x?} {fixed:x?} {back:x?}") };
+        if [(look - 6, 1), (look - 4, 4), (look - 1, 4)].iter().any(|b| !bytes.contains(b)) { bail!("{LOOKS}: {bytes:x?}") }
+        // Two backgrounds: mov r8d, [rax + colour]; ..; call fill. The second is for a row that's pointed at.
+        let loads = Regex::new(r"(?s-u)\x44\x8b\x40(.)")?;
+        let mut colours: Vec<u8> = loads.captures_iter(d).filter(|m| { let at = a + m.get(0).unwrap().end(); calls(pe, at, at + 70).first().is_some_and(|c| c.1 == *fill) }).map(|m| m[1][0]).collect();
+        let first = colours.first().copied();
+        colours.sort(); colours.dedup();
+        let [usual, pointed] = colours[..] else { bail!("{LOOKS}: {colours:x?}") };
+        if first != Some(usual) || pointed != usual + 4 || !pe.users_of(b"friend-row")?.contains(&a) { bail!("{LOOKS}: {colours:x?}") }
+        self.functions.push((0xe68, grow));
+        self.values.extend([(0xe28, *grow_ as u64), (0xe30, *basis as u64), (0xe38, *round as u64), (0xe40, *back as u64), (0xe48, usual as u64), (0xe50, pointed as u64), (0xe58, id as i64 as u64), (0xe60, app as i64 as u64), (0xe70, *width as u64)]);
+        self.calls.push(call(pe, at, all, With::Friend, 0)?);
+        Ok(())
+    }
     /// CallTimer: how long you've been in a call, below the channel's name in the voice panel.
     pub fn panel(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "icons next to names: voice panel looks different";
@@ -2796,7 +3168,7 @@ impl Cave {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
             let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row,
-                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed, With::Picture => &raw const cute_cave_picture, With::Panel => &raw const cute_cave_panel };
+                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed, With::Picture => &raw const cute_cave_picture, With::Panel => &raw const cute_cave_panel, With::Friend => &raw const cute_cave_friend };
             if matches!(c.with, With::Reason) { p.push(patch(c.at, &c.old, 0xe8, entry(with))?); continue }
             // lea r11, [to]; mov r10d, place; jmp with
             b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
@@ -3634,6 +4006,74 @@ mod tests {
     }
 
     #[test]
+    fn friends_in_voice_get_a_button_before_the_others() {
+        let _one = ONE.lock().unwrap();
+        let id = 600_000_000_000_000_021u64;
+        // What Discord's functions do here, with places of their own for a style, what a box has, and a list.
+        #[repr(C, align(16))]
+        struct Things { style: [u8; 0x280], has: [u8; 0x500], theme: [u64; 4], colours: [u32; 64], app: u64, boxes: u64, shown: Vec<[u64; 4]> }
+        static mut T: Things = Things { style: [0; 0x280], has: [0; 0x500], theme: [0; 4], colours: [0; 64], app: 0, boxes: 0, shown: vec![] };
+        #[allow(static_mut_refs)] fn t() -> &'static mut Things { unsafe { &mut T } }
+        extern "C" fn same(a: u64) -> u64 { a }
+        extern "C" fn nothing() {}
+        extern "C" fn theme(app: u64) -> *const u64 { t().app = app; t().theme.as_ptr() }
+        extern "C" fn style(_: u64) -> *mut u8 { t().style.as_mut_ptr() }
+        extern "C" fn has(_: u64) -> *mut u8 { t().has.as_mut_ptr() }
+        unsafe extern "C" fn new(to: *mut u8) { unsafe { std::ptr::write_bytes(to, 0xee, 0x280) } }
+        unsafe extern "C" fn colour(to: *mut u32, c: u32) { for i in 0..4 { unsafe { *to.add(i) = c + i as u32 } } }
+        extern "C" fn memory(size: usize, _: usize) -> *mut u64 { vec![0u64; size.div_ceil(8)].leak().as_mut_ptr() }
+        unsafe extern "C" fn text(to: *mut [u64; 3], from: u64, n: u64) { unsafe { *to = [from, n, 0x18] } }
+        unsafe extern "C" fn child(to: *mut [u64; 4], _: u64) { t().boxes += 1; unsafe { *to = [0xb0b, 1, 2, 3] } }
+        unsafe extern "C" fn grow(list: *mut [u64; 3]) { unsafe { let l = &mut *list; let v = vec![[0u64; 4]; l[0] as usize + 4].leak(); std::ptr::copy_nonoverlapping(l[1] as *const [u64; 4], v.as_mut_ptr(), l[2] as usize); *l = [v.len() as u64, v.as_ptr() as u64, l[2]] } }
+        unsafe extern "C" fn all(r: u64, b: u64, list: *const [u64; 3]) -> u64 { assert_eq!((r, b), (0x1111, 0x2222)); t().shown = unsafe { std::slice::from_raw_parts((*list)[1] as *const [u64; 4], (*list)[2] as usize) }.to_vec(); r }
+        macro_rules! f { ($x:expr) => { unsafe { std::mem::transmute::<*const (), unsafe extern "C" fn()>($x as *const ()) } } }
+        let f = vec![(0x48, f!(same)), (0x50, f!(same)), (0x60, f!(nothing)), (0x70, f!(same)), (0xf0, f!(nothing)), (0x990, f!(nothing)), (0x998, f!(nothing)), (0x9a0, f!(nothing)), (0x9a8, f!(text)), (0x9b0, f!(child)), (0x9b8, f!(style)), (0x9d0, f!(nothing)), (0x9d8, f!(nothing)), (0x9e0, f!(memory)),
+            (0xa70, f!(nothing)), (0xde0, f!(theme)), (0xe00, f!(colour)), (0xe08, f!(new)), (0xe20, f!(has)), (0xe68, f!(grow))];
+        let frame = [0u64, id, 0x77];
+        let mut h = Here::new(&f, &[(0x9c0, 0x27d), (0xde8, 0x10), (0xdf0, 0x14), (0xdf8, 0x88), (0xe10, 0x498), (0xe18, 0x408), (0xe28, 0xf0), (0xe30, 0x238), (0xe38, 0x130), (0xe40, 0x150), (0xe48, 0x18), (0xe50, 0x1c), (0xe58, 8), (0xe60, 16), (0xe70, 0x1e8)], &[(With::Friend, f!(all), 0)]);
+        let entry = h.entries[0];
+        h.with_rbx(entry, frame.as_ptr() as u64);
+        for i in 0..64 { t().colours[i] = i as u32 * 0x100 }
+        let had = [[1u64, 1, 1, 1], [2, 2, 2, 2]];
+        let run = |h: &mut Here, room: u64| {
+            let mut v = vec![[0u64; 4]; room.max(2) as usize]; v[..2].copy_from_slice(&had);
+            let mut list = [room, v.as_mut_ptr() as u64, 2];
+            (t().style, t().has, t().app) = ([0; 0x280], [0; 0x500], 0);
+            assert_eq!(h.run(1, [0x1111, 0x2222, &raw mut list as u64, 0, 0, 0, 0, 0]).0, 0x1111);
+            t().shown.clone()
+        };
+        // Nobody we know, or not in voice: as without us.
+        assert_eq!(run(&mut h, 2), had);
+        h.icons(id, &[(290, DMS, 16, 0x45a3_6601), (291, MEMBERS, 16, VOICE)]);
+        assert_eq!(run(&mut h, 2), had);
+        // In voice, with and without room in the list, and with each kind of theme.
+        h.icons(id, &[(290, DMS, 16, 0x45a3_6601), (291, DMS | MEMBERS, 16, VOICE)]);
+        for (room, kind, behind) in [(2, 0u64, 0), (8, 1, 0x70), (3, 2, 0x10)] {
+            t().theme = [0, 0, kind, t().colours.as_ptr() as u64 - behind];
+            assert_eq!(run(&mut h, room), [[0xb0b, 1, 2, 3], had[0], had[1]]);
+            assert_eq!(t().app, 0x77);
+            let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+            let own = |b: &[u8], at: usize, c: u32| (0..4).all(|i| word(b, at + i * 4) == c + i as u32);
+            let s = &t().style;
+            assert!(word(s, 0x88) == 1 && own(s, 0x8c, 0x400) && word(s, 0x150) == 0 && own(s, 0x158, 0x600) && s[0x168..0x198].iter().all(|b| *b == 0));
+            assert!([0x1ec, 0x1f4].iter().all(|a| word(s, *a) == 36f32.to_bits()) && word(s, 0x1e8) == 0 && (0..4).all(|i| word(s, 0x134 + i * 8) == 9999f32.to_bits()));
+            assert_eq!((s[0x279], s[0x27c], s[0x27d], s[0xf0], s[0xf8], word(s, 0xf4), word(s, 0x238)), (4, 4, 5, 1, 1, 0, u32::MAX));
+            // Pointed at, and its row.
+            let long = |at: usize| u64::from_le_bytes(t().has[at..at + 8].try_into().unwrap());
+            let kept = |at: usize| unsafe { std::slice::from_raw_parts(long(at) as *const u8, 0x280) };
+            assert!(word(kept(0x498), 0x88) == 1 && own(kept(0x498), 0x8c, 0x500) && kept(0x498)[0x150] == 0xee && kept(0x498)[0x27f] == 0xee);
+            assert!(own(kept(0x420), 0x158, 0x700) && kept(0x420)[0x88] == 0xee && unsafe { std::slice::from_raw_parts(long(0x408) as *const u8, long(0x410) as usize) } == b"friend-row");
+        }
+        // Elsewhere it's only an icon with those colours.
+        h.entries.push(h.at + addr(&raw const cute_cave_draw) - addr(&raw const cute_cave));
+        (t().style, t().has) = ([0; 0x280], [0; 0x500]);
+        let (notes, mut out) = ([291u64 | (MEMBERS as u64) << 16 | 16 << 24 | (VOICE as u64) << 32, id, 0, 1], [u64::MAX; 5]);
+        h.run(2, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0x66, 0x99, 0, 0, 0]);
+        assert!(t().app == 0x99 && t().style[0x88] == 1 && t().style[0x1ec..0x1f0] == [0; 4] && t().has[0x498..0x4a0] != [0; 8] && t().has[0x408..0x428] == [0; 32]);
+        assert!(unsafe { std::ptr::read_volatile(&out[0]) } == 0xb0b);
+    }
+
+    #[test]
     fn texts_are_never_changed_in_place() {
         let mut t = Texts::default();
         let mut m = vec![0u8; TEXTS * 4 + HALF * 2];
@@ -3727,6 +4167,9 @@ mod tests {
         c.times(&pe).unwrap();
         c.pictures(&pe).unwrap();
         c.panel(&pe).unwrap();
+        c.colours(&pe).unwrap();
+        c.friends(&pe).unwrap();
+        println!("{:x?}", c.values.iter().chain(&c.functions.iter().map(|f| (f.0, f.1 as u64)).collect::<Vec<_>>()).filter(|v| (0xde0..0xe80).contains(&v.0)).collect::<Vec<_>>());
         println!("{:x?} {:x?}", c.functions, c.values);
         let (b, p) = c.place(pe.base, pe.base + 0x3000_0000).unwrap();
         if let Some(o) = std::env::var_os("CUTECORD_TEST_OUT") { let o = o.into_string().unwrap(); std::fs::write(&o, &b[..TABLE]).unwrap(); std::fs::write(o + ".txt", p.iter().map(|x| format!("{:x} {}\n", x.rva, x.new.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect::<String>()).unwrap(); }
