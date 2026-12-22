@@ -30,12 +30,12 @@ Discord's settings get a **cutecord Settings** section above Billing, like Venco
 
 | | |
 |---|---|
-| **Messages** | MessageLogger, NoReplyMention, ValidReply, ValidUser, MessageClickActions, TextReplace, FakeNitro, ViewRaw, CopyFileContents, WhoReacted, VoiceDownload |
+| **Messages** | MessageLogger, NoReplyMention, ValidReply, ValidUser, MessageClickActions, TextReplace, FakeNitro, ViewRaw, CopyFileContents, WhoReacted, VoiceDownload, FavoriteEmojiFirst |
 | **Servers** | ShowHiddenChannels, MemberCount, ServerInfo, TypingIndicator, ForceOwnerCrown, ShowHiddenThings (timeouts) |
 | **People** | ShowMeYourName, PlatformIndicators, UserVoiceShow, VolumeBooster, CopyUserURLs, ViewIcons, SortFriendRequests |
-| **App** | NoTrack, Experiments, DisableCallIdle, LoadingQuotes, DisableHardwareAcceleration (new), PhoenixAccess (new) |
+| **App** | NoTrack, Experiments, DisableCallIdle, LoadingQuotes, NoF1, DisableHardwareAcceleration (new), PhoenixAccess (new) |
 
-**Not tried in a running Discord yet:** DisableCallIdle, DisableHardwareAcceleration, CopyFileContents with a real text file, FakeNitro, SortFriendRequests, ShowHiddenThings, LoadingQuotes, and exporting/importing settings. The rest was tested in the real client, signed in to a fake server.
+**Not tried in a running Discord yet:** DisableCallIdle, DisableHardwareAcceleration, CopyFileContents with a real text file, FakeNitro, SortFriendRequests, ShowHiddenThings, LoadingQuotes, NoF1, and exporting/importing settings. The rest was tested in the real client, signed in to a fake server.
 
 - **DisableHardwareAcceleration** covers watching: videos and screenshares are decoded on the CPU. H.265 has no software decoder in Discord, so it isn't available with this on.
 - **PhoenixAccess** opens the client on accounts outside Discord's rollout. It does nothing if yours is in it.
@@ -43,7 +43,7 @@ Discord's settings get a **cutecord Settings** section above Billing, like Venco
 
 **Not needed:** NoDevtoolsWarning (there is no console).
 
-**Not there yet:** CallTimer, ColorSighted, NoF1, FavoriteEmojiFirst, FixImagesQuality, KeepCurrentChannel, NoOnboardingDelay, NoUnblockToJump, PermissionFreeWill, RoleColorEverywhere, VoiceMessages. Vencord's Themes and Cloud pages aren't there either.
+**Not there yet:** CallTimer, ColorSighted, FixImagesQuality, KeepCurrentChannel, NoOnboardingDelay, NoUnblockToJump, PermissionFreeWill, RoleColorEverywhere, VoiceMessages. Vencord's Themes and Cloud pages aren't there either.
 
 ## How it works
 
