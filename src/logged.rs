@@ -282,11 +282,12 @@ fn fits(d: &[u8]) -> bool {
     other == back + 4 && memchr::memmem::find(d, &failed).is_some() && memchr::memmem::find(d, &[0x89, 0x6e, 0x30]).is_some()
 }
 
-pub fn find(pe: &Pe) -> Result<Extension> {
+/// What lays out a message: what picks its colours, where that's called, where the row is in the caller's frame, and where a message's id is in the row.
+pub struct Row { colors: usize, pub site: usize, row: usize, pub id: usize }
+
+pub fn row(pe: &Pe) -> Result<Row> {
     let body = |f: usize| -> Result<(usize, &[u8])> { let (a, z) = pe.function_range(f)?; Ok((a, pe.bytes(a, z - a).context("deleted messages: no code")?)) };
     let one = |mut v: Vec<usize>, what: &str| -> Result<usize> { v.sort_unstable(); v.dedup(); let [x] = v[..] else { bail!("deleted messages: found {} {what}", v.len()) }; Ok(x) };
-    let to = |at: usize, d: &[u8]| (at + 4).wrapping_add(i32::from_le_bytes(d.try_into().unwrap()) as isize as usize);
-    let patch = |at: usize| -> Result<Patch> { Ok(Patch { what: "deleted messages".into(), rva: at, old: pe.bytes(at, 4).context("code")?.into(), new: vec![] }) };
 
     // Three of the colours are written out in it.
     let mut v = vec![];
@@ -313,6 +314,15 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         (number(&b[10..14]) == id + 9 && memchr::memmem::find(d, &used).is_some()).then_some(id)
     }).collect();
     let id = one(v, "ids of a row")?;
+    Ok(Row { colors, site, row, id })
+}
+
+pub fn find(pe: &Pe) -> Result<Extension> {
+    let body = |f: usize| -> Result<(usize, &[u8])> { let (a, z) = pe.function_range(f)?; Ok((a, pe.bytes(a, z - a).context("deleted messages: no code")?)) };
+    let to = |at: usize, d: &[u8]| (at + 4).wrapping_add(i32::from_le_bytes(d.try_into().unwrap()) as isize as usize);
+    let patch = |at: usize| -> Result<Patch> { Ok(Patch { what: "deleted messages".into(), rva: at, old: pe.bytes(at, 4).context("code")?.into(), new: vec![] }) };
+    let Row { colors, site, row, id } = row(pe)?;
+    let (_, d) = body(site)?;
 
     // mov rax, [r13 + id]; mov [..], rax; mov [..], rax; mov dl, [rbx + mentions]; mov rcx, r13; call; cmp al, 3; mov [..]; mov [..]; ja;
     // movzx eax, al; lea rcx, [table]; movsxd rax, [rcx + rax * 4]; add rax, rcx; jmp rax
@@ -534,6 +544,9 @@ pub mod tests {
         ret
     "#);
     extern "C" { fn cc_test_colors(); fn cc_test_kind(); static mut cc_test_text: u32; fn cc_test_kept(code: *const u8, frame: *const u64, out: *mut u32) -> u64; }
+
+    /// How many registers `code` doesn't keep that it has to. It gets `first` as its first and third argument.
+    pub unsafe fn kept(code: *const u8, first: *mut u64) -> u64 { unsafe { cc_test_kept(code, first, first as _) } }
 
     /// The tests share the text's colour.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
