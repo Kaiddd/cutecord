@@ -1,8 +1,8 @@
 //! FixImagesQuality: Discord loads the pictures of messages the way Vencord asks for them.
 //!
 //! Discord makes the address of a picture for the size it's shown in, except on hosts whose addresses it leaves alone.
-//! Where it looks at the host, our code also leaves alone the addresses `messages::picture` made. If more pixels are
-//! wanted than those have, it's the big view, and that gets the original.
+//! Where it looks at the host, our code also leaves alone the addresses `messages::picture` made. If there's more room
+//! than a picture in chat ever gets (550x350), it's the big view, and that gets the original.
 use crate::{scan::{Patch, Pe}, sidebar::Extension};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
@@ -18,7 +18,7 @@ pub const LIMIT: u64 = 2000 * 1200;
 pub const END: &str = "&animated=true";
 
 // In place of the function that says whether the host is one of those. The address is in rbx, its length in rdi, the size it's for
-// in r15 (two doubles) and how many pixels each of those has in xmm6 (single).
+// in r15 (two doubles).
 core::arch::global_asm!(r#"
 .globl cc_sized
 .globl cc_sized_memory
@@ -46,11 +46,8 @@ cc_sized:
     cmp r8, r9
     jae 1b
 9:  ret
-3:  cvtss2sd xmm1, xmm6
-    mulsd xmm1, xmm1
-    movsd xmm0, qword ptr [r15]
+3:  movsd xmm0, qword ptr [r15]
     mulsd xmm0, qword ptr [r15+8]
-    mulsd xmm0, xmm1
     comisd xmm0, qword ptr [rip+8f]
     mov al, 1
     jbe 9b
@@ -89,7 +86,7 @@ cc_sized:
     mov al, 1
     ret
 .p2align 3
-8:  .double 2400000
+8:  .double 600000
 7:  .ascii "https://cdn.discordapp.com/"
 .p2align 3
 cc_sized_memory: .quad 0
@@ -111,7 +108,7 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     const WHAT: &str = "sizes of pictures";
     let int = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap());
     let to = |at: usize| -> Result<usize> { Ok((at + 4).wrapping_add_signed(int(pe.bytes(at, 4).context("code")?) as isize)) };
-    // mov rdi, r8; mov rbx, rdx; ..; movss xmm6, [rbp + pixels]; mov r15, [rbp + size]
+    // mov rdi, r8; mov rbx, rdx; ..; movss xmm6, [rbp + how many pixels one is]; mov r15, [rbp + size]
     let given = Regex::new(r"(?s-u)^.{20,80}\x4c\x89\xc7\x48\x89\xd3.{4,20}\xf3\x0f\x10\xb5(....)\x4c\x8b\xbd(....)")?;
     // The host: lea rcx, ..; mov [rcx], rax; mov [rcx + 8], rdx; lea rdx, hosts; mov r8d, how many; call; test al, al; je
     let host = Regex::new(r"(?s-u)\x48\x8d\x4d.\x48\x89\x01\x48\x89\x51\x08\x48\x8d\x15(....)\x41\xb8(.)\x00\x00\x00\xe8(....)\x84\xc0\x0f\x84")?;
@@ -158,28 +155,28 @@ mod tests {
         let without = place(&c);
         c[memory..memory + 8].copy_from_slice(&(mem.as_mut_ptr() as u64).to_le_bytes());
         let with = place(&c);
-        let run = |p: *mut u8, known: bool, url: &str, size: [f64; 2], pixels: f32| {
+        let run = |p: *mut u8, known: bool, url: &str, size: [f64; 2]| {
             let (host, (mut al, mut at, mut len)) = ([0usize, known as usize], (p as u64, url.as_ptr() as u64, url.len() as u64));
             unsafe {
                 std::arch::asm!("push rbx", "push r15", "push rbp", "mov rbx, r12", "mov r15, r13", "mov rbp, rsp", "and rsp, -16", "call rax", "mov rsp, rbp", "mov r12, rbx", "pop rbp", "pop r15", "pop rbx",
-                    inout("rax") al, inout("r12") at, inout("rdi") len, in("r13") size.as_ptr(), inout("rcx") host.as_ptr() => _, inout("rdx") 0u64 => _, inout("r8") 2u64 => _, out("r9") _, out("r10") _, out("r11") _, inout("xmm6") pixels => _, out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _);
+                    inout("rax") al, inout("r12") at, inout("rdi") len, in("r13") size.as_ptr(), inout("rcx") host.as_ptr() => _, inout("rdx") 0u64 => _, inout("r8") 2u64 => _, out("r9") _, out("r10") _, out("r11") _, out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _);
                 (al as u8 != 0, String::from_utf8(std::slice::from_raw_parts(at as *const u8, len as usize).into()).unwrap())
             }
         };
         let own = format!("https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm={}", "f".repeat(64));
         let (all, less) = (format!("{own}{END}"), format!("{own}{END}&width=1789&height=1342"));
         // Others are Discord's to decide.
-        for (known, url) in [(true, &all), (false, &own), (true, &own)] { assert_eq!(run(with, known, url, [550., 350.], 1.), (known, url.clone())) }
-        assert_eq!(run(with, false, "data:", [550., 350.], 1.), (false, "data:".into()));
+        for (known, url) in [(true, &all), (false, &own), (true, &own)] { assert_eq!(run(with, known, url, [550., 350.]), (known, url.clone())) }
+        assert_eq!(run(with, false, "data:", [550., 350.]), (false, "data:".into()));
         // In chat it's what we asked for, and in the big view the original.
         for url in [&all, &less] {
-            assert_eq!(run(with, false, url, [550., 350.], 2.), (true, url.clone()));
-            for _ in 0..40 { assert_eq!(run(with, false, url, [1920., 1000.], 1.5), (true, own.replace("media.discordapp.net", "cdn.discordapp.com"))) }
+            assert_eq!(run(with, false, url, [550., 350.]), (true, url.clone()));
+            for _ in 0..40 { assert_eq!(run(with, false, url, [1280., 640.]), (true, own.replace("media.discordapp.net", "cdn.discordapp.com"))) }
             // Without memory, or if it's too long, the big view is as Discord wants it.
-            assert_eq!(run(without, false, url, [1920., 1080.], 1.5), (false, own.clone()));
+            assert_eq!(run(without, false, url, [1920., 1080.]), (false, own.clone()));
         }
         let long = format!("{own}{}", "x".repeat(0x700));
-        assert_eq!(run(with, false, &format!("{long}{END}"), [1920., 1080.], 1.5), (false, long));
+        assert_eq!(run(with, false, &format!("{long}{END}"), [1920., 1080.]), (false, long));
         assert!(mem[0] > 32);
     }
 }

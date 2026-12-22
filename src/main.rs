@@ -417,7 +417,15 @@ mod tests {
         assert_eq!(cave.cards().len(), 1);
         add("cards", cave.cards());
         for (name, find) in [("favorites", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("voice", voice::find), ("reacted", reacted::find), ("logged", logged::find), ("kept", kept::find), ("dimmed", dimmed::find), ("shown", shown::find), ("folded", folded::find), ("grey", grey::find), ("colors", colors::find), ("author", author::find), ("copy", copyfile::find), ("whole", wholefile::find), ("clicks", clicks::find), ("raw", rawbar::find), ("reply", reply::find), ("since", since::find), ("sized", sized::find)] {
-            add(name, find(&pe).unwrap().place(base, to).unwrap().1);
+            let mut x = find(&pe).unwrap();
+            // To try one with Discord's own functions in an emulator: its bytes for `to`, with the shared memory a megabyte later.
+            if let Some(o) = std::env::var_os("CUTECORD_TEST_HOOKS").map(PathBuf::from) {
+                x.share(to + 0x100000);
+                let (b, p) = x.place(base, to).unwrap();
+                std::fs::write(o.join(format!("{name}.bin")), b).unwrap();
+                std::fs::write(o.join(format!("{name}.bin.txt")), p.iter().map(|x| format!("{:x} {}\n", x.rva, x.new.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect::<String>()).unwrap();
+            }
+            add(name, x.place(base, to).unwrap().1);
         }
         all.sort_unstable();
         for w in all.windows(2) { assert!(w[0].0 + w[0].1 <= w[1].0, "{:x?} and {:x?}", w[0], w[1]) }
