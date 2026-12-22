@@ -34,14 +34,14 @@ plugins! {
     force_owner_crown "ForceOwnerCrown" ["Roles", "Appearance", "Servers"] true restart "Force the owner crown next to usernames even if the server is large.";
     keep_current_channel "KeepCurrentChannel" ["Utility", "Organisation"] true "Attempt to navigate to the channel you were in before switching accounts or loading Discord.";
     loading_quotes "LoadingQuotes" ["Appearance", "Fun", "Customisation"] true restart "Replace Discords loading quotes";
-    member_count "MemberCount" ["Servers", "Utility"] true "Shows the number of online members, total members, and users in voice channels on the server — in the member list.";
+    member_count "MemberCount" ["Servers", "Utility"] true "Shows the number of online members, total members, and users in voice channels on the server — in the member list and tooltip.";
     message_click_actions "MessageClickActions" ["Chat", "Shortcuts"] true "Hold Backspace and click to delete, double click to edit/reply";
     message_logger "MessageLogger" ["Chat", "Utility"] true "Temporarily logs deleted and edited messages.";
     no_f1 "NoF1" ["Utility"] true restart "Disables F1 help bind.";
     no_onboarding_delay "NoOnboardingDelay" ["Utility", "Servers"] true restart "Skips the slow and annoying onboarding delay";
     no_reply_mention "NoReplyMention" ["Chat", "Notifications"] true "Disables reply pings by default";
     no_track "NoTrack" [] true restart "Disable Discord's tracking (analytics/'science'), metrics and Sentry crash reporting";
-    no_unblock_to_jump "NoUnblockToJump" ["Utility"] true restart "Allows you to jump to messages of blocked users without unblocking them";
+    no_unblock_to_jump "NoUnblockToJump" ["Utility"] true restart "Allows you to jump to messages of blocked or ignored users and likely spammers without unblocking them";
     permission_free_will "PermissionFreeWill" ["Servers", "Roles"] true restart "Disables the client-side restrictions for channel permission management.";
     phoenix_access "PhoenixAccess" ["Client"] true restart "Opens the native client on accounts outside its rollout. Changes nothing if yours is in it.";
     platform_indicators "PlatformIndicators" ["Appearance"] true "Adds platform indicators (Desktop, Mobile, Web...) to users";
