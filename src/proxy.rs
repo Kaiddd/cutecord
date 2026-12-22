@@ -86,7 +86,7 @@ impl App {
         let Some(t) = t.as_mut() else { return };
         let mut st = self.st();
         // Switching a plugin changes everyone's.
-        if t.show(&[s.plugins.platform_indicators, s.platform_in_list, s.platform_in_messages, s.plugins.user_voice_show, s.show_mode == "eye"]) { let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).chain(&st.listed).cloned().collect(); st.changed.extend(all); }
+        if t.show(&[s.plugins.platform_indicators, s.platform_in_list, s.platform_in_messages, s.plugins.user_voice_show, s.voice_in_member_list, s.voice_in_messages, s.show_mode == "eye"]) { let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).chain(&st.listed).cloned().collect(); st.changed.extend(all); }
         for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { t.set(n, &if st.channel_guild.contains_key(&id) { channels::icons(&id, s, &st) } else { people::icons(&id, s, &st) }) } }
         if let Some((ids, e)) = channels::typing(s, &mut st) { t.typing(&ids); events.extend(e) }
     }

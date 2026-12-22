@@ -89,7 +89,9 @@ pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
             let locked = st.channel_guild.get(c).and_then(|g| { let x = st.guilds.get(g)?; Some(x.permissions(g, &st.me, x.channels.get(c)?) & (VIEW_CHANNEL | CONNECT) != VIEW_CHANNEL | CONNECT) }) == Some(true);
             let name = match st.silent.get(id) { _ if locked => "VoiceLock", Some(true) => "HeadphonesSlash", Some(false) => "MicrophoneSlash", None => "VoiceNormal" };
             // The member list already says "In voice", but not that somebody can't hear or talk.
-            if name != "VoiceNormal" { out.push(Icon { name, places: cave::MEMBERS, size: 16, color: cave::PLAIN }) }
+            let places = if name == "VoiceNormal" { cave::DMS } else { cave::MEMBERS | cave::DMS };
+            if s.voice_in_member_list { out.push(Icon { name, places, size: 16, color: cave::PLAIN }) }
+            if s.voice_in_messages { out.push(Icon { name, places: cave::MESSAGES, size: 20, color: cave::PLAIN }) }
         }
     }
     out
@@ -159,9 +161,11 @@ mod tests {
         assert!(icons("2", &s, &st).is_empty());
         let voice = |mute: bool| json!({ "user_id": "2", "channel_id": "7", "self_mute": mute });
         st.note_voice(&voice(false));
-        assert!(icons("2", &s, &st).is_empty());
+        assert_eq!([cave::MEMBERS, cave::DMS, cave::MESSAGES].map(|p| list("2", p, &s, &st)), [vec![], vec![("VoiceNormal", cave::PLAIN, 16)], vec![("VoiceNormal", cave::PLAIN, 20)]]);
         st.note_voice(&voice(true));
         assert_eq!(list("2", cave::MEMBERS, &s, &st), [("MicrophoneSlash", cave::PLAIN, 16)]);
+        s.voice_in_member_list = false;
+        assert_eq!(list("2", cave::MEMBERS | cave::DMS | cave::MESSAGES, &s, &st), [("MicrophoneSlash", cave::PLAIN, 20)]);
     }
     #[test]
     fn newest_requests_first_without_moving_friends() {
