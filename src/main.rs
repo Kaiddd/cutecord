@@ -55,7 +55,7 @@ fn find_client(root: &Path) -> Result<PathBuf> {
 /// What was found in this Discord version, for the Patch Helper page: what, and how many or why not.
 pub type Report = Vec<(String, std::result::Result<usize, String>)>;
 
-fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<scan::Patch>, Option<sidebar::Extension>, Option<room::Room>, Option<cave::Cave>, Option<(sidebar::Extension, Option<usize>)>, Report)> {
+fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<scan::Patch>, Option<sidebar::Extension>, Option<room::Room>, Option<cave::Cave>, Option<(sidebar::Extension, Option<usize>)>, Vec<scan::Patch>, Report)> {
     let pe = scan::Pe::open(exe)?;
     let (mut p, mut report) = (vec![], Report::new());
     // Everything that needs to know what's going on in Discord goes through this.
@@ -85,7 +85,6 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
         if let Err(e) = &r { eprintln!("skipped: {e}") }
         report.push((what.into(), r));
     }
-    if !s.times_on_cards() { cave.bare = None }
     let cave = (cave.changes() > 0).then_some(cave);
     let mut add = |id: &str, r: &dyn Fn() -> Result<Vec<scan::Patch>>| if s.plugins.get(id) == Some(true) {
         let name = settings::info(id).map_or(id, |p| p.name).to_string();
@@ -102,13 +101,15 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     if s.show_invites_paused { add("show_hidden_things", &|| pe.invites_paused_patch()) }
     if s.show_mod_view { add("show_hidden_things", &|| pe.mod_view_patch()) }
     add("color_sighted", &|| pe.status_patches());
-    if s.color_mobile_indicator { add("platform_indicators", &|| if safe::allowed() { pe.phone_patches(s.plugins.color_sighted) } else { bail!(safe::WHY) }) }
     add("no_onboarding_delay", &|| pe.onboarding_patch());
     add("no_track", &|| pe.crash_report_patches());
     add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes, s.loading_preset_quotes, s.loading_discord_quotes));
+    // Can be switched while Discord runs.
+    let phones = if safe::allowed() { pe.phone_patches(s.plugins.color_sighted) } else { Err(anyhow::anyhow!(safe::WHY)) };
+    report.push(("PlatformIndicators' phones on avatars".into(), phones.as_ref().map(Vec::len).map_err(|e| { eprintln!("skipped: {e:#}"); format!("{e:#}") })));
     // Only a test client talks to anything but Discord.
     if sandbox { p.push(pe.endpoint_override_patch()?); p.extend(pe.sandbox_patches()?) }
-    Ok((p, section, room, cave, link, report))
+    Ok((p, section, room, cave, link, phones.unwrap_or_default(), report))
 }
 
 /// The module that decodes video, and what to change in it.
@@ -125,7 +126,8 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, cave: Option<cave::Cave>, link: Option<(sidebar::Extension, Option<usize>)>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
     fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, kept: Option<sidebar::Extension>, dimmed: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, reply: Option<sidebar::Extension>, since: Option<sidebar::Extension>, /// Makes a Nitro that's only pretended count for nothing in streams.
-    stream: Vec<scan::Patch>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
+    stream: Vec<scan::Patch>, /// PlatformIndicators' phones on avatars.
+    phones: Vec<scan::Patch>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     safe::starting(exe);
@@ -133,7 +135,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {} {}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)), s.plugins, s.at_start(), safe::allowed());
     let file = settings::dir().join("found.json");
     if let Some(f) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Found>(&b).ok()) { if f.key == key { return Ok(f) } }
-    let (patches, section, room, cave, link, mut report) = patches(exe, s, sandbox)?;
+    let (patches, section, room, cave, link, phones, mut report) = patches(exe, s, sandbox)?;
     let video = s.plugins.disable_hardware_acceleration.then(|| video_module(exe).map_err(|e| format!("{e:#}")));
     if let Some(v) = &video { report.push(("DisableHardwareAcceleration".into(), v.as_ref().map(|v| v.1.len()).map_err(Clone::clone))) }
     let pe = scan::Pe::open(exe)?;
@@ -156,7 +158,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let since = new(s.plugins.sort_friend_requests && s.request_dates, "SortFriendRequests", since::find);
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
     let stream = if s.plugins.fake_nitro && !s.fake_nitro_stream_quality { pe.stream_patches().map(|[_, none]| none).unwrap_or_default() } else { vec![] };
-    let f = Found { key, patches, section, room, cave, link, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, dimmed, colors, author, copy, reply, since, stream, video };
+    let f = Found { key, patches, section, room, cave, link, phones, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, dimmed, colors, author, copy, reply, since, stream, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -227,9 +229,13 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             { let mut st = app.st(); st.reply_default = replies.on(); replies.update(&st, &s); }
             *app.reply.lock().unwrap() = replies;
             *app.since.lock().unwrap() = since::Dates::new(hook(f.since.take(), since::ROOM)?.unwrap_or(0), p.pid);
-            *app.stream.lock().unwrap() = (std::mem::take(&mut f.stream), false);
+            *app.stream.lock().unwrap() = launch::Live::new(std::mem::take(&mut f.stream), false);
+            // From the first picture on.
+            if s.colored_phones() { f.patches.extend(f.phones.iter().cloned()) }
+            *app.phones.lock().unwrap() = launch::Live::new(std::mem::take(&mut f.phones), s.colored_phones());
             let room = f.room.as_ref().map(|r| (r, pop::room(tools::most(&s))));
             *app.icons.lock().unwrap() = launch::begin(&p, &f.patches, f.section.as_ref(), room, f.cave.as_ref())?;
+            *app.cards.lock().unwrap() = launch::Live::new(f.cave.as_ref().filter(|_| app.icons.lock().unwrap().is_some()).map(|c| c.cards()).unwrap_or_default(), false);
             Ok(f)
         }) { Ok(f) => f, Err(e) => { p.kill(); return Err(e) } };
         eprintln!("Discord started (pid {}), {} patches in {:?}", p.pid, f.patches.len(), t.elapsed());
@@ -321,7 +327,7 @@ mod tests {
         let Some(exe) = std::env::var_os("CUTECORD_TEST_EXE").map(PathBuf::from) else { return };
         let mut s = settings::Settings::default();
         for p in settings::PLUGINS { s.plugins.set(p.id, true); }
-        let (patches, section, room, cave, link, report) = patches(&exe, &s, false).unwrap();
+        let (patches, section, room, cave, link, phones, report) = patches(&exe, &s, false).unwrap();
         assert!(report.iter().all(|r| r.1.is_ok()));
         let pe = scan::Pe::open(&exe).unwrap();
         let (base, to) = (pe.base, pe.base + 0x3000_0000);
@@ -333,6 +339,9 @@ mod tests {
         let cave = cave.unwrap();
         add("icons", cave.shapes.as_ref().unwrap().place(base, to).unwrap().1);
         add("cave", cave.place(base, to).unwrap().1);
+        add("phones", phones);
+        assert_eq!(cave.cards().len(), 1);
+        add("cards", cave.cards());
         for (name, find) in [("favorites", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("voice", voice::find), ("reacted", reacted::find), ("logged", logged::find), ("kept", kept::find), ("dimmed", dimmed::find), ("colors", colors::find), ("author", author::find), ("copy", copyfile::find), ("reply", reply::find), ("since", since::find)] {
             add(name, find(&pe).unwrap().place(base, to).unwrap().1);
         }

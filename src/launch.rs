@@ -6,11 +6,11 @@ use std::{collections::HashSet, ffi::{c_void, OsString}, os::windows::{io::AsRaw
 use windows_sys::Win32::{
     Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
     System::{
-        Diagnostics::{Debug::{FlushInstructionCache, ReadProcessMemory, WriteProcessMemory},
+        Diagnostics::{Debug::{GetThreadContext, CONTEXT, CONTEXT_CONTROL_AMD64, FlushInstructionCache, ReadProcessMemory, WriteProcessMemory},
             ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32}},
         Memory::{VirtualAllocEx, VirtualProtectEx, MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READWRITE},
         ProcessStatus::{K32EnumProcessModulesEx, K32GetModuleBaseNameW, LIST_MODULES_64BIT},
-        Threading::{GetExitCodeProcess, OpenProcess, OpenThread, ResumeThread, TerminateProcess, WaitForSingleObject, CREATE_SUSPENDED, PROCESS_ALL_ACCESS, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE, THREAD_SUSPEND_RESUME},
+        Threading::{GetExitCodeProcess, OpenProcess, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, TerminateProcess, WaitForSingleObject, CREATE_SUSPENDED, PROCESS_ALL_ACCESS, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE, THREAD_SUSPEND_RESUME},
     },
 };
 
@@ -218,8 +218,76 @@ pub fn poke(pid: u32, at: usize, b: &[u8]) {
     }
 }
 
-/// Patches the running client.
-pub fn change(pid: u32, patches: &[Patch]) -> Result<()> { let p = Proc::open(pid)?; let b = image_base(p.h)?; patches.iter().try_for_each(|x| apply(p.h, b, x)) }
+/// Patches that can be put in and taken out while Discord runs.
+#[derive(Default)]
+pub struct Live { patches: Vec<Patch>, on: bool }
+impl Live {
+    /// `on`: they're in already, or will be before Discord starts.
+    pub fn new(patches: Vec<Patch>, on: bool) -> Self { Self { patches, on } }
+    pub fn set(&mut self, pid: u32, on: bool) {
+        if self.on == on || pid == 0 || self.patches.is_empty() { return }
+        // Not tried again and again if it doesn't work.
+        self.on = on;
+        let p: Vec<Patch> = self.patches.iter().map(|p| if on { p.clone() } else { Patch { what: p.what.clone(), rva: p.rva, old: p.new.clone(), new: p.old.clone() } }).collect();
+        if let Err(e) = change(pid, &p) { eprintln!("changing Discord while it runs: {e:#}") }
+    }
+}
+
+/// Patches the running client. None of its threads runs meanwhile, or is in the middle of what changes.
+fn change(pid: u32, patches: &[Patch]) -> Result<()> {
+    let p = Proc::open(pid)?;
+    let b = image_base(p.h)?;
+    for _ in 0..100 {
+        let still = Still::new(pid)?;
+        if !still.inside(patches.iter().map(|p| (b + p.rva, p.old.len()))) {
+            // All of them or none.
+            for (n, x) in patches.iter().enumerate() {
+                if let Err(e) = apply(p.h, b, x) {
+                    for x in &patches[..n] { let _ = apply(p.h, b, &Patch { what: x.what.clone(), rva: x.rva, old: x.new.clone(), new: x.old.clone() }); }
+                    return Err(e)
+                }
+            }
+            return Ok(())
+        }
+        drop(still);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    bail!("Discord is always busy there")
+}
+
+/// The threads of a process, stopped as long as this exists.
+struct Still(Vec<*mut c_void>);
+impl Still {
+    fn new(pid: u32) -> Result<Self> {
+        let mut s = Self(vec![]);
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if snap == INVALID_HANDLE_VALUE { bail!("thread snapshot failed") }
+            let mut te: THREADENTRY32 = std::mem::zeroed();
+            te.dwSize = size_of_val(&te) as u32;
+            let mut more = Thread32First(snap, &mut te) != 0;
+            while more {
+                if te.th32OwnerProcessID == pid {
+                    let t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, 0, te.th32ThreadID);
+                    if !t.is_null() { if SuspendThread(t) == u32::MAX { CloseHandle(t); } else { s.0.push(t) } }
+                }
+                more = Thread32Next(snap, &mut te) != 0;
+            }
+            CloseHandle(snap);
+        }
+        Ok(s)
+    }
+    /// Whether one of them would go on in the middle of a changed part. What can't be asked counts as inside.
+    fn inside(&self, parts: impl Iterator<Item = (usize, usize)> + Clone) -> bool {
+        #[repr(align(16))] struct Aligned(CONTEXT);
+        self.0.iter().any(|t| unsafe {
+            let mut c = Aligned(std::mem::zeroed());
+            c.0.ContextFlags = CONTEXT_CONTROL_AMD64;
+            GetThreadContext(*t, &mut c.0) == 0 || parts.clone().any(|(at, n)| c.0.Rip as usize > at && (c.0.Rip as usize) < at + n)
+        })
+    }
+}
+impl Drop for Still { fn drop(&mut self) { for t in &self.0 { unsafe { ResumeThread(*t); CloseHandle(*t); } } } }
 
 /// Patches a client that hasn't started running, and lets it run.
 pub fn begin(p: &Proc, patches: &[Patch], section: Option<&Extension>, room: Option<(&Room, (f32, f32))>, cave: Option<&Cave>) -> Result<Option<Table>> {
@@ -232,4 +300,35 @@ pub fn begin(p: &Proc, patches: &[Patch], section: Option<&Extension>, room: Opt
     if let (Some(t), Some(first)) = (&mut table, own) { t.own_icons(first) }
     resume(p.pid)?;
     Ok(table)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Changes a few unused bytes in the header of a program that waits for input, and puts them back.
+    #[test]
+    fn patches_come_and_go_while_a_program_runs() {
+        let mut c = Command::new("cmd.exe").args(["/c", "set /p x="]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).creation_flags(0x0800_0000).spawn().unwrap();
+        let p = Proc::open(c.id()).unwrap();
+        let at = image_base(p.h).unwrap() + 0x28;
+        let read = || { let mut b = [1u8; 8]; unsafe { ReadProcessMemory(p.h, at as _, b.as_mut_ptr() as _, 8, std::ptr::null_mut()) }; b };
+        assert_eq!(read(), [0; 8]);
+        let patch = |rva, old: &[u8], new: &[u8]| Patch { what: "test".into(), rva, old: old.into(), new: new.into() };
+        let mut l = Live::new(vec![patch(0x28, &[0; 2], &[1, 2]), patch(0x2c, &[0], &[3])], false);
+        l.set(0, true);
+        assert_eq!(read(), [0; 8]);
+        l.set(c.id(), true);
+        assert_eq!(read(), [1, 2, 0, 0, 3, 0, 0, 0]);
+        l.set(c.id(), false);
+        assert_eq!(read(), [0; 8]);
+        // When one of them isn't as expected, none stays.
+        assert!(change(c.id(), &[patch(0x28, &[0], &[1]), patch(0x2c, &[9], &[3])]).is_err());
+        assert_eq!(read(), [0; 8]);
+        // A stopped thread is where it is: in a part around that, and not in one that starts there.
+        let still = Still::new(c.id()).unwrap();
+        assert!(!still.0.is_empty() && still.inside([(1, usize::MAX / 2)].into_iter()) && !still.inside([(at, 8)].into_iter()));
+        drop(still);
+        drop(c.stdin.take());
+        c.wait().unwrap();
+    }
 }

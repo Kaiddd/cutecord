@@ -1623,7 +1623,7 @@ struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
 /// that puts a child into a box (its address and first bytes), the one for servers' tooltips, what decides that
 /// people in voice channels without anything to show have no card, and the calls to change.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
-pub struct Cave { functions: Vec<(usize, usize)>, values: Vec<(usize, u64)>, push: Option<(usize, Vec<u8>)>, server: Option<(usize, Vec<u8>)>, pub bare: Option<(usize, Vec<u8>)>, calls: Vec<Call>, numbers: HashMap<String, u16>, pub shapes: Option<Shapes> }
+pub struct Cave { functions: Vec<(usize, usize)>, values: Vec<(usize, u64)>, push: Option<(usize, Vec<u8>)>, server: Option<(usize, Vec<u8>)>, bare: Option<(usize, Vec<u8>)>, calls: Vec<Call>, numbers: HashMap<String, u16>, pub shapes: Option<Shapes> }
 
 const SPACING: usize = 0x60;
 /// What makes typing dots for text channels.
@@ -2154,6 +2154,8 @@ impl Cave {
 
     pub const LEN: usize = LEN;
     pub const CODE: usize = CODE;
+    /// Cards for people in voice channels who have nothing else to show: jne to where there is something, always.
+    pub fn cards(&self) -> Vec<Patch> { self.bare.iter().map(|(at, old)| Patch { what: WHAT.into(), rva: *at, old: old.clone(), new: vec![0xeb, old[1]] }).collect() }
     pub fn changes(&self) -> usize { self.calls.len() + self.push.is_some() as usize + self.server.is_some() as usize }
     /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`.
     pub fn place(&self, base: usize, at: usize) -> Result<(Vec<u8>, Vec<Patch>)> {
@@ -2179,8 +2181,6 @@ impl Cave {
             b.extend(rel(base + push + start.len(), next)?);
             p.push(patch(*push, start, 0xe9, entry(with))?);
         }
-        // jne to where there is something: always.
-        if let Some((at, old)) = &self.bare { p.push(Patch { what: WHAT.into(), rva: *at, old: old.clone(), new: vec![0xeb, old[1]] }) }
         for c in &self.calls {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();

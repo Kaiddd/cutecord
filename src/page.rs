@@ -513,6 +513,14 @@ impl Build<'_> {
             x += w + 24.;
         }
         self.y += 22. + 20.;
+        if p.id == "show_hidden_channels" {
+            self.card(Shape::Warning, |b| {
+                b.text("Limited Functionality", 16., 600, Ink::Text, 8.)?;
+                b.text("Discord patched most of this plugin's functionality. Hidden channels now show up as \"No Access\" instead, and seeing things like the name, topic, or people with access is no longer possible.", 14., 400, Ink::Text, 8.)?;
+                b.text("There is nothing we can do to fix this. However, you can still know that channels exist and see who's connected to private voice channels.", 14., 400, Ink::Text, 0.)
+            })?;
+            self.y += 20.;
+        }
         if !matches!(p.name, "PhoenixAccess" | "DisableHardwareAcceleration" | "EditMessages") {
             let (l, w, h) = self.page.text("View more info", 14., 500, 200., 1)?;
             self.add(Shape::Text(Ink::Link), Some(Act::Website(p.name)), Some(l), self.x, self.y, w, h);
