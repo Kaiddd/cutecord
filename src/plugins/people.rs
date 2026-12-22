@@ -91,6 +91,7 @@ pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
             // The member list already says "In voice", but not that somebody can't hear or talk.
             let places = if name == "VoiceNormal" { cave::DMS } else { cave::MEMBERS | cave::DMS };
             if s.voice_in_member_list { out.push(Icon { name, places, size: 16, color: cave::PLAIN }) }
+            if s.voice_in_profile { out.push(Icon { name, places: cave::PROFILE, size: 16, color: cave::PLAIN }) }
             if s.voice_in_messages { out.push(Icon { name, places: cave::MESSAGES, size: 20, color: cave::PLAIN }) }
         }
     }
@@ -163,7 +164,9 @@ mod tests {
         st.note_voice(&voice(false));
         assert_eq!([cave::MEMBERS, cave::DMS, cave::MESSAGES].map(|p| list("2", p, &s, &st)), [vec![], vec![("VoiceNormal", cave::PLAIN, 16)], vec![("VoiceNormal", cave::PLAIN, 20)]]);
         st.note_voice(&voice(true));
-        assert_eq!(list("2", cave::MEMBERS, &s, &st), [("MicrophoneSlash", cave::PLAIN, 16)]);
+        for place in [cave::MEMBERS, cave::PROFILE] { assert_eq!(list("2", place, &s, &st), [("MicrophoneSlash", cave::PLAIN, 16)]) }
+        s.voice_in_profile = false;
+        assert!(list("2", cave::PROFILE, &s, &st).is_empty());
         s.voice_in_member_list = false;
         assert_eq!(list("2", cave::MEMBERS | cave::DMS | cave::MESSAGES, &s, &st), [("MicrophoneSlash", cave::PLAIN, 20)]);
     }
