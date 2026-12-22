@@ -152,6 +152,8 @@ pub struct State {
     /// The private channels, and whether one is on screen.
     pub dms: HashSet<String>,
     pub dm: bool,
+    /// EditMessages: message id -> what it says instead, only here
+    pub faked: HashMap<String, String>,
     /// Whether Discord can draw deleted messages in red.
     pub red: bool,
     pub messages: HashMap<String, Cached>,

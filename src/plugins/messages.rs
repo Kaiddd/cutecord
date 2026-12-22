@@ -60,11 +60,12 @@ pub fn picture(a: &mut Value, s: &Settings) {
 pub fn decorate(m: &mut Value, s: &Settings, st: &State) {
     let id = m.s("id").unwrap_or("");
     let mut text = String::new();
-    for old in st.edits.get(id).filter(|_| s.inline_edits).into_iter().flatten() {
+    let fake = st.faked.get(id).filter(|_| s.plugins.edit_messages);
+    for old in st.edits.get(id).filter(|_| s.inline_edits && fake.is_none()).into_iter().flatten() {
         let lines: Vec<_> = old.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("-# {l}")).collect();
         if !lines.is_empty() { text += &format!("{} (edited)\n", lines.join("\n")) }
     }
-    text += m.s("content").unwrap_or("");
+    text += fake.map(String::as_str).or(m.s("content")).unwrap_or("");
     if let Some(at) = st.deleted.get(id) {
         if !st.red || !s.red_deletes() { text += &format!("\n-# deleted <t:{at}:R>") }
         // Discord only draws a message in red (see logged.rs) once something about it is different; this can't be seen.
@@ -190,6 +191,19 @@ mod tests {
         assert_eq!(old.as_array().unwrap().len(), 1);
         assert!(dismiss("200", &mut st) && !dismiss("200", &mut st));
         assert_eq!(deleted(&json!({ "ids": ["777"] }), &s, &mut st), (vec![], vec!["777".to_string()]));
+    }
+    #[test]
+    fn edited_here_but_not_in_the_log() {
+        let (mut s, mut st) = (Settings::default(), State::default());
+        let shown = |m: Value, s: &Settings, st: &mut State| { let mut m = m; incoming(&mut m, s, st); m["content"].as_str().unwrap().to_string() };
+        shown(msg(100, "real", false), &s, &mut st);
+        st.faked.insert("100".into(), "made up".into());
+        assert_eq!(shown(msg(100, "real", false), &s, &mut st), "made up");
+        // The author's own edits stay hidden behind it, and nothing made up is remembered as theirs.
+        assert_eq!(shown(msg(100, "newer", true), &s, &mut st), "made up");
+        assert_eq!((st.messages["100"].msg.s("content"), &st.edits["100"]), (Some("newer"), &vec!["real".to_string()]));
+        s.plugins.edit_messages = false;
+        assert_eq!(shown(msg(100, "newer", true), &s, &mut st), "-# real (edited)\nnewer");
     }
     #[test]
     fn options_say_what_is_logged() {

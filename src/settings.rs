@@ -26,6 +26,7 @@ plugins! {
     copy_user_urls "CopyUserURLs" ["Utility", "Friends"] true "Adds a 'Copy User URL' option to the user context menu.";
     disable_call_idle "DisableCallIdle" ["Voice", "Utility"] true restart "Disables automatically getting kicked from a DM voice call after 3 minutes and being moved to an AFK voice channel.";
     disable_hardware_acceleration "DisableHardwareAcceleration" ["Client"] false restart "Decode videos and screenshares on the CPU. Discord removed this setting in its native client.";
+    edit_messages "EditMessages" ["Chat", "Fun"] true "Edit what other people's messages say, only on your screen. Right-click a message to do it. Gone when Discord restarts.";
     experiments "Experiments" ["Developers", "Utility"] true restart "Enable Access to Experiments & other dev-only features in Discord!";
     fake_nitro "FakeNitro" ["Emotes", "Chat"] true "Allows you to send fake emojis and stickers";
     favorite_emoji_first "FavoriteEmojiFirst" ["Emotes", "Customisation"] true restart "Puts your favorite emoji first in the emoji autocomplete.";

@@ -143,10 +143,26 @@ impl App {
         let g = st.channel_guild.get(ch).cloned();
         if messages::dismiss(id, &mut st) { drop(st); return self.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } })) }
         st.edits.remove(id);
+        drop(st);
+        self.show_message(ch, id);
+    }
+    /// Has Discord show a message as it should look now.
+    fn show_message(&self, ch: &str, id: &str) {
+        let mut st = self.st();
+        let g = st.channel_guild.get(ch).cloned();
         let Some(mut m) = st.messages.get(id).map(|c| c.msg.clone()) else { return };
         rewrite(&mut m, &self.s(), &mut st, g.as_deref());
         drop(st);
         self.emit(json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }));
+    }
+    /// EditMessages: changes what a message says on this screen, or back to what it really says.
+    pub fn fake_message(&self, ch: &str, id: &str, text: Option<String>) {
+        {
+            let mut st = self.st();
+            let real = st.messages.get(id).and_then(|m| m.msg.s("content")).map(str::to_string);
+            match text.filter(|t| Some(t) != real.as_ref()) { Some(t) => { st.faked.insert(id.into(), t); } None => { st.faked.remove(id); } }
+        }
+        self.show_message(ch, id);
     }
 
     /// Has Discord draw a message again.
@@ -489,7 +505,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let (users, auth) = (std::mem::take(&mut st.users), std::mem::take(&mut st.auth));
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, shown: old.shown, auth, open: old.open, red: old.red, names_everywhere: old.names_everywhere, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, deleted_by_channel: old.deleted_by_channel, edits: old.edits, local: old.local, unknown_users: old.unknown_users, ..Default::default() };
+    *st = State { users, shown: old.shown, auth, open: old.open, red: old.red, names_everywhere: old.names_everywhere, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
