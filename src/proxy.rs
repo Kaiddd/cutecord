@@ -141,6 +141,14 @@ impl App {
         r.json().await.ok()
     }
 
+    /// Finds out about the stickers in a message that no server list had: Discord's own, usually.
+    async fn note_stickers(&self, b: &Value) {
+        for id in b.list("sticker_ids").iter().filter_map(Value::as_str) {
+            if self.st().stickers.contains_key(id) || !id.bytes().all(|c| c.is_ascii_digit()) { continue }
+            if let Some(x) = self.lookup_json(&format!("/stickers/{id}")).await { let g = x.s("guild_id").unwrap_or("").to_string(); self.st().note_sticker(&x, &g) }
+        }
+    }
+
     /// ValidUser: at most a few lookups per batch, and never the same id twice.
     async fn resolve_users(&self, ids: Vec<String>) -> Vec<Value> {
         let mut out = vec![];
@@ -231,7 +239,10 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
             if let Ok(mut b) = serde_json::from_slice::<Value>(&bytes) {
                 let before = b.clone();
                 outgoing::message(&mut b, ch, method == Method::PATCH, &s, &app.st());
-                if s.plugins.fake_nitro && s.fake_nitro_stickers && app.st().premium == 0 && method == Method::POST { outgoing::stickers(&mut b, |_| true) }
+                if s.plugins.fake_nitro && s.fake_nitro_stickers && method == Method::POST {
+                    app.note_stickers(&b).await;
+                    outgoing::stickers(&mut b, ch, &s, &app.st());
+                }
                 if b != before { bytes = serde_json::to_vec(&b)?.into(); changed = true }
             }
         }
@@ -448,6 +459,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "GUILD_MEMBER_UPDATE" if d["user"].s("id") == Some(&st.me) => if let Some(g) = &gid { if let Some(x) = st.guilds.get_mut(g) { x.my_roles = role_ids(d) } after = channels::refresh(g, s, st) },
             "GUILD_MEMBER_LIST_UPDATE" => after.extend(channels::member_list(d, s, st)),
             "GUILD_EMOJIS_UPDATE" => if let Some(g) = &gid { for e in d.list("emojis") { if let Some(i) = e.s("id") { st.emojis.insert(i.into(), g.clone()); } } },
+            "GUILD_STICKERS_UPDATE" => if let Some(g) = &gid { for x in d.list("stickers") { st.note_sticker(x, g) } },
             "USER_UPDATE" if d.s("id") == Some(&st.me) => {
                 if let Some(p) = d["premium_type"].as_u64() { st.premium = p }
                 if s.plugins.fake_nitro && st.premium == 0 { d["premium_type"] = 2.into() }

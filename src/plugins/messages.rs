@@ -35,6 +35,7 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
         // Left undecorated: the tree walk reaches it next and treats it like any other message.
         if let Some(r) = r { m["referenced_message"] = r }
     }
+    if s.plugins.fake_nitro { super::outgoing::unfake(m, s) }
     decorate(m, st);
 }
 

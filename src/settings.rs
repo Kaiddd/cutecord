@@ -77,11 +77,20 @@ pub enum Kind {
 pub struct Opt { pub id: &'static str, pub plugin: &'static str, pub name: &'static str, pub kind: Kind, pub about: &'static str }
 const fn opt(id: &'static str, plugin: &'static str, name: &'static str, kind: Kind, about: &'static str) -> Opt { Opt { id, plugin, name, kind, about } }
 
+/// FakeNitro's picture sizes.
+const SIZES: Kind = Kind::Choice(&[("16", "16px"), ("32", "32px"), ("48", "48px"), ("56", "56px"), ("64", "64px"), ("96", "96px"), ("128", "128px"), ("160", "160px"), ("256", "256px"), ("512", "512px"), ("1024", "1024px")]);
+
 pub const OPTIONS: &[Opt] = &[
     opt("timer_format", "call_timer", "Format", Kind::Choice(&[("stopwatch", "30d 23:00:42"), ("human", "30d 23h 00m 42s")]), "The timer format."),
-    opt("fake_nitro_emojis", "fake_nitro", "Enable Emoji Bypass", Kind::Switch, "Allows sending fake emojis"),
-    opt("fake_nitro_emoji_size", "fake_nitro", "Emoji Size", Kind::Choice(&[("16", "16"), ("32", "32"), ("48", "48"), ("56", "56"), ("64", "64"), ("96", "96"), ("128", "128"), ("256", "256")]), "Size of the emojis when sending"),
-    opt("fake_nitro_stickers", "fake_nitro", "Enable Sticker Bypass", Kind::Switch, "Allows sending fake stickers"),
+    opt("fake_nitro_emojis", "fake_nitro", "Enable Emoji Bypass", Kind::Switch, "Allows sending fake emojis (also bypasses missing permission to use custom emojis)"),
+    opt("fake_nitro_emoji_size", "fake_nitro", "Emoji Size", SIZES, "Size of the emojis when sending"),
+    opt("fake_nitro_transform_emojis", "fake_nitro", "Transform Emojis", Kind::Switch, "Whether to transform fake emojis into real ones"),
+    opt("fake_nitro_stickers", "fake_nitro", "Enable Sticker Bypass", Kind::Switch, "Allows sending fake stickers (also bypasses missing permission to use stickers)"),
+    opt("fake_nitro_sticker_size", "fake_nitro", "Sticker Size", SIZES, "Size of the stickers when sending"),
+    opt("fake_nitro_transform_stickers", "fake_nitro", "Transform Stickers", Kind::Switch, "Whether to transform fake stickers into real ones"),
+    opt("fake_nitro_transform_compound", "fake_nitro", "Transform Compound Sentence", Kind::Switch, "Whether to transform fake stickers and emojis in compound sentences (sentences with more content than just the fake emoji or sticker link)"),
+    opt("fake_nitro_links", "fake_nitro", "Use Hyper Links", Kind::Switch, "Whether to use hyperlinks when sending fake emojis and stickers"),
+    opt("fake_nitro_link_text", "fake_nitro", "Hyper Link Text", Kind::Text, "What text the hyperlink should use. {{NAME}} will be replaced with the emoji/sticker name."),
     opt("original_images_in_chat", "fix_images_quality", "Original Images In Chat", Kind::Switch, "Also load very large images (above 2.4 megapixels) as they are. May cause lag."),
     opt("loading_quotes", "loading_quotes", "Quotes", Kind::Lines, "One of these is shown while Discord loads"),
     opt("click_to_delete", "message_click_actions", "Enable Delete On Click", Kind::Switch, "Enable delete on click while holding backspace"),
@@ -128,6 +137,12 @@ pub struct Settings {
     pub fake_nitro_emojis: bool,
     pub fake_nitro_stickers: bool,
     pub fake_nitro_emoji_size: u32,
+    pub fake_nitro_sticker_size: u32,
+    pub fake_nitro_transform_emojis: bool,
+    pub fake_nitro_transform_stickers: bool,
+    pub fake_nitro_transform_compound: bool,
+    pub fake_nitro_links: bool,
+    pub fake_nitro_link_text: String,
     pub text_replace: Vec<Rule>,
     pub icon_format: String,
     pub icon_size: u32,
@@ -150,6 +165,7 @@ impl Default for Settings {
             plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, log_deletes: true, log_edits: true, logger_ignore_bots: false, logger_ignore_self: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, fake_nitro_emojis: true, fake_nitro_stickers: true,
+            fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
             reply_ping_users: vec![], fake_nitro_emoji_size: 48, text_replace: vec![], icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_quotes: q.map(Into::into).into(), boosted_volumes: Default::default(),
         }
     }
