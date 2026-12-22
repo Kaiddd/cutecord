@@ -287,7 +287,6 @@ impl App {
     /// ValidUser and ValidReply: the mouse came to rest on a message. Like in Vencord, that's the only time what's
     /// missing in one is looked up, never by itself when a channel opens or a message arrives.
     pub fn rest_on(self: &Arc<Self>, ch: &str, id: &str) {
-        reacted::rest_on(self, id);
         let s = self.s();
         let (users, reply) = {
             let st = self.st();

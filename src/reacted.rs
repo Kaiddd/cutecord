@@ -7,7 +7,7 @@ use crate::{launch, app::App, scan::{Patch, Pe}, sidebar::Extension, state::*};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use windows_sys::Win32::{System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::*};
-use std::{collections::{HashMap, HashSet}, sync::{atomic::Ordering, Arc}};
+use std::{collections::HashMap, sync::{atomic::Ordering, Arc}};
 
 /// The shared memory: who to tell, how the avatars look, then the reactions (key, list) and what they point to.
 pub const ROOM: usize = 8 << 20;
@@ -235,8 +235,7 @@ struct Reaction { slot: usize, message: String, channel: String, emoji: Value, b
 
 /// What's in the shared memory. `at` is 0 without the hook.
 #[derive(Default)]
-pub struct Shown { pub at: usize, used: usize, reactions: HashMap<u64, Reaction>, waiting: Vec<u64>, busy: bool, /// The messages the mouse rested on.
-    rested: HashSet<String> }
+pub struct Shown { pub at: usize, used: usize, reactions: HashMap<u64, Reaction>, waiting: Vec<u64>, busy: bool }
 
 impl Shown {
     pub fn new(at: usize) -> Self { Self { at, used: REST, ..Default::default() } }
@@ -298,7 +297,7 @@ fn ask(app: &Arc<App>, k: u64, slot: usize) {
 fn want(app: &Arc<App>, k: u64) {
     let mut s = app.reacted.lock().unwrap();
     let Some(r) = s.reactions.get(&k).filter(|r| !r.asked) else { return };
-    if !allowed(app, r) || !(app.s().who_reacted_by_itself || s.rested.contains(&r.message)) { return }
+    if !allowed(app, r) { return }
     s.reactions.get_mut(&k).unwrap().asked = true;
     s.waiting.push(k);
     if std::mem::replace(&mut s.busy, true) { return }
@@ -310,16 +309,6 @@ fn want(app: &Arc<App>, k: u64) {
             look_up(&app2, k).await;
         }
     });
-}
-
-/// The mouse came to rest on a message.
-pub fn rest_on(app: &Arc<App>, id: &str) {
-    let keys: Vec<u64> = {
-        let mut s = app.reacted.lock().unwrap();
-        if s.at == 0 || !s.rested.insert(id.into()) { return }
-        s.reactions.iter().filter(|(_, r)| r.message == id).map(|(k, _)| *k).collect()
-    };
-    for k in keys { want(app, k) }
 }
 
 /// The options about messages: how many reactions it has, and whether you can write there.
@@ -519,26 +508,18 @@ mod tests {
     #[no_mangle] extern "C" fn cc_reacted_do_post(t: u32, m: u32, k: usize, slot: usize) -> i32 { did(format!("ask {t} {m:x}")); *ASKED.lock().unwrap() = [k, slot]; 1 }
 
     #[tokio::test]
-    async fn nobody_is_asked_for_before_the_mouse_is_there() {
+    async fn each_reaction_is_looked_up_once() {
         let app = App::new(crate::settings::Settings { plugins: crate::settings::Plugins { who_reacted: true, ..Default::default() }, ..Default::default() }).unwrap();
         app.st().me = "1".into();
         let asked: Arc<Mutex<Vec<String>>> = Default::default();
         let log = asked.clone();
         *app.discord.lock().unwrap() = Some(Box::new(move |_, at| { log.lock().unwrap().push(at.into()); (200, json!([{ "id": "2", "username": "bob" }])) }));
-        let r = |m: &str| Reaction { slot: 0, message: m.into(), channel: "9".into(), emoji: json!({ "id": "7", "name": "x" }), burst: false, users: vec![], asked: false };
-        *app.reacted.lock().unwrap() = Shown { reactions: [(1, r("5")), (2, r("6"))].into(), ..Shown::new(8) };
-        let wait = || tokio::time::sleep(std::time::Duration::from_millis(400));
-        refresh(&app);
-        wait().await;
-        assert!(asked.lock().unwrap().is_empty());
-        for _ in 0..2 { app.rest_on("9", "5") }
-        wait().await;
+        let r = Reaction { slot: 0, message: "5".into(), channel: "9".into(), emoji: json!({ "id": "7", "name": "x" }), burst: false, users: vec![], asked: false };
+        *app.reacted.lock().unwrap() = Shown { reactions: [(1, r)].into(), ..Shown::new(8) };
+        for _ in 0..2 { refresh(&app) }
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         assert_eq!(*asked.lock().unwrap(), ["/channels/9/messages/5/reactions/x%3A7?limit=100&type=0"]);
         assert_eq!(app.reacted.lock().unwrap().reactions[&1].users, ["2"]);
-        app.settings.write().unwrap().who_reacted_by_itself = true;
-        refresh(&app);
-        wait().await;
-        assert_eq!(asked.lock().unwrap().len(), 2);
     }
     #[test]
     fn avatars_are_asked_for_once_and_then_drawn() {
