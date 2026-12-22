@@ -124,6 +124,7 @@ pub const BARE_PAGE: Icon = Icon { name: "Lock", places: 0, size: 0, color: 1 };
 // For the list of friends, in a style: +e28 whether it grows or shrinks, +e30 its size before that, +e38 round corners, +e40 the background, +e70 width and height;
 // in a theme: +e48 a button's background, +e50 the one when its row is pointed at; from rbp in the row's function: +e58 the user's id, +e60 the app.
 // +e68 makes room for one more in a list(list).
+// For dates of friend requests: +1000 the text's colour in a theme, +1008 its style.
 // For clicks on voice channels that can't be joined: +e78 where a channel's kind is, +e80 a channel that looks like one for text;
 // +dd8 where the row says from rbp that there's no button to open the chat.
 // For joining a voice channel: +fe0 the one to join when it's opened next, +fe8 joins or opens(workspace, channel, context). With the highest bit
@@ -1172,11 +1173,10 @@ cute_cave_date:
     call cute_cave_theme
     mov rcx, [rip + D + 0x1000]
     mov eax, [rax + rcx]
-    // "body-xs/normal"
     lea rcx, [rsp + 0x140]
     lea rdx, [rsi + 4]
     mov r8d, [rsi]
-    mov r9d, 12
+    mov r9d, [rip + D + 0x1008]
     call cute_cave_text
     // A line has it in the middle: the buttons are as high as the row.
     lea rcx, [rsp + 0xb0]
@@ -3572,10 +3572,10 @@ impl Cave {
         self.calls.push(call(pe, at, all, With::Friend, 0)?);
         Ok(())
     }
-    /// SortFriendRequests: a date before the buttons in the list of friends, with the colour of text there that's less important.
+    /// SortFriendRequests: a date before the buttons in the list of friends, in the font of code, with the colour of text there that's less important.
     pub fn dates(&mut self, pe: &Pe) -> Result<()> {
         let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1).or(self.values.iter().find(|v| v.0 == o).map(|v| v.1 as usize));
-        let (Some(colour), true) = (has(0xab8), [0x58, 0x78, 0x998, 0x9b0, 0x9b8, 0xaa0, 0xde0, 0xe28, 0xe68].iter().all(|o| has(*o).is_some())) else { bail!("{WHAT}: the list of friends, texts or tooltips not found") };
+        let (Some(colour), true) = (has(0xab8), [0x58, 0x78, 0x998, 0x9b0, 0x9b8, 0xaa0, 0xde0, 0xe28, 0xe68, 0x1008].iter().all(|o| has(*o).is_some())) else { bail!("{WHAT}: the list of friends, texts or tooltips not found") };
         let (a, d) = friend(pe)?;
         // The name's, and after it that of what's below: mov r8d, [rax + colour]; ..; call
         let loads = Regex::new(r"(?s-u)\x44\x8b\x80(....)")?;
@@ -3941,6 +3941,13 @@ impl Cave {
         let names: Vec<usize> = pe.find_rdata(b"heading-xs/medium")?.into_iter().flat_map(|n| pe.find_rdata(&[(pe.base + n).to_le_bytes(), 17usize.to_le_bytes()].concat()).unwrap_or_default()).collect();
         let small = |t: &usize| { let n = pe.u64_at(t + 13 * 40)?; pe.bytes(n.checked_sub(pe.base)?, 14).filter(|n| *n == b"body-xs/medium" && pe.u64_at(t + 13 * 40 + 8) == Some(14) && pe.bytes(t + 13 * 40 + 16, 4) == Some(&12f32.to_le_bytes())) };
         let names: Vec<usize> = names.into_iter().filter(|t| small(t).is_some()).collect();
+        // The one of code that's as large as "body-xs/normal" (which it is without one): the kind of font is behind the size, height, spacing and weight.
+        let mono = |t: &usize| (14..64).take_while(|i| pe.u64_at(t + i * 40).is_some_and(|n| n > pe.base) && pe.u64_at(t + i * 40 + 8).is_some_and(|l| (1..64).contains(&l))).find(|i| {
+            let (at, plain) = (t + i * 40, t + 12 * 40);
+            pe.u64_at(at + 8) == Some(14) && pe.u64_at(at).and_then(|n| pe.bytes(n - pe.base, 14)) == Some(b"mono-md/normal") && pe.bytes(at + 16, 14) == pe.bytes(plain + 16, 14) && pe.bytes(at + 30, 1) != pe.bytes(plain + 30, 1)
+        });
+        let monos: Vec<Option<usize>> = names.iter().map(mono).collect();
+        let mono = monos.first().copied().flatten().filter(|m| monos.iter().all(|x| *x == Some(*m))).unwrap_or(12);
         // mov di, r8w; ..; mov r8d, 88h; ..; mov r8d, edi; mov r9d, eax; call
         let style = Regex::new(r"(?s-u)\x66\x44\x89\xc7.*\x41\xb8\x88\x00\x00\x00.*\x41\x89\xf8\x41\x89\xc1(\xe8)")?;
         let mut styles = vec![];
@@ -3961,7 +3968,7 @@ impl Cave {
         colors.sort();
         let color = colors.pop().filter(|c| c.0 > 100 && colors.last().is_none_or(|d| d.0 * 5 < c.0)).context("icons next to names: colours of texts not found")?.1;
         self.functions.extend([(0xa80, new), (0xa90, add), (0xa98, free), (0xaa0, made), (0xaa8, put), (0xab0, style), (0xab8, color)]);
-        self.values.push((0xa88, size));
+        self.values.extend([(0xa88, size), (0x1008, mono as u64)]);
         Ok(())
     }
     /// Avatars that overlap, each cut out where the next one is, like Discord has them next to each other.
@@ -5333,7 +5340,7 @@ mod tests {
             (0xa70, cave_test_1), (0xaa0, cave_test_3), (0xaa8, cave_test_8), (0xab0, cave_test_9), (0xab8, cave_test_5), (0xde0, f!(theme)), (0xe68, cave_test_1)];
         let colours: Vec<u32> = (0..16).map(|i| 0x1000 + i).collect();
         let frame = [0u64, id, 0x77];
-        let mut h = Here::new(&f, &[(0x1000, 0x20), (0x9c8, 0x10), (0xe28, 0x40), (0xe58, 8), (0xe60, 16)], &[(With::Friend, f!(all), 0)]);
+        let mut h = Here::new(&f, &[(0x1000, 0x20), (0x1008, 35), (0x9c8, 0x10), (0xe28, 0x40), (0xe58, 8), (0xe60, 16)], &[(With::Friend, f!(all), 0)]);
         h.with_rbx(h.entries[0], frame.as_ptr() as u64);
         unsafe { THEME = [0, 0, 0, colours.as_ptr() as u64] }
         let had = [[1u64, 1, 1, 1], [2, 2, 2, 2]];
@@ -5356,7 +5363,7 @@ mod tests {
             let said: Vec<String> = who(3).iter().map(|c| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() }).collect();
             assert_eq!(said, [crate::server::day(secs), crate::server::moment(secs, "F").unwrap()]);
             // In small letters with the theme's colour, one tooltip and one id, and as wide as it is.
-            assert!(who(9)[0][3] as u32 == 12 && who(5)[0][3] as u32 == 0x1008 && who(4).len() == 1 && who(2).len() == 1);
+            assert!(who(9)[0][3] as u32 == 35 && who(5)[0][3] as u32 == 0x1008 && who(4).len() == 1 && who(2).len() == 1);
             assert_eq!(unsafe { let b = std::ptr::read_volatile(&raw const cave_test_bytes); [b[8], b[9]] }, [1, 1]);
         }
         t.date(id, None);
@@ -5644,7 +5651,9 @@ mod tests {
         c.friends(&pe).unwrap();
         c.mentions(&pe).unwrap();
         c.dates(&pe).unwrap();
-        println!("dates {:x?}", c.values.last());
+        let mono = c.values.iter().find(|v| v.0 == 0x1008).unwrap().1;
+        println!("dates {:x?}, style {mono}", c.values.last());
+        assert!(mono > 13);
         assert!(["VoiceNormal", "Stage", "Lock"].iter().all(|n| c.numbers.contains_key(*n)));
         c.openings(&pe).unwrap();
         c.chats(&pe).unwrap();
