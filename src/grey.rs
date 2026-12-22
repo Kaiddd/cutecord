@@ -325,6 +325,9 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     Ok(Extension::hooks(code, slots, functions, calls))
 }
 
+/// Whether what was found works for attachments, too.
+pub fn attachments(x: &Extension) -> bool { x.uses(code().2 + 56) }
+
 /// What makes the tiles of attachments: the function that turns an address into a picture and where it's called, and the same
 /// for the one that makes what comes out.
 struct Tiles { address: usize, addresses: Vec<usize>, make: usize, makes: Vec<usize> }
@@ -465,7 +468,9 @@ mod tests {
     fn real_client() {
         let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
         let pe = Pe::open(std::path::Path::new(&p)).unwrap();
-        let (b, p) = find(&pe).unwrap().place(pe.base, pe.base + 0x3000_0000).unwrap();
+        let x = find(&pe).unwrap();
+        assert!(attachments(&x) && !attachments(&Extension::default()));
+        let (b, p) = x.place(pe.base, pe.base + 0x3000_0000).unwrap();
         println!("{:x?} {:x?}", b[code().2..].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(), p.iter().map(|p| p.rva).collect::<Vec<_>>());
         assert_eq!(p.len(), 22);
         let t = tiles(&pe).unwrap();

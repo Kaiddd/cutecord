@@ -1,7 +1,7 @@
 //! What the plugins share, and what they do with what passes through Discord: its messages (`dispatch`), what the
 //! client says (`client_frame`), and its requests (`request`, `api_response`). Discord's own code connects and asks;
 //! `link.rs` only shows cutecord what's in it. If anything here can't handle something, it stays as it is.
-use crate::{author, colors, copyfile, favorites, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
+use crate::{author, colors, copyfile, favorites, gradient, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::{collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::{Duration, Instant}};
@@ -56,6 +56,8 @@ pub struct App {
     pub folded: Mutex<logged::Marks>,
     /// The same, for those whose pictures are grey.
     pub grey: Mutex<logged::Marks>,
+    /// FakeNitro: the emojis and stickers whose popouts say that they're fake.
+    pub fakes: Mutex<logged::Marks>,
     pub colors: Mutex<colors::Colors>,
     /// ShowMeYourName: the names Discord knows.
     pub author: Mutex<author::Names>,
@@ -120,7 +122,7 @@ impl App {
         Ok(Arc::new(Self {
             pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            servers: Default::default(), report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
+            servers: Default::default(), report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), fakes: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
@@ -183,10 +185,11 @@ impl App {
         {
             let mut st = self.st();
             let g = st.channel_guild.get(ch).cloned();
-            if st.local.remove(id).is_some() || messages::dismiss(id, &mut st) {
+            if st.local.remove(id).is_some() {
                 drop(st);
                 return self.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } }));
             }
+            if let Some(e) = self.dismiss(ch, id, &mut st) { drop(st); return self.emit_all(e) }
             // Also what an app of yours said when you used it.
             let mine = st.messages.get(id).is_some_and(|m| [&m.msg["author"]["id"], &m.msg["interaction_metadata"]["authorizing_integration_owners"]["1"]].iter().any(|i| i.as_str() == Some(&st.me)));
             let manage = g.as_ref().and_then(|g| Some((g, st.guilds.get(g)?))).is_some_and(|(id, g)| g.channels.get(ch).is_some_and(|c| g.permissions(id, &st.me, c) & 1 << 13 != 0));
@@ -200,6 +203,7 @@ impl App {
     fn on_screen(&self, g: Option<String>, st: &mut State) { st.screen = g.unwrap_or_default(); self.recolor(st) }
     fn recolor(&self, st: &mut State) {
         if !st.newly_lost.is_empty() { self.grey.lock().unwrap_or_else(|e| e.into_inner()).add(&std::mem::take(&mut st.newly_lost)) }
+        if !st.new_fakes.is_empty() { let mut f = self.fakes.lock().unwrap_or_else(|e| e.into_inner()); for id in std::mem::take(&mut st.new_fakes) { f.highlight(&id, st.fakes[&id]) } }
         self.reply.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());
         self.colors.lock().unwrap_or_else(|e| e.into_inner()).update(st);
         self.author.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());
@@ -286,11 +290,20 @@ impl App {
         None
     }
 
+    /// Drops a deleted message that was still shown, if it's one: what to tell Discord then. Replies go on quoting it.
+    fn dismiss(&self, ch: &str, id: &str, st: &mut State) -> Option<Vec<Value>> {
+        if !st.deleted.contains_key(id) { return None }
+        let g = st.channel_guild.get(ch).cloned();
+        let quotes = messages::quoting(&[id.into()], st);
+        messages::dismiss(id, st);
+        let gone = json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } });
+        let quotes = quotes.into_iter().map(|mut m| { rewrite(&mut m, &self.s(), st, g.as_deref()); json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }) });
+        Some(std::iter::once(gone).chain(quotes).collect())
+    }
     /// Shows a message as Discord has it: without its edits, or not at all if it's deleted.
     pub fn forget_message(&self, ch: &str, id: &str) {
         let mut st = self.st();
-        let g = st.channel_guild.get(ch).cloned();
-        if messages::dismiss(id, &mut st) { drop(st); return self.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } })) }
+        if let Some(e) = self.dismiss(ch, id, &mut st) { drop(st); return self.emit_all(e) }
         st.edits.remove(id);
         st.lost.remove(id);
         drop(st);
@@ -531,12 +544,12 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
         if s.plugins.show_hidden_channels && st.hidden.contains(*ch) { return if method == "GET" { said(&json!([])) } else { NOTHING } }
         if let ["messages", id, more @ ..] = tail {
             if st.local.contains_key(*id) { return NOTHING }
-            if method == "DELETE" && more.is_empty() && messages::dismiss(id, &mut st) {
-                let g = st.channel_guild.get(*ch).cloned();
-                drop(st);
-                app.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } }));
-                return NOTHING;
+            // FakeNitro makes these look usable, but there are no links in reactions. Discord only takes them where one is already.
+            if let ("PUT", ["reactions", e, ..], true) = (method, more, s.plugins.fake_nitro) {
+                let e = e.rsplit(|c: char| !c.is_ascii_digit()).next().unwrap_or("");
+                if st.locked_emojis.contains(e) && st.messages.get(*id).is_some_and(|m| !m.msg.list("reactions").iter().any(|r| r["emoji"].s("id") == Some(e))) { return Reply::Local(400, json!({ "message": "Unknown Emoji", "code": 10014 }).to_string().into_bytes()) }
             }
+            if method == "DELETE" && more.is_empty() { if let Some(e) = app.dismiss(ch, id, &mut st) { drop(st); app.emit_all(e); return NOTHING } }
         }
     }
 
@@ -544,15 +557,19 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
     let before = b.clone();
     match (method, segs) {
         ("POST" | "PATCH", ["channels", ch, "messages"] | ["channels", ch, "messages", _]) => {
-            if let ("PATCH", Some(id)) = (method, segs.get(3)) { messages::without_lost(&mut b, id, &app.st()) }
+            if let ("PATCH", Some(id)) = (method, segs.get(3)) { let st = app.st(); messages::without_lost(&mut b, id, &st); if s.plugins.fake_nitro { outgoing::refake(&mut b, id, &s, &st) } }
             let mut fake = outgoing::message(&mut b, ch, method == "PATCH", &s, &app.st());
             if s.plugins.fake_nitro && s.fake_nitro_stickers && method == "POST" {
                 fake |= outgoing::stickers(&mut b, ch, &s, &app.st());
             }
             let ask = fake && !s.fake_nitro_no_embed_check && !app.st().can(ch, EMBED_LINKS);
+            if too_long(&b, &s, &app.st()) {
+                return Reply::Local(400, json!({ "message": "Invalid Form Body", "code": 50035, "errors": { "content": { "_errors": [{ "code": "BASE_TYPE_MAX_LENGTH", "message": "Must be 2000 or fewer in length." }] } } }).to_string().into_bytes());
+            }
             // Discord's own answer to a message that isn't allowed: the text stays, marked as not sent.
             if ask && !anyway(app).await { return Reply::Local(403, json!({ "message": "Missing Permissions", "code": 50013 }).to_string().into_bytes()) }
         }
+        ("POST", ["channels", ch, "attachments"]) if too_big(&b, ch, &s, &app.st()) => return Reply::Local(413, json!({ "message": "Request entity too large", "code": 40005 }).to_string().into_bytes()),
         ("PATCH", ["users", "@me", "settings-proto", n]) => {
             if *n == "2" { app.note_favorites(&b["settings"], false) }
             if s.plugins.volume_booster {
@@ -560,6 +577,12 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
                 let (volumes, by) = (now.boosted_volumes.clone(), now.volume_multiplier);
                 volume::outgoing(&mut b["settings"], &mut now.boosted_volumes, by);
                 if now.boosted_volumes != volumes { now.save() }
+            }
+            if *n == "1" && s.plugins.fake_nitro && app.st().premium != 2 {
+                let mut now = app.settings.write().unwrap();
+                let old = now.gradient;
+                gradient::outgoing(&mut b["settings"], &mut now.gradient);
+                if now.gradient != old { now.save() }
             }
         }
         ("PATCH", ["guilds", _, "members", u]) => {
@@ -569,6 +592,16 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
         _ => {}
     }
     if b == before { Reply::Pass(true) } else { Reply::Change(b.to_string().into_bytes(), true) }
+}
+
+/// FakeNitro: with the pretended Nitro, Discord offers what its servers then refuse. Without it none of that is sent.
+fn too_long(b: &Value, s: &Settings, st: &State) -> bool { s.plugins.fake_nitro && st.premium == 0 && b.s("content").is_some_and(|c| c.chars().count() > 2000) }
+/// The same for files. Without Nitro it's 10 MB, or what the server's boosts allow; there's some room for if that's raised.
+fn too_big(b: &Value, ch: &str, s: &Settings, st: &State) -> bool {
+    let g = st.channel_guild.get(ch).and_then(|g| st.guilds.get(g)).map(|g| &g.raw);
+    let tier = g.and_then(|g| g["properties"]["premium_tier"].as_u64().or(g["premium_tier"].as_u64())).unwrap_or(0);
+    let most: u64 = match tier { 0 | 1 => 25, 2 => 50, _ => 100 };
+    s.plugins.fake_nitro && st.premium == 0 && b.list("files").iter().any(|f| bits(f.get("file_size")) > most << 20)
 }
 
 /// FakeNitro: asks whether to send links that won't show a picture. Closing the dialog is a no.
@@ -596,6 +629,7 @@ fn api_response(app: &App, s: &Settings, method: &str, segs: &[&str], query: &st
         if let ["users", id, "profile"] = segs { st.note_profile(id, &v); match v["user"].s("banner") { Some(b) => { st.banners.insert(id.to_string(), b.into()); } None => { st.banners.remove(*id); } } }
         rewrite(&mut v, s, &mut st, None);
         app.recolor(&mut st);
+        if let (["users", "@me", "settings-proto", "1"], true) = (segs, s.plugins.fake_nitro && st.premium != 2) { gradient::incoming(&mut v["settings"], app.s().gradient, method == "GET") }
         match segs {
             ["users", id, "profile"] => badges::profile(&mut v, id),
             ["users", "@me", "settings-proto", ..] if s.plugins.volume_booster => volume::incoming(&mut v["settings"], &app.s().boosted_volumes),
@@ -640,7 +674,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let users = std::mem::take(&mut st.users);
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, raw_users: old.raw_users, banners: old.banners, profiles: old.profiles, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, texts: old.texts, lost: old.lost, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
+    *st = State { users, raw_users: old.raw_users, banners: old.banners, profiles: old.profiles, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, greyed: old.greyed, texts: old.texts, fakes: old.fakes, new_fakes: old.new_fakes, lost: old.lost, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
@@ -667,6 +701,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     if s.plugins.phoenix_access && access::grant(d, &st.me, &app.rollout.read().unwrap()) { eprintln!("this account isn't in the native client's rollout; added it locally") }
     if s.plugins.voice_messages { if let Some(n) = app.recorder.read().unwrap().as_ref() { access::grant(d, &st.me, std::slice::from_ref(n)); } }
     if s.plugins.volume_booster { volume::incoming(&mut d["user_settings_proto"], &s.boosted_volumes) }
+    if s.plugins.fake_nitro && st.premium != 2 { gradient::incoming(&mut d["user_settings_proto"], s.gradient, true) }
     people::sort_requests(d, s);
     people::sessions(d.list("sessions"), st);
     pretend(app, s, st, &mut d["user"]);
@@ -700,7 +735,10 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 if s.plugins.role_color_everywhere || s.plugins.show_hidden_channels { colors::merged(d, st) }
             }
             "READY_SUPPLEMENTAL" => { for g in d.list("guilds") { for x in g.list("voice_states") { st.voice(x, false) } } if s.plugins.role_color_everywhere || s.plugins.show_hidden_channels { colors::merged(d, st) } }
-            "USER_SETTINGS_PROTO_UPDATE" if s.plugins.volume_booster => volume::incoming(&mut d["settings"]["proto"], &s.boosted_volumes),
+            "USER_SETTINGS_PROTO_UPDATE" => {
+                if s.plugins.volume_booster { volume::incoming(&mut d["settings"]["proto"], &s.boosted_volumes) }
+                if s.plugins.fake_nitro && st.premium != 2 && d["settings"]["type"] == 1 { let all = d["partial"] != true; gradient::incoming(&mut d["settings"]["proto"], s.gradient, all) }
+            }
             "GUILD_CREATE" => { let mut old = crate::servers::lock(&app.servers).arrived(d); let d = old.as_mut().unwrap_or(d); st.partly |= d["data_mode"] == "partial"; st.note_guild(d); channels::guild(d, s, st) }
             "GUILD_UPDATE" => st.note_guild(d),
             "GUILD_DELETE" => { if d["unavailable"] != true { if let Some(id) = d.s("id") { st.guilds.remove(id); st.forget_emojis(id) } } }
@@ -767,6 +805,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                     let mut d = json!({ "channel_id": v["d"]["channel_id"], "guild_id": v["d"]["guild_id"] });
                     if t == "MESSAGE_DELETE" { d["id"] = gone[0].clone().into() } else { d["ids"] = json!(gone) }
                     out.push(json!({ "op": 0, "t": t, "d": d }));
+                    for mut m in messages::quoting(&gone, st) { rewrite(&mut m, s, st, gid.as_deref()); out.push(json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m })) }
                 }
                 for o in &mut out { o["s"] = seq.clone() }
                 return out;
@@ -938,6 +977,14 @@ mod tests {
         app.settings.write().unwrap().disable_analytics = true;
         app.settings.write().unwrap().plugins.no_track = false;
         assert!(same(ask("POST", "/science", json!({ "events": [{ "type": "channel_opened" }] })).await));
+        // An emoji its server lost isn't one to react with.
+        app.st().note_emojis(&[json!({ "id": "11111111111111111", "name": "aA", "available": false }), json!({ "id": "11111111111111112", "name": "b", "available": true })], "3");
+        let react = |e: &'static str| { let app = app.clone(); async move { matches!(app.request(req("PUT", &format!("/channels/9/messages/5/reactions/{e}/@me"), Value::Null)).await, Reply::Local(400, _)) } };
+        assert_eq!([react("aA:11111111111111111").await, react("aA%3A11111111111111111").await, react("aA%3a11111111111111111").await, react("b:11111111111111112").await, react("%F0%9F%98%80").await], [false; 5]);
+        app.st().cache_message(&json!({ "id": "5", "channel_id": "9", "content": "hey", "author": { "id": "2", "username": "bob" } }));
+        assert_eq!([react("aA:11111111111111111").await, react("aA%3A11111111111111111").await, react("aA%3a11111111111111111").await, react("b:11111111111111112").await, react("%F0%9F%98%80").await], [true, true, true, false, false]);
+        app.st().react(&json!({ "message_id": "5", "emoji": { "id": "11111111111111111", "name": "aA" } }), 1);
+        assert!(!react("aA:11111111111111111").await);
         // What only exists here never reaches Discord.
         app.settings.write().unwrap().plugins.show_hidden_channels = true;
         app.st().hidden.insert("7".into());
@@ -947,6 +994,28 @@ mod tests {
         dispatch(&app, &app.s(), json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": "5", "channel_id": "9" } }));
         assert!(matches!(ask("DELETE", "/channels/9/messages/5", Value::Null).await, Reply::Local(204, _)));
         assert_eq!(app.told.lock().unwrap().last().unwrap()["t"], "MESSAGE_DELETE");
+    }
+    #[tokio::test]
+    async fn gradients_are_only_for_this_client() {
+        use link::Side;
+        // Chosen before, so that nothing has to be saved.
+        let g = gradient::Gradient { preset: 300, theme: 2 };
+        let app = App::new(Settings { gradient: Some(g), ..quiet() }).unwrap();
+        let (with, without) = ("agsQAQgCGgUSAwisAg==", "agQQAQgC");
+        let sent = || async { match app.clone().request(req("PATCH", "/users/@me/settings-proto/1", json!({ "settings": with }))).await { Reply::Change(b, _) => serde_json::from_slice::<Value>(&b).unwrap()["settings"].clone(), _ => json!(with) } };
+        // With Nitro it's Discord's.
+        app.st().premium = 2;
+        assert_eq!((sent().await, app.s().gradient), (json!(with), Some(g)));
+        app.st().premium = 0;
+        assert_eq!((sent().await, app.s().gradient), (json!(without), Some(g)));
+        let said = app.clone().response(req("PATCH", "/users/@me/settings-proto/1", Value::Null), json!({ "settings": without }).to_string().into_bytes()).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&said).unwrap()["settings"], with);
+        // Those of another kind have something else there.
+        assert!(app.clone().response(req("PATCH", "/users/@me/settings-proto/2", Value::Null), json!({ "settings": without }).to_string().into_bytes()).await.is_none());
+        let event = |kind: u64| dispatch(&app, &app.s(), json!({ "op": 0, "t": "USER_SETTINGS_PROTO_UPDATE", "d": { "partial": true, "settings": { "type": kind, "proto": without } } }))[0]["d"]["settings"]["proto"].clone();
+        assert_eq!((event(1), event(2)), (json!(with), json!(without)));
+        let r = dispatch(&app, &app.s(), json!({ "op": 0, "t": "READY", "d": { "user": { "id": "1", "username": "me", "premium_type": 0 }, "user_settings_proto": without } }));
+        assert_eq!(r[0]["d"]["user_settings_proto"], with);
     }
     #[tokio::test]
     async fn messages_only_change_when_a_plugin_changes_them() {
@@ -978,6 +1047,27 @@ mod tests {
         let gone = json!({ "op": 0, "s": 3, "t": "MESSAGE_DELETE", "d": { "id": "9", "channel_id": "3" } });
         let r = dispatch(&app, &s, gone);
         assert!(r.len() == 1 && r[0]["t"] == "MESSAGE_UPDATE" && r[0]["s"] == 3 && r[0]["d"]["content"].as_str().unwrap().starts_with("hey\n-# deleted <t:"));
+        // A reply goes on quoting it, also after it's cleared, and one to a bot's, which isn't logged.
+        for (id, to) in [("10", "9"), ("12", "11")] {
+            let quoted = json!({ "id": to, "channel_id": "3", "content": format!("I'm {to}"), "author": { "id": to, "username": "x", "bot": to == "11" }, "mentions": [] });
+            if to == "11" { dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_CREATE", "d": quoted })); }
+            let r = json!({ "id": id, "channel_id": "3", "type": 19, "content": "yes", "author": { "id": "2", "username": "bob" }, "message_reference": { "message_id": to, "channel_id": "3" }, "referenced_message": quoted, "mentions": [] });
+            dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_CREATE", "d": r }));
+        }
+        let r = dispatch(&app, &s, json!({ "op": 0, "s": 4, "t": "MESSAGE_DELETE", "d": { "id": "11", "channel_id": "3" } }));
+        let kinds = |r: &[Value]| r.iter().map(|e| format!("{} {} {}", e["t"].as_str().unwrap(), e["d"]["id"].as_str().unwrap(), e["d"]["referenced_message"]["content"].as_str().unwrap_or("-"))).collect::<Vec<_>>();
+        assert_eq!(kinds(&r), ["MESSAGE_DELETE 11 -", "MESSAGE_UPDATE 12 I'm 11"]);
+        app.told.lock().unwrap().clear();
+        app.forget_message("3", "9");
+        assert_eq!(kinds(&app.told.lock().unwrap()), ["MESSAGE_DELETE 9 -", "MESSAGE_UPDATE 10 hey"]);
+        dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_CREATE", "d": m }));
+        dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": "9", "channel_id": "3" } }));
+        // What only Nitro may send isn't sent.
+        {
+            let (st, n) = (app.st(), |n: usize| json!({ "content": "\u{fc}".repeat(n) }));
+            assert_eq!((st.premium, [2000, 2001].map(|i| too_long(&n(i), &s, &st))), (0, [false, true]));
+            assert_eq!([10u64, 26].map(|i| too_big(&json!({ "files": [{ "id": "0", "file_size": i << 20 }] }), "3", &s, &st)), [false, true]);
+        }
         // A server Discord sends only the changes of is whole again for the plugins and the client.
         crate::servers::lock(&app.servers).arrived(&mut json!({ "id": "50", "version": 1, "data_mode": "full", "properties": { "name": "S" }, "roles": [{ "id": "50" }], "channels": [{ "id": "51", "name": "a", "type": 0 }], "threads": [] }));
         let r = dispatch(&app, &s, json!({ "op": 0, "t": "GUILD_CREATE", "d": { "id": "50", "version": 2, "data_mode": "partial", "threads": [], "partial_updates": { "channels": [{ "id": "52", "name": "b", "type": 0 }] } } }));

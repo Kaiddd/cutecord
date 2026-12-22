@@ -14,12 +14,14 @@ fn logged(m: &Value, s: &Settings, st: &State) -> bool {
         && !(s.logger_ignore_self && author(m) == st.me)
         && !(s.logger_ignore_bots && m["author"]["bot"] == true)
         && !s.logger_ignore_users.iter().any(|u| u == author(m))
+        // Vencord's own bot, where people ask for help with Vencord.
+        && !(author(m) == "1017176847865352332" && m.s("channel_id").and_then(|c| st.guilds.get(st.channel_guild.get(c)?)?.channels.get(c).or(st.threads.get(c))?.s("parent_id")) == Some("1108135649699180705"))
         // Only shown to you, so never deleted for anybody else.
         && m["flags"].as_u64().unwrap_or(0) & 64 == 0
         && !m.s("channel_id").is_some_and(|c| {
             let guild = st.channel_guild.get(c);
             // A thread's channel and a channel's category count too.
-            let parent = guild.and_then(|g| st.guilds.get(g)?.channels.get(c)?.s("parent_id"));
+            let parent = guild.and_then(|g| st.guilds.get(g)?.channels.get(c).or(st.threads.get(c))?.s("parent_id"));
             s.logger_ignore_channels.iter().any(|x| x == c || Some(&**x) == parent) || guild.is_some_and(|g| s.logger_ignore_servers.contains(g))
         })
 }
@@ -37,19 +39,25 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
     let old = st.messages.get(&id).and_then(|c| Some(Old { text: c.msg.s("content")?.into(), at: written(&c.msg).into() }));
     if let Some(old) = old {
         let changed = Some(old.text.as_str()) != m.s("content") && m.get("edited_timestamp").is_some_and(|t| !t.is_null());
-        if changed && s.log_edits && !old.text.is_empty() && logged(m, s, st) && ours {
+        if changed && s.log_edits && logged(m, s, st) && ours {
             let e = st.edits.entry(id.clone()).or_default();
             if e.last().is_none_or(|l| l.text != old.text) { e.push(old) }
         }
     }
+    // What a reply answered is known from before it was deleted.
+    if let (true, Some(q)) = (s.plugins.message_logger && quotes(m).is_some() && m["referenced_message"].is_null(), st.messages.get(&id).map(|c| &c.msg["referenced_message"]).filter(|q| q.is_object())) { m["referenced_message"] = q.clone() }
     st.cache_message(m);
-    if s.plugins.valid_reply && m.get("referenced_message").map_or(m["type"] == 19, Value::is_null) {
+    if (s.plugins.valid_reply || s.plugins.message_logger) && m.get("referenced_message").map_or(m["type"] == 19, Value::is_null) {
         let r = m.get("message_reference").and_then(|r| r.s("message_id")).and_then(|r| st.messages.get(r)).map(|c| c.msg.clone());
         // Left undecorated: the tree walk reaches it next and treats it like any other message.
         // Null, for one that's gone, makes Discord say it was deleted.
         if let Some(r) = r.or_else(|| m["message_reference"].s("message_id").filter(|r| st.gone.contains(*r)).map(|_| Value::Null)) { m["referenced_message"] = r }
     }
-    if s.plugins.fake_nitro { super::outgoing::unfake(m, s, st) }
+    if s.plugins.fake_nitro {
+        super::outgoing::unfake_noted(m, s, st);
+        // Forwarded ones.
+        for x in m.get_mut("message_snapshots").and_then(Value::as_array_mut).into_iter().flatten() { if x["message"].is_object() { super::outgoing::unfake_noted(&mut x["message"], s, st) } }
+    }
     decorate(m, s, st);
 }
 
@@ -87,7 +95,8 @@ fn dimmed(old: &str, mark: &str) -> String {
     // "(edited)" goes after the last line, or below a code block.
     let code = old.trim_end().ends_with("```") && fences % 2 == 0;
     let t = out.trim_end_matches('\n');
-    if t.is_empty() { return String::new() }
+    // A picture that got a text later.
+    if t.is_empty() { return format!("-# {MARK}{mark}\n") }
     if code { return format!("{t}\n-# {MARK}{mark}\n") }
     // One of these left open in the text would end at the first one of ours.
     let last = t.rsplit('\n').next().unwrap_or("");
@@ -114,10 +123,12 @@ pub fn decorate(m: &mut Value, s: &Settings, st: &mut State) {
         // Until when it said that.
         if st.dimmed && s.delete_style != "cutecord" { text += &dimmed(old, &edited(m, st, olds.get(i + 1).map_or(written(m), |n| &n.at))); continue }
         let lines: Vec<_> = old.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("-# {l}")).collect();
-        if !lines.is_empty() { text += &format!("{} (edited)\n", lines.join("\n")) }
+        text += &if lines.is_empty() { "-# (edited)\n".into() } else { format!("{} (edited)\n", lines.join("\n")) };
     }
     let lost = st.lost.get(id).filter(|_| s.log_attachments).cloned().unwrap_or_default();
-    for a in &lost { text += &format!("-# {} (deleted)\n", a.s("filename").unwrap_or("file").replace(['_', '*', '~', '`', '|'], " ")) }
+    // Pictures are grey instead, like in Vencord.
+    let grey = |a: &Value| st.greyed && s.red_deletes() && a.s("content_type").is_some_and(|t| t.starts_with("image/"));
+    for a in lost.iter().filter(|a| !grey(a)) { text += &format!("-# {} (deleted)\n", a.s("filename").unwrap_or("file").replace(['_', '*', '~', '`', '|'], " ")) }
     let says = fake.map(String::as_str).or(m.s("content")).unwrap_or("").to_string();
     text += &says;
     if let Some(at) = st.deleted.get(id) {
@@ -127,7 +138,7 @@ pub fn decorate(m: &mut Value, s: &Settings, st: &mut State) {
     }
     let text = text.trim_start_matches('\n').to_string();
     // What's different about how it's drawn, apart from its text.
-    let look = if st.deleted.contains_key(id) { format!("{} {}", s.delete_style, st.plain.contains(id)) } else { String::new() };
+    let look = if st.deleted.contains_key(id) { format!("{} {}", s.delete_style, st.plain.contains(id)) } else if lost.iter().any(grey) { "grey".into() } else { String::new() };
     let times = st.texts.show(id, Some(&text).filter(|t| **t != says).cloned(), &look);
     m["content"] = if times.is_some() || st.texts.on() && author(m) == st.me && look.is_empty() { says } else { text }.into();
     if let Some(n) = times.filter(|n| *n > 0) { differ(m, n) }
@@ -167,6 +178,21 @@ pub fn deleted(d: &Value, s: &Settings, st: &mut State) -> (Vec<Value>, Vec<Stri
         keep.push(m);
     }
     (keep, gone)
+}
+
+/// The message that one answers or, as the start of a thread, belongs to. Forwarding isn't that.
+fn quotes(m: &Value) -> Option<&str> { m["message_reference"].s("message_id").filter(|_| m["message_reference"]["type"].as_u64().unwrap_or(0) == 0) }
+/// Discord takes a message that's gone out of the replies to it. In Vencord they go on saying what it said, so these are
+/// the replies to show again after that, with it in them (not decorated yet).
+pub fn quoting(ids: &[String], st: &mut State) -> Vec<Value> {
+    let mut l: Vec<(u64, String, Value)> = st.messages.iter().filter_map(|(i, c)| {
+        let to = quotes(&c.msg).filter(|t| ids.iter().any(|x| x == t))?;
+        let q = st.messages.get(to).map(|q| &q.msg).or(Some(&c.msg["referenced_message"]).filter(|q| q.is_object()))?;
+        (!st.local.contains_key(i)).then(|| (i.parse().unwrap_or(0), i.clone(), q.clone()))
+    }).collect();
+    l.sort_unstable_by_key(|x| std::cmp::Reverse(x.0));
+    l.truncate(50);
+    l.into_iter().filter_map(|(_, i, q)| { let m = &mut st.messages.get_mut(&i)?.msg; m["referenced_message"] = q; Some(m.clone()) }).collect()
 }
 
 /// The user deleted a message that only the logger still shows.
@@ -282,7 +308,14 @@ mod tests {
         assert!(st.has_history("100") && st.log_of("9") == ["100"] && st.log_of("8").is_empty());
         // What's remembered is what Discord has.
         assert_eq!(st.messages["100"].msg.list("attachments").len(), 1);
-        s.log_attachments = false;
+        // A picture that's grey needs no words, unlike other files.
+        st.greyed = true;
+        assert!(shown(with(&["b"]), &s, &mut st).0.contains("(deleted)"));
+        st.lost.get_mut("100").unwrap()[0]["content_type"] = "image/png".into();
+        assert_eq!(shown(with(&["b"]), &s, &mut st), ("hi".into(), vec!["b".into(), "a".into()]));
+        s.delete_style = "cutecord".into();
+        assert!(shown(with(&["b"]), &s, &mut st).0.contains("(deleted)"));
+        (s.delete_style, s.log_attachments) = ("text".into(), false);
         assert_eq!(shown(with(&["b"]), &s, &mut st), ("hi".into(), vec!["b".into()]));
         // Deleting it afterwards and clearing that leaves nothing behind.
         deleted(&json!({ "id": "100", "channel_id": "9" }), &s, &mut st);
@@ -310,6 +343,9 @@ mod tests {
         // The author's own edits stay hidden behind it, and nothing made up is remembered as theirs.
         assert_eq!(shown(msg(100, "newer", true), &s, &mut st), "made up");
         assert_eq!((st.messages["100"].msg.s("content"), &st.edits["100"][0].text[..], st.edits["100"].len()), (Some("newer"), "real", 1));
+        // A picture without a text said nothing, which counts too.
+        shown(msg(101, "", false), &s, &mut st);
+        assert_eq!(shown(msg(101, "text", true), &s, &mut st), "-# (edited)\ntext");
         s.plugins.edit_messages = false;
         assert_eq!(shown(msg(100, "newer", true), &s, &mut st), "-# real (edited)\nnewer");
     }
@@ -327,6 +363,14 @@ mod tests {
         assert!(is(&m, Settings::default()) && !is(&bot, Settings::default()) && is(&bot, Settings { logger_ignore_bots: false, ..Default::default() }) && !is(&private, Settings::default()));
         for c in ["9", "8"] { assert!(!is(&m, Settings { logger_ignore_channels: vec![c.into()], ..Default::default() })) }
         assert!(!is(&m, Settings { logger_ignore_servers: vec!["4".into()], ..Default::default() }) && !is(&m, Settings { logger_ignore_users: vec!["2".into()], ..Default::default() }));
+        // A thread's channel, and Vencord's bot in the channels for help.
+        st.channel_guild.insert("7".into(), "4".into());
+        st.threads.insert("7".into(), json!({ "id": "7", "parent_id": "9" }));
+        st.channel_guild.insert("6".into(), "4".into());
+        st.guilds.get_mut("4").unwrap().channels.insert("6".into(), json!({ "id": "6", "parent_id": "1108135649699180705" }));
+        let is = |ch: &str, who: &str, s: Settings| { let mut m = m.clone(); (m["channel_id"], m["author"]["id"]) = (ch.into(), who.into()); logged(&m, &s, &st) };
+        assert!(is("7", "2", Settings::default()) && !is("7", "2", Settings { logger_ignore_channels: vec!["9".into()], ..Default::default() }));
+        assert!(is("6", "2", Settings::default()) && !is("6", "1017176847865352332", Settings::default()) && is("9", "1017176847865352332", Settings::default()));
         st.edits.insert("1".into(), ["one\ntwo", "three"].map(|t| Old { text: t.into(), ..Default::default() }).into());
         let mut shown = |inline_edits| { let mut m = m.clone(); decorate(&mut m, &Settings { inline_edits, ..Default::default() }, &mut st); m["content"].clone() };
         assert_eq!((shown(true), shown(false)), (json!("-# one\n-# two (edited)\n-# three (edited)\na"), json!("a")));
@@ -356,6 +400,23 @@ mod tests {
         assert!(dismiss("100", &mut st) && st.plain.is_empty());
     }
     #[test]
+    fn replies_go_on_saying_what_a_deleted_message_said() {
+        let (mut s, mut st) = (Settings::default(), State::default());
+        s.plugins.valid_reply = false;
+        let reply = |id: u64, kind: u64, how: u64| { let mut m = msg(id, "x", false); m["type"] = kind.into(); m["message_reference"] = json!({ "type": how, "message_id": "100", "channel_id": "9" }); if how == 0 { m["referenced_message"] = msg(100, "said", false) } m };
+        for mut m in [msg(100, "said", false), reply(101, 19, 0), reply(102, 21, 0), reply(103, 0, 1), msg(104, "y", false)] { crate::plugins::rewrite(&mut m, &s, &mut st, None) }
+        let ids = |l: Vec<Value>| l.iter().map(|m| (m["id"].as_str().unwrap().to_string(), m["referenced_message"]["content"] == "said")).collect::<Vec<_>>();
+        assert_eq!(ids(quoting(&["100".into()], &mut st)), [("102".into(), true), ("101".into(), true)]);
+        assert!(quoting(&["104".into()], &mut st).is_empty());
+        // Also when Discord sends the reply again, and the message itself was forgotten.
+        st.messages.remove("100");
+        let again = |s: &Settings, st: &mut State| { let mut m = reply(101, 19, 0); m["referenced_message"] = Value::Null; incoming(&mut m, s, st); m["referenced_message"]["content"] == "said" };
+        assert!(again(&s, &mut st) && again(&s, &mut st));
+        assert_eq!(quoting(&["100".into()], &mut st).len(), 2);
+        s.plugins.message_logger = false;
+        assert!(!again(&s, &mut st));
+    }
+    #[test]
     fn replies_that_were_not_loaded_are_filled_in() {
         let (s, mut st) = (Settings::default(), State::default());
         let reply = |to: &str| { let mut m = msg(5, "x", false); m["type"] = 19.into(); m["message_reference"] = json!({ "message_id": to, "channel_id": "9" }); m };
@@ -379,7 +440,7 @@ mod tests {
         for (i, t) in ["one\n\n# two", "```rs\nlet a;\n\nb\n```", "x ```a``` y\nz", "``` open\nb", "now"].iter().enumerate() { incoming(&mut msg(1, t, i > 0), &s, &mut st); }
         let text = |s: &Settings, st: &mut State| { let mut m = msg(1, "now", true); decorate(&mut m, s, st); m["content"].as_str().unwrap().replace(MARK, "~").replace(EDITED, "(E)") };
         assert_eq!(text(&s, &mut st), "-# ~one\n-# ~# two (E)\n```rs\nlet a;\n\nb\n```\n-# ~(E)\nx ```a``` y\n-# ~z (E)\n-# ~``` open\n-# ~b (E)\nnow");
-        for (old, new) in [("a __b", "-# ~a __b (edited)\n"), ("a __b__ ~~c~~", "-# ~a __b__ ~~c~~ (E)\n"), ("a\nx ```b``` c", "-# ~a\nx ```b``` c (edited)\n")] { assert_eq!(dimmed(old, EDITED).replace(MARK, "~").replace(EDITED, "(E)"), new) }
+        for (old, new) in [("", "-# ~(E)\n"), ("a __b", "-# ~a __b (edited)\n"), ("a __b__ ~~c~~", "-# ~a __b__ ~~c~~ (E)\n"), ("a\nx ```b``` c", "-# ~a\nx ```b``` c (edited)\n")] { assert_eq!(dimmed(old, EDITED).replace(MARK, "~").replace(EDITED, "(E)"), new) }
         // Each says when it was replaced: by the next one, the last by what's there now.
         st.edits.insert("1".into(), vec![Old { text: "a".into(), at: "2026-01-02T03:04:05+00:00".into() }, Old { text: "b".into(), at: "2026-01-05T12:00:00+00:00".into() }]);
         st.channel_guild.insert("9".into(), "4".into());
@@ -416,6 +477,11 @@ mod tests {
         let mut b = json!({ "content": "y", "attachments": [{ "id": "q" }, { "id": "p" }] });
         without_lost(&mut b, "5", &st);
         assert_eq!(b["attachments"], json!([{ "id": "q" }]));
+        // A grey picture says it's different without words.
+        st.greyed = true;
+        let pic = |files: &[&str]| { let mut m = msg(6, "x", true); m["attachments"] = files.iter().map(|f| json!({ "id": f, "filename": f, "content_type": "image/png" })).collect(); m };
+        see(pic(&["p"]), &s, &mut st);
+        for _ in 0..2 { assert_eq!(see(pic(&[]), &s, &mut st), is("x", "678001", "")) }
         s.logger_ignore_self = true;
         see(msg(3, "a", false), &s, &mut st);
         assert_eq!(see(msg(3, "b", true), &s, &mut st), is("b", "678000", ""));

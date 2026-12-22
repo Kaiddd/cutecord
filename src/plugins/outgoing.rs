@@ -89,20 +89,25 @@ fn link(url: &str, size: u32, name: &str, s: &Settings) -> String {
     let url = reqwest::Url::parse_with_params(url, [("size", size.to_string().as_str()), ("name", name), ("lossless", "true")]).map(String::from).unwrap_or_default();
     if s.fake_nitro_links { format!("[{}]({url})", s.fake_nitro_link_text.replace("{{NAME}}", name)) } else { url }
 }
+/// The code in a message, where nothing means anything.
+const CODE: &str = r"```.*?```|``.+?``|`[^`]+`";
 fn space(next: Option<char>) -> &'static str { if next.is_none_or(char::is_whitespace) { "" } else { " " } }
 
 fn nitro(b: &mut Value, channel: &str, s: &Settings, st: &State) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"(\\?)<(a?):(\w{2,32}):(\d{17,20})>").unwrap());
+    // Code and what's behind a backslash (`\<:x:1>`) is text the user wants to see.
+    let re = RE.get_or_init(|| Regex::new(&format!(r"(?s){CODE}|\\.|<(a?):(\w{{2,32}}):(\d{{17,20}})>")).unwrap());
     let here = st.channel_guild.get(channel);
     if let Some(c) = b.s("content") {
         let n = re.replace_all(c, |m: &regex::Captures| {
-            let from = st.emojis.get(&m[4]);
-            let usable = !st.locked_emojis.contains(&m[4]) && if st.premium > 0 || st.has_role_emoji(&m[4]) { from.is_none() || from == here || st.can(channel, EXTERNAL_EMOJIS) } else { &m[2] != "a" && here.is_some() && from == here };
-            // An escaped emoji (`\<:x:1>`) is text the user wants to see, and so is one that doesn't exist.
-            if usable || !m[1].is_empty() || from.is_none() && !st.partly { return m[0].to_string() }
+            let (Some(a), Some(name), Some(id)) = (m.get(1), m.get(2), m.get(3)) else { return m[0].to_string() };
+            let (a, name, id) = (a.as_str() == "a", name.as_str(), id.as_str());
+            let from = st.emojis.get(id);
+            let usable = !st.locked_emojis.contains(id) && if st.premium > 0 || st.has_role_emoji(id) { from.is_none() || from == here || st.can(channel, EXTERNAL_EMOJIS) } else { !a && here.is_some() && from == here };
+            // One that doesn't exist is text too.
+            if usable || from.is_none() && !st.partly { return m[0].to_string() }
             let all = m.get(0).unwrap();
-            let l = link(&format!("https://cdn.discordapp.com/emojis/{}.{}", &m[4], if &m[2] == "a" { "gif" } else { "webp" }), s.fake_nitro_emoji_size, &m[3], s);
+            let l = link(&format!("https://cdn.discordapp.com/emojis/{id}.{}", if a { "gif" } else { "webp" }), s.fake_nitro_emoji_size, name, s);
             format!("{}{l}{}", space(c[..all.start()].chars().next_back()), space(c[all.end()..].chars().next()))
         }).into_owned();
         if n != c { b["content"] = n.into(); return true }
@@ -128,49 +133,92 @@ pub fn stickers(b: &mut Value, channel: &str, s: &Settings, st: &State) -> bool 
     true
 }
 
+/// What a server lost with its boosts can be picked: sounds, and emojis and stickers, which then become links. `State` has
+/// seen what Discord really said about them before.
+pub fn unlock(v: &mut Value, s: &Settings) {
+    let has = |k: &str| v.get(k).is_some();
+    let sound = has("sound_id");
+    let sticker = v.s("id").is_some() && has("format_type") && s.fake_nitro_stickers;
+    let emoji = v.s("id").is_some() && has("require_colons") && has("animated") && s.fake_nitro_emojis;
+    if sound || sticker || emoji { v["available"] = true.into() }
+}
+
 /// Animated stickers come as a file with the sticker's id for a name. Only known ones, so that no other picture is taken for one.
-fn animated(m: &mut Value, known: &HashMap<String, Sticker>) {
-    let id = |a: &Value| a.s("filename")?.strip_suffix(".gif").filter(|i| a.s("content_type") == Some("image/gif") && known.contains_key(*i)).map(str::to_string);
-    let ids: Vec<_> = m.list("attachments").iter().filter_map(id).collect();
-    if ids.is_empty() { return }
-    m["attachments"].as_array_mut().unwrap().retain(|a| id(a).is_none());
-    add(m, ids.into_iter().map(|i| json!({ "name": known[&i].name, "id": i, "format_type": 2 })));
+fn moving<'a>(a: &'a Value, known: &HashMap<String, Sticker>) -> Option<&'a str> { a.s("filename")?.strip_suffix(".gif").filter(|i| a.s("content_type") == Some("image/gif") && known.contains_key(*i)) }
+fn animated(m: &mut Value, known: &HashMap<String, Sticker>) -> Vec<String> {
+    let ids: Vec<String> = m.list("attachments").iter().filter_map(|a| moving(a, known)).map(Into::into).collect();
+    if ids.is_empty() { return ids }
+    m["attachments"].as_array_mut().unwrap().retain(|a| moving(a, known).is_none());
+    add(m, ids.iter().map(|i| json!({ "name": known[i].name, "id": i, "format_type": 2 })));
+    ids
 }
 fn add(m: &mut Value, stickers: impl IntoIterator<Item = Value>) {
     if !m["sticker_items"].is_array() { m["sticker_items"] = json!([]) }
     m["sticker_items"].as_array_mut().unwrap().extend(stickers);
 }
 
-/// Turns FakeNitro's links back into emojis and stickers, only in what this client gets to see.
-pub fn unfake(m: &mut Value, s: &Settings, st: &State) {
-    let known = &st.stickers;
-    if s.fake_nitro_transform_stickers { animated(m, known) }
+/// A link that stands for an emoji, or for a sticker, as the message then has it.
+struct Fake { id: String, link: String, sticker: Option<Value> }
+/// A text with emojis where FakeNitro's links were and without those of stickers, and what they were.
+fn real(c: &str, s: &Settings, st: &State) -> (String, Vec<Fake>) {
     static RE: OnceLock<[Regex; 3]> = OnceLock::new();
-    let [any, emoji, sticker] = RE.get_or_init(|| [r"\[[^\]\n]+\]\((<?)(https?://[^\s<>)]+)>?\)|(<?)(https?://[^\s<>)]+)>?", r"/emojis/(\d+)\.(png|webp|gif)", r"/stickers/(\d+)\."].map(|r| Regex::new(r).unwrap()));
-    let c = m.s("content").unwrap_or("").trim().to_string();
-    let alone = any.find(&c).is_some_and(|f| f.len() == c.len());
-    // Links in code are text.
-    if !alone && (!s.fake_nitro_transform_compound || c.contains('`')) { return }
-    let (mut items, mut done) = (vec![], vec![]);
-    let text = any.replace_all(&c, |l: &regex::Captures| {
-        let url = l.get(2).or(l.get(4)).unwrap().as_str();
+    let [any, emoji, sticker] = RE.get_or_init(|| [&*format!(r"(?s){CODE}|\[[^\]\n]+\]\((<?)(https?://[^\s<>)]+)>?\)|(<?)(https?://[^\s<>)]+)>?"), r"/emojis/(\d+)\.(png|webp|gif)", r"/stickers/(\d+)\."].map(|r| Regex::new(r).unwrap()));
+    let c = c.trim();
+    let mut done = vec![];
+    if !s.fake_nitro_transform_compound && any.find(c).is_none_or(|f| f.len() != c.len()) { return (String::new(), done) }
+    let text = any.replace_all(c, |l: &regex::Captures| {
+        // Links in code are text.
+        let Some(url) = l.get(2).or(l.get(4)).map(|u| u.as_str()) else { return l[0].to_string() };
         // Discord shows no picture for a link in <>, so it stays a link.
         let hidden = l.get(1).or(l.get(3)).is_some_and(|x| !x.is_empty());
         let param = |k: &str| reqwest::Url::parse(url).ok()?.query_pairs().find(|p| p.0 == k).map(|p| p.1.into_owned());
         if let Some(x) = sticker.captures(url).filter(|_| s.fake_nitro_transform_stickers && !hidden) {
-            items.push(json!({ "id": &x[1], "name": known.get(&x[1]).map(|k| k.name.clone()).or_else(|| param("name")).unwrap_or("FakeNitroSticker".into()), "format_type": 1 }));
-            done.push(x[0].to_string());
+            let name = st.stickers.get(&x[1]).map(|k| k.name.clone()).or_else(|| param("name")).unwrap_or("FakeNitroSticker".into());
+            done.push(Fake { id: x[1].into(), link: l[0].into(), sticker: Some(json!({ "id": &x[1], "name": name, "format_type": 1 })) });
             return String::new();
         }
         let Some(x) = emoji.captures(url).filter(|_| s.fake_nitro_transform_emojis) else { return l[0].to_string() };
         let name: String = st.emoji_names.get(&x[1]).cloned().or_else(|| param("name")).unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(32).collect();
-        done.push(format!("/emojis/{}.", &x[1]));
+        done.push(Fake { id: x[1].into(), link: l[0].into(), sticker: None });
         format!("<{}:{}:{}>", if &x[2] == "gif" || param("animated").as_deref() == Some("true") { "a" } else { "" }, if name.len() < 2 { "FakeNitroEmoji" } else { &name }, &x[1])
     }).trim().to_string();
-    if done.is_empty() { return }
+    (text, done)
+}
+
+/// The same as `unfake`, and notes which emojis and stickers were real ones and which weren't.
+pub fn unfake_noted(m: &mut Value, s: &Settings, st: &mut State) {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(&format!(r"(?s){CODE}|<a?:\w+:(\d+)>")).unwrap());
+    let mut seen: Vec<String> = re.captures_iter(m.s("content").unwrap_or("")).filter_map(|c| Some(c.get(1)?.as_str().into())).collect();
+    seen.extend(m.list("sticker_items").iter().filter_map(|x| x.s("id").map(Into::into)));
+    for id in seen { st.note_fake(&id, false) }
+    for id in unfake(m, s, st) { st.note_fake(&id, true) }
+}
+/// Turns FakeNitro's links back into emojis and stickers, only in what this client gets to see. Says which.
+pub fn unfake(m: &mut Value, s: &Settings, st: &State) -> Vec<String> {
+    let mut ids = if s.fake_nitro_transform_stickers { animated(m, &st.stickers) } else { vec![] };
+    let (text, done) = real(m.s("content").unwrap_or(""), s, st);
+    if done.is_empty() { return ids }
+    ids.extend(done.iter().map(|d| d.id.clone()));
     m["content"] = text.into();
-    if let Some(e) = m.get_mut("embeds").and_then(Value::as_array_mut) { e.retain(|e| e.s("type") != Some("image") || !e.s("url").is_some_and(|u| done.iter().any(|d| u.contains(d)))) }
-    if !items.is_empty() { add(m, items) }
+    let gone: Vec<_> = done.iter().map(|d| format!("/{}/{}.", if d.sticker.is_some() { "stickers" } else { "emojis" }, d.id)).collect();
+    if let Some(e) = m.get_mut("embeds").and_then(Value::as_array_mut) { e.retain(|e| e.s("type") != Some("image") || !e.s("url").is_some_and(|u| gone.iter().any(|d| u.contains(d)))) }
+    if done.iter().any(|d| d.sticker.is_some()) { add(m, done.into_iter().filter_map(|d| d.sticker)) }
+    ids
+}
+
+/// The edit box has what `unfake` made of a message, so its links and its stickers' files go back into the edited one.
+pub fn refake(b: &mut Value, id: &str, s: &Settings, st: &State) {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let Some(m) = st.messages.get(id).map(|c| &c.msg) else { return };
+    if let (true, Some(a)) = (s.fake_nitro_transform_stickers, b.get_mut("attachments").and_then(Value::as_array_mut)) {
+        for x in m.list("attachments") { if moving(x, &st.stickers).is_some() && !a.iter().any(|y| y.s("id") == x.s("id")) { a.push(json!({ "id": x["id"] })) } }
+    }
+    let Some(c) = b.s("content") else { return };
+    let (_, done) = real(m.s("content").unwrap_or(""), s, st);
+    let mut n = RE.get_or_init(|| Regex::new(&format!(r"(?s){CODE}|\\.|<a?:\w+:(\d+)>")).unwrap()).replace_all(c, |e: &regex::Captures| done.iter().find(|d| d.sticker.is_none() && e.get(1).is_some_and(|i| i.as_str() == d.id)).map_or(&e[0], |d| &d.link).to_string()).into_owned();
+    for d in done.iter().filter(|d| d.sticker.is_some()) { if !n.contains(&d.link) { n = format!("{n}{}{}", space(n.chars().next_back()), d.link) } }
+    if n != c { b["content"] = n.into() }
 }
 
 #[cfg(test)]
@@ -222,6 +270,11 @@ mod tests {
         st.premium = 0;
         let sent = |st: &State| { let mut b = json!({ "content": "<:no:22222222222222222>" }); (message(&mut b, "2", false, &s, st), b["content"] == "<:no:22222222222222222>") };
         assert_eq!(sent(&st), (true, false));
+        // In code they're text, and a backslash can be escaped itself.
+        for (c, same) in [("`<:no:22222222222222222>`", true), ("```\n` <:no:22222222222222222>```", true), ("``a` <:no:22222222222222222>``", true), ("`a` <:no:22222222222222222>", false), (r"\\<:no:22222222222222222>", false), ("a` <:no:22222222222222222>", false)] {
+            let mut b = json!({ "content": c });
+            assert_eq!((message(&mut b, "2", false, &s, &st), b["content"] == c), (!same, same), "{c}");
+        }
         st.note_emojis(&[], "other");
         assert_eq!((sent(&st), st.emojis.len(), st.emoji_names.len()), ((false, true), 1, 1));
         st.partly = true;
@@ -276,6 +329,21 @@ mod tests {
         assert_eq!(sent(&s), "a https://cdn.discordapp.com/emojis/22222222222222222.webp?size=48&name=no&lossless=true b");
     }
     #[test]
+    fn what_a_server_lost_can_be_picked() {
+        let (mut s, mut st) = (Settings::default(), State::default());
+        let g = json!({ "id": "5", "properties": {}, "emojis": [{ "id": "11111111111111111", "name": "ok", "animated": false, "require_colons": true, "available": false }], "stickers": [{ "id": "3", "name": "a cat", "format_type": 1, "available": false }], "soundboard_sounds": [{ "sound_id": "4", "name": "quack", "available": false }], "available": false });
+        st.note_guild(&g);
+        st.channel_guild.insert("2".into(), "5".into());
+        let seen = |s: &Settings, st: &mut State| { let mut g = g.clone(); crate::plugins::rewrite(&mut g, s, st, None); [&g["emojis"][0], &g["stickers"][0], &g["soundboard_sounds"][0], &g].map(|x| x["available"] == true) };
+        assert_eq!(seen(&s, &mut st), [true, true, true, false]);
+        // Sent, they're links, also in their own server.
+        assert!(message(&mut json!({ "content": "<:ok:11111111111111111>" }), "2", false, &s, &st) && stickers(&mut json!({ "sticker_ids": ["3"] }), "2", &s, &st));
+        (s.fake_nitro_emojis, s.fake_nitro_stickers) = (false, false);
+        assert_eq!(seen(&s, &mut st), [false, false, true, false]);
+        s.plugins.fake_nitro = false;
+        assert_eq!(seen(&s, &mut st), [false; 4]);
+    }
+    #[test]
     fn only_stickers_that_need_it_become_links() {
         let (s, mut st) = (Settings::default(), State::default());
         st.channel_guild.insert("2".into(), "g".into());
@@ -292,6 +360,23 @@ mod tests {
         assert_eq!(sent(json!(["3"]), &st)["sticker_ids"], json!(["3"]));
     }
     #[test]
+    fn what_was_only_ever_a_link_is_known() {
+        let (s, mut st) = (Settings::default(), State::default());
+        let mut see = |m: Value| { crate::plugins::messages::incoming(&mut m.clone(), &s, &mut st); let mut l: Vec<_> = std::mem::take(&mut st.new_fakes).into_iter().map(|i| (st.fakes[&i], i)).collect(); l.sort(); l };
+        let link = |i: u32| format!("https://cdn.discordapp.com/emojis/{i}.webp?size=48&name=ok");
+        let no = |i: &str| (false, i.to_string());
+        let yes = |i: &str| (true, i.to_string());
+        assert_eq!(see(json!({ "id": "91", "channel_id": "2", "content": link(1) })), [yes("1")]);
+        assert_eq!(see(json!({ "id": "92", "channel_id": "2", "content": link(1) })), []);
+        // Real ones are only of interest once they were taken for fake ones, and stay real.
+        assert_eq!(see(json!({ "id": "93", "channel_id": "2", "content": "<:ok:3> `<:ok:1>`", "sticker_items": [{ "id": "4", "name": "x", "format_type": 1 }] })), []);
+        assert_eq!(see(json!({ "id": "94", "channel_id": "2", "content": "a <a:ok:1>" })), [no("1")]);
+        for i in [1, 3] { assert_eq!(see(json!({ "id": "95", "channel_id": "2", "content": link(i) })), []) }
+        assert_eq!(see(json!({ "id": "96", "channel_id": "2", "content": "https://media.discordapp.net/stickers/4.png?size=160&name=x" })), []);
+        // Also in forwarded ones.
+        assert_eq!(see(json!({ "id": "97", "channel_id": "2", "content": "", "message_snapshots": [{ "message": { "content": "https://media.discordapp.net/stickers/5.png?size=160&name=x" } }] })), [yes("5")]);
+    }
+    #[test]
     fn fake_links_look_real_again() {
         let mut s = Settings::default();
         let e = "[ok](https://cdn.discordapp.com/emojis/11111111111111111.gif?size=48&name=ok&lossless=true)";
@@ -300,11 +385,16 @@ mod tests {
         assert_eq!(seen(e, &s), json!({ "content": "<a:ok:11111111111111111>", "embeds": [{ "type": "rich" }] }));
         assert_eq!(seen(x, &s), json!({ "content": "", "embeds": [{ "type": "rich" }], "sticker_items": [{ "id": "3", "name": "a cat", "format_type": 1 }] }));
         assert_eq!(seen("https://cdn.discordapp.com/emojis/1.webp?size=48&animated=true", &s)["content"], "<a:FakeNitroEmoji:1>");
+        // Forwarded.
+        let mut m = json!({ "id": "1", "channel_id": "2", "author": { "id": "3" }, "content": "", "message_snapshots": [{ "message": { "content": e, "embeds": [] } }, { "message": { "content": x } }, {}] });
+        crate::plugins::rewrite(&mut m, &s, &mut State::default(), None);
+        assert_eq!(m["message_snapshots"], json!([{ "message": { "content": "<a:ok:11111111111111111>", "embeds": [] } }, { "message": { "content": "", "sticker_items": [{ "id": "3", "name": "a cat", "format_type": 1 }] } }, {}]));
         for c in [format!("look {e}"), "https://example.com/a.png".into(), "<https://media.discordapp.net/stickers/3.png>".into(), "hello".into()] { let m = seen(&c, &s); assert_eq!((&m["content"], m["embeds"].as_array().unwrap().len()), (&json!(c), 2)) }
         s.fake_nitro_transform_compound = true;
         let m = seen(&format!("look {e} and {x}"), &s);
         assert_eq!((&m["content"], &m["sticker_items"][0]["id"]), (&json!("look <a:ok:11111111111111111> and"), &json!("3")));
-        assert_eq!(seen(&format!("`{e}`"), &s)["content"], format!("`{e}`"));
+        for c in [format!("`{e}`"), format!("```\n{e}\n```"), format!("``a ` {e}``")] { assert_eq!(seen(&c, &s)["content"], c) }
+        assert_eq!(seen(&format!("`{e}` {e}"), &s)["content"], format!("`{e}` <a:ok:11111111111111111>"));
         s.fake_nitro_transform_emojis = false;
         assert_eq!(seen(e, &s)["content"], e);
     }
@@ -331,6 +421,27 @@ mod tests {
         let mut l = json!({ "content": "https://cdn.discordapp.com/emojis/5.webp?name=other" });
         unfake(&mut l, &s, &known);
         assert_eq!(l["content"], "<:real:5>");
+    }
+    #[test]
+    fn editing_keeps_what_the_edit_box_does_not_show() {
+        let (mut s, mut st) = (Settings::default(), State::default());
+        s.fake_nitro_transform_compound = true;
+        st.stickers.insert("3".into(), Sticker { name: "a cat".into(), ..Default::default() });
+        let (e, x) = ("[ok](https://cdn.discordapp.com/emojis/11111111111111111.gif?size=48&name=ok&lossless=true)", "[a cat](https://media.discordapp.net/stickers/4.png?size=160&name=a+cat&lossless=true)");
+        let gif = json!({ "id": "8", "filename": "3.gif", "content_type": "image/gif" });
+        st.cache_message(&json!({ "id": "1", "content": format!("hi {e} {x}"), "attachments": [gif, { "id": "9", "filename": "a.png" }] }));
+        let edited = |b: Value, st: &State| { let mut b = b; refake(&mut b, "1", &s, st); b };
+        let mut seen = st.messages["1"].msg.clone();
+        unfake(&mut seen, &s, &st);
+        assert_eq!((&seen["content"], seen.list("sticker_items").len()), (&json!("hi <a:ok:11111111111111111>"), 2));
+        assert_eq!(edited(json!({ "content": "hello <a:ok:11111111111111111>`<a:ok:11111111111111111>`", "attachments": [{ "id": "9" }] }), &st), json!({ "content": format!("hello {e}`<a:ok:11111111111111111>` {x}"), "attachments": [{ "id": "9" }, { "id": "8" }] }));
+        // The emoji was taken out, or the link typed again.
+        assert_eq!(edited(json!({ "content": "" }), &st)["content"], x);
+        assert_eq!(edited(json!({ "content": format!("{x} a") }), &st)["content"], format!("{x} a"));
+        // Nothing but what's hidden, and nothing without a text.
+        assert_eq!(edited(json!({ "flags": 4 }), &st), json!({ "flags": 4 }));
+        st.cache_message(&json!({ "id": "1", "content": "plain" }));
+        assert_eq!(edited(json!({ "content": "<a:ok:11111111111111111>" }), &st)["content"], "<a:ok:11111111111111111>");
     }
     #[test]
     fn text_rules() {

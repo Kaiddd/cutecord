@@ -16,8 +16,10 @@ mod logged;
 mod markdown;
 mod colors;
 mod draw;
+mod fakes;
 mod favorites;
 mod folded;
+mod gradient;
 mod grey;
 mod pace;
 mod page;
@@ -159,7 +161,7 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, cave: Option<cave::Cave>, link: Option<(sidebar::Extension, Option<usize>)>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
-    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, kept: Option<sidebar::Extension>, dimmed: Option<sidebar::Extension>, shown: Option<sidebar::Extension>, folded: Option<sidebar::Extension>, grey: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, whole: Option<sidebar::Extension>, reply: Option<sidebar::Extension>, since: Option<sidebar::Extension>, sized: Option<sidebar::Extension>, clicks: Option<sidebar::Extension>, raw: Option<sidebar::Extension>, /// Makes a Nitro that's only pretended count for nothing in streams.
+    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, kept: Option<sidebar::Extension>, dimmed: Option<sidebar::Extension>, shown: Option<sidebar::Extension>, folded: Option<sidebar::Extension>, grey: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, whole: Option<sidebar::Extension>, reply: Option<sidebar::Extension>, since: Option<sidebar::Extension>, sized: Option<sidebar::Extension>, fakes: Option<sidebar::Extension>, clicks: Option<sidebar::Extension>, raw: Option<sidebar::Extension>, /// Makes a Nitro that's only pretended count for nothing in streams.
     stream: Vec<scan::Patch>, /// PlatformIndicators' phones on avatars.
     phones: Vec<scan::Patch>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
@@ -172,7 +174,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let pe = scan::Pe::open(exe)?;
     type Find = fn(&scan::Pe) -> Result<sidebar::Extension>;
     let new = |find: Find| if safe::allowed() { find } else { |_: &scan::Pe| bail!(safe::WHY) };
-    let hooks: [(bool, &str, Find); 18] = [
+    let hooks: [(bool, &str, Find); 19] = [
         (s.plugins.favorite_emoji_first, "FavoriteEmojiFirst", favorites::find),
         (s.plugins.voice_download, "VoiceDownload", voice::find),
         // Not seen working for long yet: off after a crash.
@@ -193,6 +195,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
         (s.plugins.no_reply_mention, "NoReplyMention", new(reply::find)),
         (s.plugins.sort_friend_requests && s.request_dates, "SortFriendRequests", new(since::find)),
         (s.plugins.fix_images_quality, "FixImagesQuality", new(sized::find)),
+        (s.plugins.fake_nitro, "FakeNitro", new(fakes::find)),
     ];
     let (first, got, video) = std::thread::scope(|sc| {
         let got = sc.spawn(|| together(&pe, &hooks.map(|h| h.0.then_some(h.2))));
@@ -205,11 +208,11 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
         report.push((h.1.into(), r.as_ref().map(|x| x.changes()).map_err(|e| format!("{e:#}"))));
         r.map_err(|e| eprintln!("skipped: {e:#}")).ok()
     })).collect();
-    let [favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, colors, author, clicks, mut copy, whole, mut raw, reply, since, sized] = std::array::from_fn(|i| got[i].take());
+    let [favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, colors, author, clicks, mut copy, whole, mut raw, reply, since, sized, fakes] = std::array::from_fn(|i| got[i].take());
     if clicks.is_none() { (copy, raw) = (None, None) }
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
     let stream = if s.plugins.fake_nitro && !s.fake_nitro_stream_quality { pe.stream_patches().map(|[_, none]| none).unwrap_or_default() } else { vec![] };
-    let f = Found { key, patches, section, room, cave, link, phones, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, colors, author, copy, whole, reply, since, sized, clicks, raw, stream, video };
+    let f = Found { key, patches, section, room, cave, link, phones, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, colors, author, copy, whole, reply, since, sized, fakes, clicks, raw, stream, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -271,10 +274,15 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             let mut folded = logged::Marks::new(hook(f.folded.take(), folded::ROOM)?.unwrap_or(0), p.pid);
             folded.add(app.st().deleted.keys());
             *app.folded.lock().unwrap() = folded;
+            let tiles = f.grey.as_ref().is_some_and(grey::attachments);
             let mut grey = logged::Marks::new(hook(f.grey.take(), grey::ROOM)?.unwrap_or(0), p.pid);
             grey.style(&s);
             { let st = app.st(); grey.add(st.deleted.keys().filter(|i| !st.plain.contains(*i))); let gone: Vec<String> = st.lost.values().flatten().filter_map(|a| Some(a.get("id")?.as_str()?.into())).collect(); grey.add(&gone); }
+            app.st().greyed = grey.on() && tiles;
             *app.grey.lock().unwrap() = grey;
+            let mut fakes = logged::Marks::new(hook(f.fakes.take(), fakes::ROOM)?.unwrap_or(0), p.pid);
+            fakes.add(app.st().fakes.iter().filter(|x| *x.1).map(|x| x.0));
+            *app.fakes.lock().unwrap() = fakes;
             { let on = hook(f.dimmed.take(), dimmed::ROOM)?.is_some(); let mut st = app.st(); (st.red, st.dimmed) = (marks.on(), on); st.texts = shown::Texts::new(hook(f.shown.take(), shown::ROOM)?.unwrap_or(0), p.pid) }
             *app.logged.lock().unwrap() = marks;
             let colors = colors::Colors::new(hook(f.colors.take(), colors::ROOM)?.unwrap_or(0), p.pid);
@@ -364,7 +372,7 @@ fn main() {
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
             match video_module(&e) { Ok((n, p)) => println!("  video decoders: {} in {n}", p.len()), Err(e) => println!("  {e:#}") }
-            let hooks = [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("MessageLogger", kept::find), ("MessageLogger", dimmed::find), ("MessageLogger", shown::find), ("MessageLogger", folded::find), ("MessageLogger", grey::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find), ("CopyFileContents", copyfile::find), ("CopyFileContents (whole files)", wholefile::find), ("CopyFileContents, ViewRaw", clicks::find), ("ViewRaw", rawbar::find), ("NoReplyMention", reply::find), ("SortFriendRequests", since::find), ("FixImagesQuality", sized::find)];
+            let hooks = [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("MessageLogger", kept::find), ("MessageLogger", dimmed::find), ("MessageLogger", shown::find), ("MessageLogger", folded::find), ("MessageLogger", grey::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find), ("CopyFileContents", copyfile::find), ("CopyFileContents (whole files)", wholefile::find), ("CopyFileContents, ViewRaw", clicks::find), ("ViewRaw", rawbar::find), ("NoReplyMention", reply::find), ("SortFriendRequests", since::find), ("FixImagesQuality", sized::find), ("FakeNitro", fakes::find)];
             for ((name, _), r) in hooks.iter().zip(together(&pe, &hooks.map(|h| Some(h.1)))) {
                 if let Some(r) = r { match r { Ok(x) => println!("  {name}: {}", x.changes()), Err(e) => println!("  {e:#}") } }
             }
@@ -420,7 +428,7 @@ mod tests {
         add("phones", phones);
         assert_eq!(cave.cards().len(), 1);
         add("cards", cave.cards());
-        for (name, find) in [("favorites", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("voice", voice::find), ("reacted", reacted::find), ("logged", logged::find), ("kept", kept::find), ("dimmed", dimmed::find), ("shown", shown::find), ("folded", folded::find), ("grey", grey::find), ("colors", colors::find), ("author", author::find), ("copy", copyfile::find), ("whole", wholefile::find), ("clicks", clicks::find), ("raw", rawbar::find), ("reply", reply::find), ("since", since::find), ("sized", sized::find)] {
+        for (name, find) in [("favorites", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("voice", voice::find), ("reacted", reacted::find), ("logged", logged::find), ("kept", kept::find), ("dimmed", dimmed::find), ("shown", shown::find), ("folded", folded::find), ("grey", grey::find), ("colors", colors::find), ("author", author::find), ("copy", copyfile::find), ("whole", wholefile::find), ("clicks", clicks::find), ("raw", rawbar::find), ("reply", reply::find), ("since", since::find), ("sized", sized::find), ("fakes", fakes::find)] {
             let mut x = find(&pe).unwrap();
             // To try one with Discord's own functions in an emulator: its bytes for `to`, with the shared memory a megabyte later.
             if let Some(o) = std::env::var_os("CUTECORD_TEST_HOOKS").map(PathBuf::from) {

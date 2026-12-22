@@ -24,6 +24,14 @@ impl Code<'_> {
     fn to(&self, at: usize) -> Result<usize> { let b = self.pe.bytes(at, 4).context("code")?; Ok((at as i64 + 4 + i32::from_le_bytes(b.try_into()?) as i64) as usize) }
 }
 
+/// Discord's allocator (size, align), and what gives its memory back (at, size, align).
+pub fn allocator(pe: &Pe) -> Result<(usize, usize)> {
+    let c = Code { pe };
+    let alloc = *c.all("56 57 48 83 ec 28 48 89 d7 48 89 ce 48 8b 15 *4 48 85 d2 74 13 48 8d 0d *4 49 89 f0 e8 *4 84 c0 74 29 48 8d 0d *4 48 89 fa 49 89 f0 e8")?.first().context("connection: no allocator")?;
+    let free = c.one("the allocator", "56 48 83 ec 20 48 89 d6 48 89 ca 48 8d 0d *4 49 89 f1 e8 *4 48 8b 05 *4 48 85 c0 74 08 f0 48 29 35")?;
+    Ok((alloc, free))
+}
+
 /// Discord's functions, by their place in the program's list; the calls to change; and the kind of the command that asks
 /// for members. The patterns contain where things are in Discord's data, so if that changes, nothing is found.
 fn places(pe: &Pe) -> Result<(Vec<(usize, usize)>, Vec<(usize, usize)>, Option<usize>)> {
@@ -47,8 +55,7 @@ fn places(pe: &Pe) -> Result<(Vec<(usize, usize)>, Vec<(usize, usize)>, Option<u
     let empty = c.one("empty headers", "48 8d 8d *4 e8 *4 90 48 8d 45 .. 44 89 68 70 0f 57 c0 0f 11 40 60")?;
     // An answer: 0x60 bytes of headers, the body, the status.
     c.one("answers", "48 8d 7b 28 48 8d 75 .. b9 0a 00 00 00 f3 48 a5 66 44 89 73 78")?;
-    let alloc = *c.all("56 57 48 83 ec 28 48 89 d7 48 89 ce 48 8b 15 *4 48 85 d2 74 13 48 8d 0d *4 49 89 f0 e8 *4 84 c0 74 29 48 8d 0d *4 48 89 fa 49 89 f0 e8")?.first().context("connection: no allocator")?;
-    let free = c.one("the allocator", "56 48 83 ec 20 48 89 d6 48 89 ca 48 8d 0d *4 49 89 f1 e8 *4 48 8b 05 *4 48 85 c0 74 08 f0 48 29 35")?;
+    let (alloc, free) = allocator(pe)?;
     let (encode, start, copy) = (pe.function_start(encode)?, pe.function_start(start)?, pe.function_start(copy)?);
     let end = pe.sections.iter().map(|s| s.rva + s.vsize).max().context("sections")?;
     let functions = vec![(HANDLE, handle), (WAIT, wait), (ENCODE, encode), (START, start), (COPY, copy), (NO_HEADERS, c.to(empty + 8)?), (DROP_HEADERS, c.to(headers + 15)?), (ALLOC, alloc), (FREE, free), (FROM, 0), (TO, end)];
