@@ -656,7 +656,7 @@ mod tests {
                 let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: p.w, biHeight: -p.h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
                 let mut px = vec![0u8; (p.w * p.h * 4) as usize];
                 GetDIBits(p.dc, p.bmp, 0, p.h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
-                assert!(px.chunks(4).any(|c| c[0] > 200));
+                assert!(px.chunks(4).any(|c| c[3] > 200));
                 std::fs::write(std::path::Path::new(&out).join(format!("{name}_{}x{}.bgra", p.w, p.h)), px).unwrap();
             };
             let at = |p: &Pop| p.edit.as_ref().unwrap().at;
@@ -668,6 +668,13 @@ mod tests {
             }
             p.key(VK_END, false, true);
             shot(&mut p, "editor");
+            for (name, at) in [("count", RECT { left: -8900, top: 200, right: -8650, bottom: 220 }), ("tip", RECT { left: -8800, top: 200, right: -8700, bottom: 220 })] {
+                if name == "tip" { tip(&app, owner, at, "1,234 total server members").unwrap() } else { count(&app, owner, at, &["56".into(), "1,234".into(), "3".into()]).unwrap() }
+                let mut p = POPS.with(|p| p.borrow_mut().pop()).unwrap();
+                if name == "count" { assert_eq!(p.tips.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), ["56 online in this channel", "1,234 total server members", "3 members in voice"]) }
+                shot(&mut p, name);
+                let _ = DestroyWindow(p.hwnd);
+            }
             for c in wide("third") { p.event(WM_CHAR, WPARAM(c as usize), LPARAM(0)); }
             assert_eq!(text(&p), "first line\nthird");
             for n in 0..12 { p.key(VK_RETURN, false, true); for c in wide(&format!("line {n}")) { p.event(WM_CHAR, WPARAM(c as usize), LPARAM(0)); } }
