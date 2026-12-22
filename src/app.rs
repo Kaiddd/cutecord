@@ -88,7 +88,7 @@ pub struct App {
 type Shared = Arc<App>;
 
 /// What Discord is started with to open a channel.
-pub fn channel_link(g: &str, ch: &str) -> [std::ffi::OsString; 3] { ["--url", "--", &format!("discord://-/channels/{g}/{ch}")].map(Into::into) }
+pub fn channel_link(g: &str, ch: &str) -> [std::ffi::OsString; 3] { ["--url", "--", format!("discord://-/channels/{g}/{ch}").trim_end_matches('/')].map(Into::into) }
 
 /// A direct message, and who it's with.
 fn other(c: &Value) -> Option<(String, String)> {
@@ -202,6 +202,23 @@ impl App {
         self.author.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());
     }
 
+    /// Notes what's open as Discord says it. Threads next to a channel have a header too, so those don't count.
+    pub fn check_open(&self) {
+        let Some(id) = self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.open()) else { return };
+        if id == 1 { return self.note_home() }
+        let id = id.to_string();
+        let known = { let st = self.st(); st.dms.contains(&id) || st.channel_guild.get(&id).and_then(|g| st.guilds.get(g)).is_some_and(|g| g.channels.contains_key(&id)) };
+        if known { self.note_open(&id) }
+    }
+    /// KeepCurrentChannel: there's no channel to go back to from the list of friends.
+    fn note_home(&self) {
+        let mut st = self.st();
+        if st.open.take().is_none() { return }
+        st.dm = false;
+        self.on_screen(None, &mut st);
+        drop(st);
+        if self.s().plugins.keep_current_channel { let _ = std::fs::write(crate::settings::dir().join("last-channel"), "@me"); }
+    }
     /// KeepCurrentChannel: remembers which channel is open.
     pub fn note_open(&self, ch: &str) {
         let mut st = self.st();
@@ -356,6 +373,7 @@ impl App {
     /// MemberCount: a server's tooltip is on the screen. Like Vencord's, it has the client open the member list of the server's
     /// first channel when Discord hasn't said yet how many are online: once, and never two servers at the same time.
     pub fn check_tooltip(self: &Arc<Self>) {
+        self.check_open();
         let Some(g) = self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.pointed()).map(|g| g.to_string()) else { return };
         let s = self.s();
         if !s.plugins.member_count || !s.count_in_tooltip { return }
@@ -783,7 +801,7 @@ mod tests {
         assert_eq!((at("1", Some("5")), at("1", Some("7"))), (Some("9/5".into()), Some("@me/7".into())));
         // The same account again, the first one, and channels it can't see.
         assert_eq!([at("2", Some("5")), at("", Some("5")), at("1", None), at("1", Some("6")), at("1", Some("8"))], [const { None }; 5]);
-        assert_eq!(channel_link("9", "5")[2], "discord://-/channels/9/5");
+        assert_eq!((channel_link("9", "5")[2].to_str(), channel_link("@me", "")[2].to_str()), (Some("discord://-/channels/9/5"), Some("discord://-/channels/@me")));
     }
     #[test]
     fn only_badge_events_pass() {
@@ -795,6 +813,19 @@ mod tests {
         assert!(badge_events(br#"{"events":[{"type":"channel_opened"}]}"#).is_none() && badge_events(b"\x1f\x8b").is_none());
     }
     fn req(method: &'static str, path: &str, body: Value) -> Arc<link::Request> { Arc::new(link::Request { method, url: format!("https://discord.com/api/v9{path}"), body: if body.is_null() { vec![] } else { body.to_string().into_bytes() } }) }
+    #[tokio::test]
+    async fn no_channel_on_the_page_of_friends() {
+        let app = App::new(quiet()).unwrap();
+        { let mut st = app.st(); st.channel_guild.insert("5".into(), "9".into()); st.dms.insert("7".into()); }
+        let now = || { let st = app.st(); (st.open.clone().unwrap_or_default(), st.screen.clone(), st.dm) };
+        let is = |a: &str, b: &str, c| (a.to_string(), b.to_string(), c);
+        app.note_open("5");
+        assert_eq!(now(), is("5", "9", false));
+        app.note_open("7");
+        assert_eq!(now(), is("7", "", true));
+        app.note_home();
+        assert_eq!(now(), is("", "", false));
+    }
     fn quiet() -> Settings { Settings { plugins: crate::settings::Plugins { keep_current_channel: false, ..Default::default() }, ..Default::default() } }
     /// The client loads messages, then the mouse rests on one. Notes what's asked in Discord's name.
     #[tokio::test]

@@ -351,6 +351,7 @@ fn opened(st: &State) -> Option<Target> {
 pub fn view(app: &Arc<App>, id: u64, what: u64) {
     if what & 0xff == 5 { return app.open_profile(id) }
     if what & 0xff > 2 {
+        app.check_open();
         let of = opened(&app.st());
         return match of { Some(t) => start(app, Do::Avatar, t), None => crate::pop::send(app, Show::Sorry("There is no image".into())) }
     }

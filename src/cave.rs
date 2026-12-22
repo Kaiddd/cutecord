@@ -21,7 +21,7 @@ const CODE: usize = 0x3000;
 const TABLE: usize = CODE + 0x1000;
 /// The channels where somebody is typing: how many, then their ids.
 const TYPING: usize = CODE + 0x100;
-const MOST: usize = 256;
+const MOST: usize = 255;
 /// For each of them, which text says who (`Table::people`), and what to show.
 const PEOPLE: usize = CODE + 0xb00;
 pub const TYPING_DOTS: u16 = 0x1000;
@@ -124,12 +124,14 @@ pub const BARE_PAGE: Icon = Icon { name: "Lock", places: 0, size: 0, color: 1 };
 // For clicks on voice channels that can't be joined: +e78 where a channel's kind is, +e80 a channel that looks like one for text;
 // +dd8 where the row says from rbp that there's no button to open the chat.
 // For joining a voice channel: +fe0 the one to join when it's opened next, +fe8 joins or opens(workspace, channel, context).
+// What's open: +900 the channel of the header that was made last, 1 for the list of friends.
 // For profiles: +ff8 whose is to be opened when Discord goes somewhere next, +908 opens(workspace, user, whether there's a server, which, window, context).
 std::arch::global_asm!(r#"
 .globl cute_cave
 .globl cute_cave_end
 .globl cute_cave_draw
 .globl cute_cave_click
+.globl cute_cave_home
 .globl cute_cave_reactors
 .globl cute_cave_open_picture
 .globl cute_cave_view
@@ -2470,11 +2472,17 @@ cute_cave_header:
     test r8b, 1
     jz 1f
     mov r10, r9
+    mov [rip + D + 0x900], r9
     call cute_cave_bare
     test r10, r10
     jz 1f
     xor r8d, r8d
 1:  jmp r11
+
+// Makes the page of friends with the function in r11, and notes that it's open.
+cute_cave_home:
+    mov qword ptr [rip + D + 0x900], 1
+    jmp r11
 
 // Goes somewhere (rdx) in the workspace (rcx) with the function in r11, or joins the voice channel there or opens a profile
 // instead if that's wanted. The window and the context are where that one wants them too.
@@ -2503,14 +2511,14 @@ cute_cave_go:
 1:  jmp r11
 cute_cave_end:
 "#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_open_picture: u8; static cute_cave_reactors: u8; static cute_cave_panel: u8; static cute_cave_friend: u8; static cute_cave_kind: u8; static cute_cave_chat: u8; static cute_cave_no: u8; static cute_cave_header: u8; static cute_cave_go: u8; static cute_cave_end: u8;
+extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_open_picture: u8; static cute_cave_reactors: u8; static cute_cave_panel: u8; static cute_cave_friend: u8; static cute_cave_kind: u8; static cute_cave_chat: u8; static cute_cave_no: u8; static cute_cave_header: u8; static cute_cave_home: u8; static cute_cave_go: u8; static cute_cave_end: u8;
     static cute_cave_click: u8; static cute_cave_view: u8; static cute_cave_draw: u8; static cute_cave_tree: u8; static cute_cave_nothing: u8; static cute_cave_gone: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
 fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
 
 /// Our code that runs instead of a function of Discord's.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed, Picture, OpenPicture, Panel, Friend, Kind, Chat, No, Header, Go }
+enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed, Picture, OpenPicture, Panel, Friend, Kind, Chat, No, Header, Home, Go }
 /// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
@@ -3229,6 +3237,13 @@ impl Cave {
         self.calls.push(call(pe, at, make, With::Header, 0)?);
         Ok(())
     }
+    /// KeepCurrentChannel: the page of friends, which has no channel.
+    pub fn home(&mut self, pe: &Pe) -> Result<()> {
+        let [make] = pe.users_of(b"friends-page")?[..] else { bail!("{WHAT}: the page of friends not found") };
+        let [at] = pe.callers(make)?[..] else { bail!("{WHAT}: the page of friends looks different") };
+        self.calls.push(call(pe, at, make, With::Home, 0)?);
+        Ok(())
+    }
     /// ShowHiddenChannels: no list of members and no button to follow for channels with a page of ours, and forums with one aren't shown as forums.
     pub fn bare(&mut self, pe: &Pe) -> Result<()> {
         let one = |re: &str, most: usize, what: &str| -> Result<usize> {
@@ -3553,7 +3568,7 @@ impl Cave {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
             let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row,
-                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed, With::Picture => &raw const cute_cave_picture, With::OpenPicture => &raw const cute_cave_open_picture, With::Panel => &raw const cute_cave_panel, With::Friend => &raw const cute_cave_friend, With::Kind => &raw const cute_cave_kind, With::Chat => &raw const cute_cave_chat, With::No => &raw const cute_cave_no, With::Header => &raw const cute_cave_header, With::Go => &raw const cute_cave_go };
+                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed, With::Picture => &raw const cute_cave_picture, With::OpenPicture => &raw const cute_cave_open_picture, With::Panel => &raw const cute_cave_panel, With::Friend => &raw const cute_cave_friend, With::Kind => &raw const cute_cave_kind, With::Chat => &raw const cute_cave_chat, With::No => &raw const cute_cave_no, With::Header => &raw const cute_cave_header, With::Home => &raw const cute_cave_home, With::Go => &raw const cute_cave_go };
             if matches!(c.with, With::Reason) { p.push(patch(c.at, &c.old, 0xe8, entry(with))?); continue }
             // lea r11, [to]; mov r10d, place; jmp with
             b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
@@ -3681,6 +3696,12 @@ impl Table {
         let (at, mut id) = (self.base + CODE + 0xff0, 0u64);
         unsafe { windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(self.process, at as _, &mut id as *mut _ as _, 8, std::ptr::null_mut()); }
         if id != 0 { self.write(at, &[0; 8]) }
+        (id != 0).then_some(id)
+    }
+    /// The channel whose header was made last, or 1 for the list of friends.
+    pub fn open(&self) -> Option<u64> {
+        let mut id = 0u64;
+        unsafe { windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(self.process, (self.base + CODE + 0x900) as _, &mut id as *mut _ as _, 8, std::ptr::null_mut()); }
         (id != 0).then_some(id)
     }
     /// Notes which plugins want icons; whether that changed.
@@ -4637,7 +4658,7 @@ mod tests {
     fn channels_with_a_page_have_nothing_around_it() {
         let _one = ONE.lock().unwrap();
         let id = 600_000_000_000_000_044;
-        let mut h = Here::new(&[], &[], &[(With::No, cave_test_1, 0), (With::No, cave_test_2, 1), (With::Header, cave_test_3, 0)]);
+        let mut h = Here::new(&[], &[], &[(With::No, cave_test_1, 0), (With::No, cave_test_2, 1), (With::Header, cave_test_3, 0), (With::Home, cave_test_4, 0)]);
         for (look, bare) in [(None, false), (Some(0), false), (Some(VOICE), false), (Some(0xffff), false), (Some(CLOSED), true), (Some(BARE), true)] {
             if let Some(l) = look { h.icons(id, &[(290, super::CHANNEL, 20, 0), (291, 0, 0, l)]) }
             // Asked about others, Discord answers.
@@ -4651,7 +4672,11 @@ mod tests {
             for (some, which) in [(1, id), (1, 9), (0, id)] {
                 let (_, l) = h.run(2, [1, 2, some, which, 5, 6, 7, 8]);
                 assert_eq!(l.iter().map(|l| l[1..5].to_vec()).collect::<Vec<_>>(), [[1, 2, if bare && which == id { 0 } else { some }, which]], "{look:?}");
+                // What's open is noted, unless there's nothing.
+                assert_eq!(h.read(0x900), if some == 1 { which } else { 9 });
             }
+            let (_, l) = h.run(3, [1, 2, 3, 4, 5, 6, 7, 8]);
+            assert!(l.len() == 1 && l[0][..5] == [4, 1, 2, 3, 4] && h.read(0x900) == 1);
         }
     }
     #[test]
@@ -4718,6 +4743,7 @@ mod tests {
         println!("profile {:x?}", c.functions.last());
         println!("go {:x?} {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::Go)).map(|c| (c.at, c.to)).collect::<Vec<_>>(), c.functions.iter().find(|f| f.0 == 0xfe8));
         c.header(&pe).unwrap();
+        c.home(&pe).unwrap();
         c.bare(&pe).unwrap();
         println!("bare {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::No | With::Header)).map(|c| (c.at, c.to, c.place)).collect::<Vec<_>>());
         println!("openings {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::Kind)).map(|c| (c.at, c.to)).collect::<Vec<_>>());
