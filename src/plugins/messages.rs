@@ -13,7 +13,14 @@ fn logged(m: &Value, s: &Settings, st: &State) -> bool {
         && !(s.logger_ignore_self && author(m) == st.me)
         && !(s.logger_ignore_bots && m["author"]["bot"] == true)
         && !s.logger_ignore_users.iter().any(|u| u == author(m))
-        && !m.s("channel_id").is_some_and(|c| s.logger_ignore_channels.iter().any(|x| x == c) || st.channel_guild.get(c).is_some_and(|g| s.logger_ignore_servers.contains(g)))
+        // Only shown to you, so never deleted for anybody else.
+        && m["flags"].as_u64().unwrap_or(0) & 64 == 0
+        && !m.s("channel_id").is_some_and(|c| {
+            let guild = st.channel_guild.get(c);
+            // A thread's channel and a channel's category count too.
+            let parent = guild.and_then(|g| st.guilds.get(g)?.channels.get(c)?.s("parent_id"));
+            s.logger_ignore_channels.iter().any(|x| x == c || Some(&**x) == parent) || guild.is_some_and(|g| s.logger_ignore_servers.contains(g))
+        })
 }
 
 /// Every message that reaches the client, live or from history.
@@ -36,7 +43,7 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
         if let Some(r) = r { m["referenced_message"] = r }
     }
     if s.plugins.fake_nitro { super::outgoing::unfake(m, s) }
-    decorate(m, st);
+    decorate(m, s, st);
 }
 
 /// FixImagesQuality: Discord shows its media proxy's small, compressed copy of a picture. Links to the
@@ -49,15 +56,20 @@ pub fn picture(a: &mut Value, s: &Settings) {
     if a.s("proxy_url").is_some() && pixels > 0 && (pixels <= 2000 * 1200 || s.original_images_in_chat) { a["proxy_url"] = url.into() }
 }
 
-/// Adds what the logger knows to a message's text.
-pub fn decorate(m: &mut Value, st: &State) {
+/// Puts a message's old versions above its text, in Discord's small grey text.
+pub fn decorate(m: &mut Value, s: &Settings, st: &State) {
     let id = m.s("id").unwrap_or("");
     let mut text = String::new();
-    if let Some(e) = st.edits.get(id) {
-        for old in &e[e.len().saturating_sub(5)..] { for l in old.lines().filter(|l| !l.trim().is_empty()) { text += &format!("-# ✏️ {l}\n") } }
+    for old in st.edits.get(id).filter(|_| s.inline_edits).into_iter().flatten() {
+        let lines: Vec<_> = old.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("-# {l}")).collect();
+        if !lines.is_empty() { text += &format!("{} (edited)\n", lines.join("\n")) }
     }
     text += m.s("content").unwrap_or("");
-    if let Some(at) = st.deleted.get(id) { text += &format!("\n-# 🗑️ deleted <t:{at}:R>") }
+    if let Some(at) = st.deleted.get(id) {
+        if !st.red || !s.red_deletes() { text += &format!("\n-# deleted <t:{at}:R>") }
+        // Discord only draws a message in red (see logged.rs) once something about it is different; this can't be seen.
+        else if !text.is_empty() { text.push(' ') }
+    }
     m["content"] = text.trim_start_matches('\n').into();
 }
 
@@ -161,7 +173,7 @@ mod tests {
         for i in [100, 200, 300] { incoming(&mut msg(i, &format!("m{i}"), false), &s, &mut st) }
         let mut e = msg(200, "new", true);
         incoming(&mut e, &s, &mut st);
-        assert_eq!(e["content"], "-# ✏️ m200\nnew");
+        assert_eq!(e["content"], "-# m200 (edited)\nnew");
         // Seeing the same edit again (history, reactions) doesn't add it twice.
         let mut again = msg(200, "new", true);
         incoming(&mut again, &s, &mut st);
@@ -169,7 +181,7 @@ mod tests {
         let (keep, gone) = deleted(&json!({ "id": "200", "channel_id": "9", "guild_id": "4" }), &s, &mut st);
         let mut keep = keep;
         crate::plugins::rewrite(&mut keep[0], &s, &mut st, None);
-        assert!(gone.is_empty() && keep[0]["content"].as_str().unwrap().starts_with("-# ✏️ m200\nnew\n-# 🗑️ deleted <t:") && keep[0]["guild_id"] == "4");
+        assert!(gone.is_empty() && keep[0]["content"].as_str().unwrap().starts_with("-# m200 (edited)\nnew\n-# deleted <t:") && keep[0]["guild_id"] == "4");
         let mut page = json!([msg(300, "m300", false), msg(100, "m100", false)]);
         history(&mut page, "9", "limit=50", &st);
         assert_eq!(page.as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["300", "200", "100"]);
@@ -178,6 +190,24 @@ mod tests {
         assert_eq!(old.as_array().unwrap().len(), 1);
         assert!(dismiss("200", &mut st) && !dismiss("200", &mut st));
         assert_eq!(deleted(&json!({ "ids": ["777"] }), &s, &mut st), (vec![], vec!["777".to_string()]));
+    }
+    #[test]
+    fn options_say_what_is_logged() {
+        let mut st = State { me: "1".into(), ..Default::default() };
+        st.channel_guild.insert("9".into(), "4".into());
+        st.guilds.entry("4".into()).or_default().channels.insert("9".into(), json!({ "id": "9", "parent_id": "8" }));
+        let is = |m: &Value, s: Settings| logged(m, &s, &st);
+        let m = msg(1, "a", false);
+        let mut bot = m.clone();
+        bot["author"]["bot"] = true.into();
+        let mut private = m.clone();
+        private["flags"] = 64.into();
+        assert!(is(&m, Settings::default()) && !is(&bot, Settings::default()) && is(&bot, Settings { logger_ignore_bots: false, ..Default::default() }) && !is(&private, Settings::default()));
+        for c in ["9", "8"] { assert!(!is(&m, Settings { logger_ignore_channels: vec![c.into()], ..Default::default() })) }
+        assert!(!is(&m, Settings { logger_ignore_servers: vec!["4".into()], ..Default::default() }) && !is(&m, Settings { logger_ignore_users: vec!["2".into()], ..Default::default() }));
+        st.edits.insert("1".into(), vec!["one\ntwo".into(), "three".into()]);
+        let shown = |inline_edits| { let mut m = m.clone(); decorate(&mut m, &Settings { inline_edits, ..Default::default() }, &st); m["content"].clone() };
+        assert_eq!((shown(true), shown(false)), (json!("-# one\n-# two (edited)\n-# three (edited)\na"), json!("a")));
     }
     #[test]
     fn replies_to_deleted_messages_are_filled_in() {
@@ -190,6 +220,13 @@ mod tests {
         crate::plugins::rewrite(&mut r, &s, &mut st, None);
         let c = r["referenced_message"]["content"].as_str().unwrap();
         assert!(c.starts_with("original\n-# ") && c.matches("deleted").count() == 1);
+        // In red, there's no note, as long as Discord really has the code for it.
+        let mut red = Settings::default();
+        red.delete_style = "text".into();
+        let shown = |s: &Settings, st: &State| { let mut m = msg(100, "original", false); decorate(&mut m, s, st); m["content"].as_str().unwrap().contains("deleted") };
+        assert!(shown(&red, &st));
+        st.red = true;
+        assert!(!shown(&red, &st) && shown(&s, &st));
     }
     #[test]
     fn replies_that_were_not_loaded_are_asked_for_once() {

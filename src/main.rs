@@ -3,6 +3,8 @@ mod cave;
 mod codec;
 mod install;
 mod launch;
+mod logged;
+mod colors;
 mod draw;
 mod favorites;
 mod page;
@@ -65,13 +67,17 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     let cave = (cave.changes() > 0).then_some(cave);
     let mut add = |id: &str, r: &dyn Fn() -> Result<Vec<scan::Patch>>| if s.plugins.get(id) == Some(true) {
         let name = settings::info(id).map_or(id, |p| p.name).to_string();
-        match r() { Ok(x) => { report.push((name, Ok(x.len()))); p.extend(x) } Err(e) => { eprintln!("skipped: {e:#}"); report.push((name, Err(format!("{e:#}")))) } }
+        match r() { Ok(x) => { match report.last_mut() { Some((n, Ok(c))) if *n == name => *c += x.len(), _ => report.push((name, Ok(x.len()))) } p.extend(x) } Err(e) => { eprintln!("skipped: {e:#}"); report.push((name, Err(format!("{e:#}")))) } }
     };
     add("volume_booster", &|| pe.volume_patches(s.volume_multiplier));
     add("disable_call_idle", &|| pe.call_idle_patch());
     add("no_unblock_to_jump", &|| pe.unblock_to_jump_patch());
     add("no_f1", &|| pe.f1_patch());
     add("permission_free_will", &|| pe.permission_patches(s.free_will_lockout, s.free_will_onboarding));
+    add("force_owner_crown", &|| pe.crown_patch());
+    if s.show_timeouts { add("show_hidden_things", &|| pe.timeout_patch()) }
+    if s.show_invites_paused { add("show_hidden_things", &|| pe.invites_paused_patch()) }
+    if s.show_mod_view { add("show_hidden_things", &|| pe.mod_view_patch()) }
     add("color_sighted", &|| pe.status_patches());
     add("no_onboarding_delay", &|| pe.onboarding_patch());
     add("no_track", &|| pe.crash_report_patches());
@@ -93,7 +99,7 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, cave: Option<cave::Cave>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
-    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
+    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
@@ -111,8 +117,10 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let favorites = hook(s.plugins.favorite_emoji_first, "FavoriteEmojiFirst", favorites::find);
     let voice = hook(s.plugins.voice_download, "VoiceDownload", voice::find);
     let reacted = hook(s.plugins.who_reacted && reacted::wanted(), "WhoReacted", reacted::find);
+    let logged = hook(s.red_deletes(), "MessageLogger", logged::find);
+    let colors = hook(s.plugins.role_color_everywhere, "RoleColorEverywhere", colors::find);
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
-    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, video };
+    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, colors, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -151,6 +159,14 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             app.voice.store(hook(f.voice.take(), voice::ROOM)?.unwrap_or(0), Ordering::Relaxed);
             *app.reacted.lock().unwrap() = reacted::Shown::new(hook(f.reacted.take(), reacted::ROOM)?.unwrap_or(0));
             reacted::listen(&app, p.pid);
+            let mut marks = logged::Marks::new(hook(f.logged.take(), logged::ROOM)?.unwrap_or(0), p.pid);
+            marks.style(&s);
+            marks.add(app.st().deleted.keys());
+            app.st().red = marks.on();
+            *app.logged.lock().unwrap() = marks;
+            let colors = colors::Colors::new(hook(f.colors.take(), colors::ROOM)?.unwrap_or(0), p.pid);
+            colors.style(&s);
+            *app.colors.lock().unwrap() = colors;
             let room = f.room.as_ref().map(|r| (r, pop::room(tools::most(&s.plugins))));
             *app.icons.lock().unwrap() = launch::begin(&p, &f.patches, f.section.as_ref(), room, f.cave.as_ref())?;
             Ok(f)
@@ -174,6 +190,8 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         *app.icons.lock().unwrap() = None;
         install::settle(&root);
         eprintln!("Discord exited: {code}");
+        // An exception. Whatever it was, it shouldn't happen again because of us.
+        if code >= 0xc000_0000 { let mut s = app.settings.write().unwrap(); if s.play_safe() { eprintln!("Discord crashed: red deleted messages and role colours are off now"); s.save() } }
         args.clear();
         if again { last(&mut args); continue }
         // Discord was already open, and this one only told it what to do.
@@ -201,12 +219,12 @@ fn main() {
     win::attach_console();
     let r = match args.first().and_then(|a| a.to_str()) {
         Some("check") => find_client(&root).and_then(|e| {
-            let s = settings::Settings { plugins: settings::Plugins { no_track: true, loading_quotes: true, experiments: true, no_unblock_to_jump: true, permission_free_will: true, color_sighted: true, no_onboarding_delay: true, ..Default::default() }, ..Default::default() };
+            let s = settings::Settings { plugins: settings::Plugins { no_track: true, loading_quotes: true, experiments: true, no_unblock_to_jump: true, permission_free_will: true, force_owner_crown: true, show_hidden_things: true, color_sighted: true, no_onboarding_delay: true, ..Default::default() }, ..Default::default() };
             let (p, .., report) = patches(&e, &s, false)?;
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
             match video_module(&e) { Ok((n, p)) => println!("  video decoders: {} in {n}", p.len()), Err(e) => println!("  {e:#}") }
-            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find)] {
+            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("RoleColorEverywhere", colors::find)] {
                 match scan::Pe::open(&e).and_then(|pe| find(&pe)) { Ok(x) => println!("  {name}: {}", x.changes()), Err(e) => println!("  {e:#}") }
             }
             println!("  rollout experiments: {}", scan::Pe::open(&e)?.rollout_experiments().unwrap_or_default().join(", "));

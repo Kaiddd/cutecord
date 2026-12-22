@@ -1,6 +1,6 @@
 //! The loopback proxy between Discord and discord.com. Addresses carry a random key, so nothing else
 //! on this PC can use it. If anything here can't handle some traffic, that traffic passes unchanged.
-use crate::{codec::Codec, favorites, launch, reacted, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
+use crate::{codec::Codec, colors, favorites, launch, logged, reacted, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
 use anyhow::Result;
 use axum::{body::Body, extract::{ws::{self, WebSocket}, FromRequestParts, Request, State as Ax, WebSocketUpgrade}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}, Router};
 use bytes::Bytes;
@@ -38,6 +38,9 @@ pub struct App {
     pub voice: AtomicUsize,
     /// WhoReacted: what's in the memory shared with Discord.
     pub reacted: Mutex<reacted::Shown>,
+    /// MessageLogger: the deleted messages Discord draws in red.
+    pub logged: Mutex<logged::Marks>,
+    pub colors: Mutex<colors::Colors>,
     /// Discord's own font files, from the installed client.
     pub fonts: RwLock<Vec<Vec<u8>>>,
     /// The icons next to names, in Discord's memory.
@@ -59,7 +62,7 @@ impl App {
         Ok(Arc::new(Self {
             up: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), colors: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.
@@ -113,12 +116,17 @@ impl App {
         self.rt.spawn(async move { if let Err(e) = r.send().await { eprintln!("deleting a message failed: {}", e.without_url()) } });
     }
 
+    /// RoleColorEverywhere: mentions have the colours of this server.
+    fn on_screen(&self, g: Option<String>, st: &mut State) { st.screen = g.unwrap_or_default(); self.recolor(st) }
+    fn recolor(&self, st: &mut State) { self.colors.lock().unwrap_or_else(|e| e.into_inner()).update(st) }
+
     /// KeepCurrentChannel: remembers which channel is open.
     pub fn note_open(&self, ch: &str) {
         let mut st = self.st();
         if st.open.as_deref() == Some(ch) { return }
         st.open = Some(ch.into());
         let g = st.channel_guild.get(ch).cloned();
+        self.on_screen(g.clone(), &mut st);
         drop(st);
         if self.s().plugins.keep_current_channel { let _ = std::fs::write(crate::settings::dir().join("last-channel"), format!("{} {ch}", g.as_deref().unwrap_or("@me"))); }
     }
@@ -369,7 +377,9 @@ async fn api_response(app: &App, s: &Settings, method: &Method, segs: &[String],
     if let ["users", "@me", "settings-proto", "2"] = segs[..] { app.note_favorites(&v["settings"], method == Method::GET) }
     guarded("api", || {
         let mut st = app.st();
+        if let (["channels", ch, "messages"], &Method::GET) = (&segs[..], method) { st.screen = st.channel_guild.get(*ch).cloned().unwrap_or_default() }
         rewrite(&mut v, s, &mut st, None);
+        app.recolor(&mut st);
         match &segs[..] {
             ["users", id, "profile"] => badges::profile(&mut v, id),
             ["users", "@me", "settings-proto", ..] if s.plugins.volume_booster => volume::incoming(&mut v["settings"], &app.s().boosted_volumes),
@@ -461,7 +471,7 @@ fn client_frame(app: &App, text: &str) -> Option<String> {
         2 => { let c = v.get_mut("d")?.get_mut("client_state")?; c["guild_versions"] = json!({}); Some(v.to_string()) }
         14 | 36 | 37 => {
             let mut st = app.st();
-            if let Some((g, _)) = v["d"]["subscriptions"].as_object().and_then(|s| s.iter().find(|(_, x)| x["channels"].as_object().is_some_and(|c| !c.is_empty()))) { st.subscribed = Some(g.clone()) }
+            if let Some((g, _)) = v["d"]["subscriptions"].as_object().and_then(|s| s.iter().find(|(_, x)| x["channels"].as_object().is_some_and(|c| !c.is_empty()))) { st.subscribed = Some(g.clone()); app.on_screen(Some(g.clone()), &mut st) }
             channels::strip_hidden(v.get_mut("d")?, &st);
             Some(v.to_string())
         }
@@ -473,7 +483,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let (users, auth) = (std::mem::take(&mut st.users), std::mem::take(&mut st.auth));
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, shown: old.shown, auth, open: old.open, messages: old.messages, order: old.order, deleted: old.deleted, deleted_by_channel: old.deleted_by_channel, edits: old.edits, local: old.local, unknown_users: old.unknown_users, ..Default::default() };
+    *st = State { users, shown: old.shown, auth, open: old.open, red: old.red, messages: old.messages, order: old.order, deleted: old.deleted, deleted_by_channel: old.deleted_by_channel, edits: old.edits, local: old.local, unknown_users: old.unknown_users, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
@@ -516,8 +526,8 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
     {
         let d = &mut v["d"];
         match t.as_str() {
-            "READY" => ready(app, s, d, st),
-            "READY_SUPPLEMENTAL" => for g in d.list("guilds") { for x in g.list("voice_states") { st.note_voice(x) } },
+            "READY" => { ready(app, s, d, st); if s.plugins.role_color_everywhere { colors::merged(d, st) } }
+            "READY_SUPPLEMENTAL" => { for g in d.list("guilds") { for x in g.list("voice_states") { st.note_voice(x) } } if s.plugins.role_color_everywhere { colors::merged(d, st) } }
             "USER_SETTINGS_PROTO_UPDATE" if s.plugins.volume_booster => volume::incoming(&mut d["settings"]["proto"], &s.boosted_volumes),
             "GUILD_CREATE" => { st.note_guild(d); channels::guild(d, s, st) }
             "GUILD_UPDATE" => st.note_guild(d),
@@ -532,9 +542,10 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "THREAD_CREATE" => if let (Some(g), Some(id)) = (&gid, d.s("id")) { st.channel_guild.insert(id.into(), g.clone()); },
             "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => if let Some(g) = &gid {
                 if let (Some(x), Some(id)) = (st.guilds.get_mut(g), d["role"].s("id")) { x.roles.insert(id.into(), d["role"].clone()); }
+                st.recolor.insert((g.clone(), String::new()));
                 after = channels::refresh(g, s, st);
             },
-            "GUILD_ROLE_DELETE" => if let Some(g) = &gid { if let (Some(x), Some(id)) = (st.guilds.get_mut(g), d.s("role_id")) { x.roles.remove(id); } after = channels::refresh(g, s, st) },
+            "GUILD_ROLE_DELETE" => if let Some(g) = &gid { if let (Some(x), Some(id)) = (st.guilds.get_mut(g), d.s("role_id")) { x.roles.remove(id); } st.recolor.insert((g.clone(), String::new())); after = channels::refresh(g, s, st) },
             "GUILD_MEMBER_UPDATE" if d["user"].s("id") == Some(&st.me) => if let Some(g) = &gid { if let Some(x) = st.guilds.get_mut(g) { x.my_roles = role_ids(d) } after = channels::refresh(g, s, st) },
             "GUILD_MEMBER_LIST_UPDATE" => channels::member_list(d, st),
             "GUILD_EMOJIS_UPDATE" => if let Some(g) = &gid { for e in d.list("emojis") { if let Some(i) = e.s("id") { st.emojis.insert(i.into(), g.clone()); } } },
@@ -553,6 +564,8 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "MESSAGE_CREATE" => if let (Some(c), Some(u)) = (d.s("channel_id"), d["author"].s("id")) { channels::typing_stop(c, u, st) },
             "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" if s.plugins.message_logger => {
                 let (keep, gone) = messages::deleted(d, s, st);
+                // Before Discord draws them again.
+                app.logged.lock().unwrap().add(keep.iter().filter_map(|m| match &m["id"] { Value::String(i) => Some(i), _ => None }));
                 let seq = v["s"].clone();
                 let mut out: Vec<Value> = keep.into_iter().map(|mut m| { rewrite(&mut m, s, st, None); json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }) }).collect();
                 if !gone.is_empty() {
@@ -582,6 +595,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
         }
     }
     rewrite(&mut v["d"], s, st, gid.as_deref());
+    app.recolor(st);
     let mut out = vec![v];
     for mut a in after { a["s"] = Value::Null; out.push(a) }
     out
@@ -615,8 +629,9 @@ mod tests {
         assert_eq!(app.st().premium, 0);
         let m = json!({ "id": "9", "channel_id": "3", "content": "hey", "author": { "id": "2", "username": "bob" }, "mentions": [] });
         dispatch(&app, &s, json!({ "op": 0, "s": 2, "t": "MESSAGE_CREATE", "d": m }));
-        let r = dispatch(&app, &s, json!({ "op": 0, "s": 3, "t": "MESSAGE_DELETE", "d": { "id": "9", "channel_id": "3" } }));
-        assert!(r.len() == 1 && r[0]["t"] == "MESSAGE_UPDATE" && r[0]["s"] == 3 && r[0]["d"]["content"].as_str().unwrap().matches("deleted").count() == 1);
+        let gone = json!({ "op": 0, "s": 3, "t": "MESSAGE_DELETE", "d": { "id": "9", "channel_id": "3" } });
+        let r = dispatch(&app, &s, gone);
+        assert!(r.len() == 1 && r[0]["t"] == "MESSAGE_UPDATE" && r[0]["s"] == 3 && r[0]["d"]["content"].as_str().unwrap().starts_with("hey\n-# deleted <t:"));
         // A new session keeps the log.
         dispatch(&app, &s, json!({ "op": 0, "s": 1, "t": "READY", "d": { "user": { "id": "1", "username": "me" } } }));
         assert!(app.st().deleted.contains_key("9"));

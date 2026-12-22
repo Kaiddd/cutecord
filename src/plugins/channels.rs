@@ -1,4 +1,4 @@
-//! ShowHiddenChannels, MemberCount, TypingIndicator, ForceOwnerCrown, ShowHiddenThings.
+//! ShowHiddenChannels, MemberCount, TypingIndicator, ShowHiddenThings.
 use crate::{cave::{self, Icon}, settings::Settings, state::*};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};

@@ -30,7 +30,7 @@ plugins! {
     fake_nitro "FakeNitro" ["Emotes", "Chat"] true "Allows you to send fake emojis and stickers";
     favorite_emoji_first "FavoriteEmojiFirst" ["Emotes", "Customisation"] true restart "Puts your favorite emoji first in the emoji autocomplete.";
     fix_images_quality "FixImagesQuality" ["Media", "Appearance"] true "Improves quality of images by loading them at their original resolution";
-    force_owner_crown "ForceOwnerCrown" ["Roles", "Appearance", "Servers"] true "Force the owner crown next to usernames even if the server is large.";
+    force_owner_crown "ForceOwnerCrown" ["Roles", "Appearance", "Servers"] true restart "Force the owner crown next to usernames even if the server is large.";
     keep_current_channel "KeepCurrentChannel" ["Utility", "Organisation"] true "Attempt to navigate to the channel you were in before loading Discord.";
     loading_quotes "LoadingQuotes" ["Appearance", "Fun", "Customisation"] true restart "Replace Discords loading quotes with cuter ones";
     member_count "MemberCount" ["Servers", "Utility"] true "Shows the number of online members, total members, and users in voice channels on the server — in the member list.";
@@ -44,9 +44,10 @@ plugins! {
     permission_free_will "PermissionFreeWill" ["Servers", "Roles"] true restart "Disables the client-side restrictions that prevent editing channel permissions.";
     phoenix_access "PhoenixAccess" ["Client"] true restart "Opens the native client on accounts outside its rollout. Changes nothing if yours is in it.";
     platform_indicators "PlatformIndicators" ["Appearance"] true "Adds platform indicators (Desktop, Mobile, Web...) to users";
+    role_color_everywhere "RoleColorEverywhere" ["Roles", "Appearance"] false restart "Adds the top role color anywhere possible";
     server_info "ServerInfo" ["Servers", "Utility"] true "Allows you to view info about a server";
     show_hidden_channels "ShowHiddenChannels" ["Servers", "Utility"] true "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings.";
-    show_hidden_things "ShowHiddenThings" ["Servers", "Utility"] true "Displays hidden & moderator-only things regardless of permissions: who is timed out.";
+    show_hidden_things "ShowHiddenThings" ["Servers", "Utility"] true restart "Displays various hidden & moderator-only things regardless of permissions.";
     show_me_your_name "ShowMeYourName" ["Appearance", "Customisation"] true "Display usernames next to nicks, or no nicks at all";
     sort_friend_requests "SortFriendRequests" ["Friends", "Organisation"] true "Sorts friend requests by date of receipt";
     text_replace "TextReplace" ["Chat", "Customisation", "Utility"] true "Replace text in your messages.";
@@ -105,8 +106,10 @@ pub const OPTIONS: &[Opt] = &[
     opt("click_to_edit", "message_click_actions", "Enable Double Click To Edit", Kind::Switch, "Enable double click to edit"),
     opt("click_to_reply", "message_click_actions", "Enable Double Click To Reply", Kind::Switch, "Enable double click to reply"),
     opt("click_needs_modifier", "message_click_actions", "Require Modifier", Kind::Switch, "Only do double click actions when shift/ctrl is held"),
+    opt("delete_style", "message_logger", "Delete Style", Kind::Choice(&[("note", "Note below the message"), ("text", "Red text"), ("overlay", "Red overlay")]), "The style of deleted messages. The red ones are new: if Discord ever crashes with one, it goes back to the note."),
     opt("log_deletes", "message_logger", "Log Deletes", Kind::Switch, "Whether to log deleted messages"),
     opt("log_edits", "message_logger", "Log Edits", Kind::Switch, "Whether to log edited messages"),
+    opt("inline_edits", "message_logger", "Inline Edits", Kind::Switch, "Whether to display edit history as part of message content"),
     opt("logger_ignore_bots", "message_logger", "Ignore Bots", Kind::Switch, "Whether to ignore messages by bots"),
     opt("logger_ignore_self", "message_logger", "Ignore Self", Kind::Switch, "Whether to ignore messages by yourself"),
     opt("logger_ignore_users", "message_logger", "Ignore Users", Kind::Ids, "Comma-separated list of user IDs to ignore"),
@@ -118,9 +121,17 @@ pub const OPTIONS: &[Opt] = &[
     opt("reply_ping_users", "no_reply_mention", "User List", Kind::Ids, "List of user ids to allow or exempt pings for (separated by commas or spaces)"),
     opt("reply_ping_roles", "no_reply_mention", "Role List", Kind::Ids, "List of role ids to allow or exempt pings for (separated by commas or spaces)"),
     opt("reply_ping_listed", "no_reply_mention", "Should Ping Listed", Kind::Choice(&[("false", "Do not ping the listed users / roles"), ("true", "Only ping the listed users / roles")]), "Behaviour"),
+    opt("role_chat_mentions", "role_color_everywhere", "Chat Mentions", Kind::Switch, "Show role colors in chat mentions"),
+    opt("role_member_list", "role_color_everywhere", "Member List", Kind::Switch, "Show role colors in member list role headers"),
+    opt("role_voice_users", "role_color_everywhere", "Voice Users", Kind::Switch, "Show role colors in the voice chat user list"),
+    opt("role_reactors_list", "role_color_everywhere", "Reactors List", Kind::Switch, "Show role colors in the reactors list"),
+    opt("role_poll_results", "role_color_everywhere", "Poll Results", Kind::Switch, "Show role colors in the poll results"),
     opt("name_format", "show_me_your_name", "Mode", Kind::Choice(&[("{nick} ({username})", "Nickname (Username)"), ("{username} ({nick})", "Username (Nickname)"), ("{username}", "Username only")]), "How to display usernames and nicks"),
     opt("channel_filter", "show_hidden_channels", "Channel Filter", Kind::Choice(&[("all", "All hidden channels"), ("voice", "Only voice and stage channels"), ("voice_with_users", "Only voice and stage channels with users connected")]), "Which hidden channels to show. Other hidden channels only show their name and topic if Discord didn't hide them, but in voice channels you can still see who's connected."),
     opt("show_mode", "show_hidden_channels", "Show Mode", Kind::Choice(&[("lock", "Plain style with Lock Icon instead"), ("eye", "Muted style with hidden eye icon on the right")]), "The mode used to display hidden channels."),
+    opt("show_timeouts", "show_hidden_things", "Show Timeouts", Kind::Switch, "Show member timeout icons in chat."),
+    opt("show_invites_paused", "show_hidden_things", "Show Invites Paused", Kind::Switch, "Show the invites paused tooltip in the server list."),
+    opt("show_mod_view", "show_hidden_things", "Show Mod View", Kind::Switch, "Show the member mod view context menu item in all servers."),
     opt("text_replace", "text_replace", "Rules", Kind::Rules, "Find, what to put instead, and the text a message must contain for the rule to apply (optional)"),
     opt("raw_in_message_menu", "view_raw", "Message Context Menu", Kind::Switch, "Show in message context menu"),
     opt("raw_sort", "view_raw", "Sort Keys", Kind::Switch, "Alphabetically sort the keys of the raw data."),
@@ -155,8 +166,18 @@ pub struct Settings {
     pub typing_by_blocked_users: bool,
     pub original_images_in_chat: bool,
     pub voice_activity: bool,
+    pub role_chat_mentions: bool,
+    pub role_member_list: bool,
+    pub role_voice_users: bool,
+    pub role_reactors_list: bool,
+    pub role_poll_results: bool,
+    pub show_timeouts: bool,
+    pub show_invites_paused: bool,
+    pub show_mod_view: bool,
+    pub delete_style: String,
     pub log_deletes: bool,
     pub log_edits: bool,
+    pub inline_edits: bool,
     pub logger_ignore_bots: bool,
     pub logger_ignore_self: bool,
     pub logger_ignore_users: Vec<String>,
@@ -205,7 +226,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, log_deletes: true, log_edits: true, logger_ignore_bots: false, logger_ignore_self: false,
+            plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "note".into(), log_deletes: true, log_edits: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
             channel_filter: "all".into(), show_mode: "lock".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
@@ -256,11 +277,21 @@ impl Settings {
     pub fn needs_restart(&self, then: &Self) -> bool {
         PLUGINS.iter().any(|p| p.restart && self.plugins.get(p.id) != then.plugins.get(p.id)) || self.at_start() != then.at_start()
     }
+    /// MessageLogger: whether deleted messages are drawn in red, which needs code in Discord.
+    pub fn red_deletes(&self) -> bool { self.plugins.message_logger && self.delete_style != "note" }
+    /// After Discord crashed: turns off what draws inside of it and is newest. Returns whether anything was on.
+    pub fn play_safe(&mut self) -> bool {
+        let on = self.red_deletes() || self.plugins.role_color_everywhere;
+        if self.red_deletes() { self.delete_style = "note".into() }
+        self.plugins.role_color_everywhere = false;
+        on
+    }
     /// Options that only matter when Discord starts, as text. Those of plugins that are off don't count.
     pub fn at_start(&self) -> String {
         let p = &self.plugins;
         let q = p.loading_quotes.then_some((self.loading_preset_quotes, self.loading_discord_quotes, &self.loading_quotes));
-        format!("{q:?} {:?} {:?}", p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier))
+        format!("{q:?} {} {:?} {:?} {:?}", self.red_deletes(), p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier),
+            p.show_hidden_things.then_some((self.show_timeouts, self.show_invites_paused, self.show_mod_view)))
     }
     /// Replaces everything with a file made by Export.
     pub fn import(text: &str) -> anyhow::Result<Self> {
@@ -322,9 +353,16 @@ mod tests {
     #[test]
     fn plugins_are_sorted_and_described() { for w in PLUGINS.windows(2) { assert!(w[0].name.to_lowercase() < w[1].name.to_lowercase(), "{}", w[1].name) } }
     #[test]
+    fn a_crash_turns_off_the_newest_drawing() {
+        let mut s = Settings::default();
+        assert!(!s.play_safe());
+        (s.delete_style, s.plugins.role_color_everywhere) = ("text".into(), true);
+        assert!(s.needs_restart(&Settings::default()) && s.play_safe() && !s.red_deletes() && !s.plugins.role_color_everywhere && !s.needs_restart(&Settings::default()));
+    }
+    #[test]
     fn restart_only_when_it_matters() {
         let (a, mut b) = (Settings::default(), Settings::default());
-        b.plugins.message_logger = false;
+        b.plugins.valid_user = false;
         assert!(!b.needs_restart(&a));
         b.free_will_lockout = false;
         assert!(b.needs_restart(&a));

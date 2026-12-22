@@ -65,11 +65,11 @@ pub fn message(b: &mut Value, channel: &str, editing: bool, s: &Settings, st: &S
     }
 }
 
-/// NoReplyMention's role list needs to know who has which roles.
+/// NoReplyMention's role list and RoleColorEverywhere need to know who has which roles.
 pub fn note_roles(v: &Value, guild: Option<&str>, st: &mut State) {
     let Some(g) = guild else { return };
-    let (m, who) = if let (Some(m), Some(u)) = (v.get("member"), v["author"].s("id")) { (m, u) } else if let Some(u) = v["user"].s("id") { (v, u) } else { return };
-    if m["roles"].is_array() { st.member_roles.insert((g.into(), who.into()), crate::state::role_ids(m)); }
+    let (m, who) = if let (Some(m), Some(u)) = (v.get("member"), v["author"].s("id")) { (m, u) } else if let Some(u) = v["user"].s("id") { (v, u) } else if let (Some(m), Some(u)) = (v.get("member"), v.s("id")) { (m, u) } else { return };
+    st.note_roles(g, who, m);
 }
 
 /// A link the way FakeNitro writes it, set apart from the text around it.
