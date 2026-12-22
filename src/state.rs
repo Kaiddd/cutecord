@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 /// The id cutecord's own commands, messages and the server-info channel author use.
 pub const APP_ID: &str = "1000000000000000001";
 pub const VIEW_CHANNEL: u64 = 1 << 10;
+pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const EXTERNAL_EMOJIS: u64 = 1 << 18;
 pub const EXTERNAL_STICKERS: u64 = 1 << 37;
 const ADMINISTRATOR: u64 = 1 << 3;
@@ -110,6 +111,8 @@ pub struct State {
     pub presences: HashMap<(String, String), Value>,
     pub emojis: HashMap<String, String>,
     pub stickers: HashMap<String, Sticker>,
+    /// (server, user) -> roles, as far as seen.
+    pub member_roles: HashMap<(String, String), Vec<String>>,
     pub messages: HashMap<String, Cached>,
     pub order: VecDeque<String>,
     /// message id -> when it was deleted

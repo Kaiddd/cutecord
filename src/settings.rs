@@ -96,6 +96,7 @@ pub const OPTIONS: &[Opt] = &[
     opt("click_to_delete", "message_click_actions", "Enable Delete On Click", Kind::Switch, "Enable delete on click while holding backspace"),
     opt("click_to_edit", "message_click_actions", "Enable Double Click To Edit", Kind::Switch, "Enable double click to edit"),
     opt("click_to_reply", "message_click_actions", "Enable Double Click To Reply", Kind::Switch, "Enable double click to reply"),
+    opt("click_needs_modifier", "message_click_actions", "Require Modifier", Kind::Switch, "Only do double click actions when shift/ctrl is held"),
     opt("log_deletes", "message_logger", "Log Deletes", Kind::Switch, "Whether to log deleted messages"),
     opt("log_edits", "message_logger", "Log Edits", Kind::Switch, "Whether to log edited messages"),
     opt("logger_ignore_bots", "message_logger", "Ignore Bots", Kind::Switch, "Whether to ignore messages by bots"),
@@ -103,7 +104,9 @@ pub const OPTIONS: &[Opt] = &[
     opt("logger_ignore_users", "message_logger", "Ignore Users", Kind::Ids, "Comma-separated list of user IDs to ignore"),
     opt("logger_ignore_channels", "message_logger", "Ignore Channels", Kind::Ids, "Comma-separated list of channel IDs to ignore"),
     opt("logger_ignore_servers", "message_logger", "Ignore Servers", Kind::Ids, "Comma-separated list of server IDs to ignore"),
-    opt("reply_ping_users", "no_reply_mention", "User List", Kind::Ids, "User IDs that replies may still ping, separated by commas"),
+    opt("reply_ping_users", "no_reply_mention", "User List", Kind::Ids, "List of user ids to allow or exempt pings for (separated by commas or spaces)"),
+    opt("reply_ping_roles", "no_reply_mention", "Role List", Kind::Ids, "List of role ids to allow or exempt pings for (separated by commas or spaces)"),
+    opt("reply_ping_listed", "no_reply_mention", "Should Ping Listed", Kind::Choice(&[("false", "Do not ping the listed users / roles"), ("true", "Only ping the listed users / roles")]), "Behaviour"),
     opt("name_format", "show_me_your_name", "Mode", Kind::Choice(&[("{nick} ({username})", "Nickname (Username)"), ("{username} ({nick})", "Username (Nickname)"), ("{username}", "Username only")]), "How to display usernames and nicks"),
     opt("text_replace", "text_replace", "Rules", Kind::Rules, "Find, what to put instead, and the text a message must contain for the rule to apply (optional)"),
     opt("icon_format", "view_icons", "Format", Kind::Choice(&[("webp", "webp"), ("png", "png"), ("jpg", "jpg")]), "Choose the image format to use for non-animated images. Animated images will always use .webp"),
@@ -132,8 +135,11 @@ pub struct Settings {
     pub click_to_delete: bool,
     pub click_to_edit: bool,
     pub click_to_reply: bool,
-    /// User ids that replies may still ping.
+    pub click_needs_modifier: bool,
+    /// Who replies may still ping, or, with `reply_ping_listed` off, may not.
     pub reply_ping_users: Vec<String>,
+    pub reply_ping_roles: Vec<String>,
+    pub reply_ping_listed: bool,
     pub fake_nitro_emojis: bool,
     pub fake_nitro_stickers: bool,
     pub fake_nitro_emoji_size: u32,
@@ -164,9 +170,9 @@ impl Default for Settings {
         Self {
             plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, log_deletes: true, log_edits: true, logger_ignore_bots: false, logger_ignore_self: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
-            click_to_delete: true, click_to_edit: true, click_to_reply: true, fake_nitro_emojis: true, fake_nitro_stickers: true,
+            click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
             fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
-            reply_ping_users: vec![], fake_nitro_emoji_size: 48, text_replace: vec![], icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_quotes: q.map(Into::into).into(), boosted_volumes: Default::default(),
+            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, fake_nitro_emoji_size: 48, text_replace: vec![], icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_quotes: q.map(Into::into).into(), boosted_volumes: Default::default(),
         }
     }
 }

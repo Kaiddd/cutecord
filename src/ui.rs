@@ -12,14 +12,14 @@ const SHOW: u32 = WM_APP + 2;
 const SHOW_LAST: u32 = SHOW + crate::sidebar::ENTRIES.len() as u32 - 1;
 
 /// `down`: a button was pressed, not let go.
-struct Click { at: POINT, when: Instant, backspace: bool, down: bool }
+struct Click { at: POINT, when: Instant, backspace: bool, modifier: bool, down: bool }
 
 thread_local! { static CLICKS: RefCell<Option<(Sender<Click>, isize)>> = const { RefCell::new(None) }; }
 
 extern "system" fn on_event(_: HWINEVENTHOOK, e: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
     if e == EVENT_SYSTEM_CAPTUREEND || e == EVENT_SYSTEM_CAPTURESTART {
         let at = crate::win::cursor();
-        CLICKS.with(|c| if let Some((tx, _)) = &*c.borrow() { let _ = tx.send(Click { at: POINT { x: at.0, y: at.1 }, when: Instant::now(), backspace: at.2, down: e == EVENT_SYSTEM_CAPTURESTART }); });
+        CLICKS.with(|c| if let Some((tx, _)) = &*c.borrow() { let _ = tx.send(Click { at: POINT { x: at.0, y: at.1 }, when: Instant::now(), backspace: at.2, modifier: unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 || GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 }, down: e == EVENT_SYSTEM_CAPTURESTART }); });
     } else if obj == OBJID_WINDOW.0 && CLICKS.with(|c| c.borrow().as_ref().is_some_and(|c| c.1 == h.0 as isize)) { page::with(|p| p.follow()); pop::follow(); }
 }
 
@@ -256,7 +256,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                     if app.s().plugins.message_click_actions && shown.is_none() && menus.shown.is_none() {
                         let double = last.as_ref().is_some_and(|l| c.when - l.when < Duration::from_millis(GetDoubleClickTime() as u64) && (c.at.x - l.at.x).abs() < 5 && (c.at.y - l.at.y).abs() < 5);
                         if double || c.backspace {
-                            if let Some((e, ch, id)) = t.message(c.at) { let s = app.s(); if c.backspace { if s.click_to_delete { app.delete_message(&ch, &id) } } else if app.can_answer(&id) && if app.is_mine(&id) { s.click_to_edit } else { s.click_to_reply } { t.press_main_action(&e); } }
+                            if let Some((e, ch, id)) = t.message(c.at) { let s = app.s(); if c.backspace { if s.click_to_delete { app.delete_message(&ch, &id) } } else if (c.modifier || !s.click_needs_modifier) && app.can_answer(&ch, &id) && if app.is_mine(&id) { s.click_to_edit } else { s.click_to_reply } { t.press_main_action(&e); } }
                         }
                         last = (!double).then_some(c);
                     }

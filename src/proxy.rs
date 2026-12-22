@@ -68,7 +68,7 @@ impl App {
 
     /// Whether a message is a real one that can be replied to or edited.
     pub fn is_mine(&self, id: &str) -> bool { let st = self.st(); st.messages.get(id).and_then(|m| m.msg["author"].s("id")) == Some(&st.me) }
-    pub fn can_answer(&self, id: &str) -> bool { let st = self.st(); !st.local.contains_key(id) && !st.deleted.contains_key(id) }
+    pub fn can_answer(&self, ch: &str, id: &str) -> bool { let st = self.st(); st.can(ch, SEND_MESSAGES) && !st.local.contains_key(id) && !st.deleted.contains_key(id) }
 
     /// MessageClickActions: only messages you may delete, exactly like Discord's own button.
     pub fn delete_message(self: &Arc<Self>, ch: &str, id: &str) {

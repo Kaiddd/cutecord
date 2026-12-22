@@ -20,6 +20,7 @@ pub fn rewrite(v: &mut Value, s: &Settings, st: &mut State, guild: Option<&str>)
             if messages::is_message(v) { messages::incoming(v, s, st) }
             people::names(v, s, st);
             people::seen(v, st);
+            if s.plugins.no_reply_mention { outgoing::note_roles(v, guild, st) }
             people::presence(v, s, st);
             if s.plugins.fix_images_quality { messages::picture(v, s) }
             if let Some(o) = v.as_object_mut() { for (_, x) in o.iter_mut() { if x.is_object() || x.is_array() { rewrite(x, s, st, guild) } } }

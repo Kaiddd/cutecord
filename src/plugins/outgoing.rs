@@ -56,11 +56,20 @@ pub fn message(b: &mut Value, channel: &str, editing: bool, s: &Settings, st: &S
     if s.plugins.fake_nitro && s.fake_nitro_emojis { nitro(b, channel, s, st) }
     if s.plugins.no_reply_mention && !editing && b.get("message_reference").and_then(|r| r.s("message_id")).is_some() && b["message_reference"]["type"].as_u64().unwrap_or(0) == 0 {
         let to = b["message_reference"].s("message_id").and_then(|m| st.messages.get(m)).and_then(|m| m.msg["author"].s("id")).unwrap_or("");
-        if !s.reply_ping_users.iter().any(|u| u == to) {
+        let roles = st.channel_guild.get(channel).and_then(|g| st.member_roles.get(&(g.clone(), to.into())));
+        let listed = s.reply_ping_users.iter().any(|u| u == to) || roles.is_some_and(|r| r.iter().any(|r| s.reply_ping_roles.contains(r)));
+        if listed != s.reply_ping_listed {
             if !b["allowed_mentions"].is_object() { b["allowed_mentions"] = json!({ "parse": ["users", "roles", "everyone"] }) }
             b["allowed_mentions"]["replied_user"] = false.into();
         }
     }
+}
+
+/// NoReplyMention's role list needs to know who has which roles.
+pub fn note_roles(v: &Value, guild: Option<&str>, st: &mut State) {
+    let Some(g) = guild else { return };
+    let (m, who) = if let (Some(m), Some(u)) = (v.get("member"), v["author"].s("id")) { (m, u) } else if let Some(u) = v["user"].s("id") { (v, u) } else { return };
+    if m["roles"].is_array() { st.member_roles.insert((g.into(), who.into()), crate::state::role_ids(m)); }
 }
 
 /// A link the way FakeNitro writes it, set apart from the text around it.
@@ -155,10 +164,19 @@ mod tests {
         message(&mut fwd, "2", false, &s, &st);
         assert!(fwd.get("allowed_mentions").is_none());
         st.cache_message(&json!({ "id": "1", "channel_id": "2", "content": "", "author": { "id": "77" } }));
+        let pings = |s: &Settings, st: &State| { let mut b = reply.clone(); message(&mut b, "2", false, s, st); b.get("allowed_mentions").is_none() };
         s.reply_ping_users = vec!["77".into()];
-        let mut b = reply;
-        message(&mut b, "2", false, &s, &st);
-        assert!(b.get("allowed_mentions").is_none());
+        assert!(pings(&s, &st));
+        s.reply_ping_listed = false;
+        assert!(!pings(&s, &st));
+        s.reply_ping_users = vec!["78".into()];
+        assert!(pings(&s, &st));
+        // By role, in the server the message is in.
+        (s.reply_ping_roles, s.reply_ping_listed) = (vec!["5".into()], true);
+        st.channel_guild.insert("2".into(), "g".into());
+        assert!(!pings(&s, &st));
+        crate::plugins::rewrite(&mut json!({ "guild_id": "g", "members": [{ "user": { "id": "77" }, "roles": ["4", "5"] }] }), &s, &mut st, None);
+        assert!(pings(&s, &st));
     }
     #[test]
     fn emoji_links_only_where_needed() {
