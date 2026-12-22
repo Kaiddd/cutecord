@@ -188,6 +188,19 @@ fn is_tracking(parts: &[&str]) -> bool {
     matches!(parts, ["science"] | ["metrics", ..] | ["track"] | ["error-reporting-proxy", ..] | ["debug-logs", ..] | [.., "client-logs"])
 }
 
+/// What's left of a report with only the events Discord's badges count, if anything.
+fn badge_events(body: &[u8]) -> Option<Vec<u8>> {
+    let mut b: Value = serde_json::from_slice(body).ok()?;
+    let l = b.get_mut("events")?.as_array_mut()?;
+    l.retain(|e| match e.s("type") {
+        Some("launch_game" | "running_game_heartbeat") => true,
+        Some("media_session_joined" | "video_stream_started" | "video_stream_ended") => e["properties"].s("context") == Some("stream") && e["properties"].s("participant_type") != Some("receiver"),
+        _ => false,
+    });
+    if l.is_empty() { return None }
+    serde_json::to_vec(&b).ok()
+}
+
 fn copy_headers(h: &HeaderMap, body_changed: bool) -> HeaderMap {
     let mut o = h.clone();
     for k in ["host", "connection", "content-length", "transfer-encoding", "keep-alive", "upgrade", "te", "accept-encoding"] { o.remove(k); }
@@ -206,7 +219,8 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
     let segs: Vec<&str> = rest.split('/').filter(|x| !x.is_empty()).skip_while(|x| *x == "api").collect();
     let segs = match segs.split_first() { Some((v, r)) if v.starts_with('v') && v[1..].bytes().all(|b| b.is_ascii_digit()) => r, _ => &segs[..] };
     let method = parts.method.clone();
-    if s.plugins.no_track && is_tracking(segs) { return Ok(no_content()) }
+    let badges = s.plugins.no_track && s.allow_badge_tracking && segs == ["science"];
+    if s.plugins.no_track && is_tracking(segs) && !badges { return Ok(no_content()) }
 
     if parts.headers.contains_key(header::AUTHORIZATION) {
         app.st().auth = parts.headers.iter().filter(|(k, _)| matches!(k.as_str(), "authorization" | "user-agent" | "x-super-properties" | "x-discord-locale" | "x-discord-timezone" | "accept-language"))
@@ -233,6 +247,7 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
 
     let mut bytes = axum::body::to_bytes(body, 1 << 30).await?;
     let mut changed = false;
+    if badges { let Some(b) = badge_events(&bytes) else { return Ok(no_content()) }; bytes = b.into(); changed = true }
     if let (["users", "@me", "settings-proto", "2"], &Method::PATCH) = (segs, &method) { if let Ok(b) = serde_json::from_slice::<Value>(&bytes) { app.note_favorites(&b["settings"], false) } }
     match segs {
         ["channels", ch, "messages"] | ["channels", ch, "messages", _] if method == Method::POST || method == Method::PATCH => {
@@ -532,6 +547,15 @@ mod tests {
     fn tracking_is_recognised_under_any_version() {
         for p in ["science", "metrics/v2", "metrics", "debug-logs/x"] { assert!(is_tracking(&p.split('/').collect::<Vec<_>>()), "{p}") }
         for p in ["users/@me", "channels/1/messages", "channels/1/science"] { assert!(!is_tracking(&p.split('/').collect::<Vec<_>>()), "{p}") }
+    }
+    #[test]
+    fn only_badge_events_pass() {
+        let ev = |t: &str, p: Value| json!({ "type": t, "properties": p });
+        let (game, sent) = (ev("launch_game", json!({})), ev("video_stream_ended", json!({ "context": "stream", "participant_type": "streamer" })));
+        let b = json!({ "token": "t", "events": [ev("channel_opened", json!({})), game, sent, ev("video_stream_ended", json!({ "context": "stream", "participant_type": "receiver" })), ev("media_session_joined", json!({ "context": "default" }))] });
+        let out: Value = serde_json::from_slice(&badge_events(b.to_string().as_bytes()).unwrap()).unwrap();
+        assert_eq!(out, json!({ "token": "t", "events": [game, sent] }));
+        assert!(badge_events(br#"{"events":[{"type":"channel_opened"}]}"#).is_none() && badge_events(b"\x1f\x8b").is_none());
     }
     #[tokio::test]
     async fn ready_and_delete_flow() {

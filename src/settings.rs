@@ -107,6 +107,7 @@ pub const OPTIONS: &[Opt] = &[
     opt("logger_ignore_users", "message_logger", "Ignore Users", Kind::Ids, "Comma-separated list of user IDs to ignore"),
     opt("logger_ignore_channels", "message_logger", "Ignore Channels", Kind::Ids, "Comma-separated list of channel IDs to ignore"),
     opt("logger_ignore_servers", "message_logger", "Ignore Servers", Kind::Ids, "Comma-separated list of server IDs to ignore"),
+    opt("allow_badge_tracking", "no_track", "Allow Badge Tracking", Kind::Switch, "Still send the events needed for badges to track your progress (eg: hours played, hours streamed)"),
     opt("free_will_lockout", "permission_free_will", "Lockout", Kind::Switch, "Bypass the permission lockout prevention (\"Pretty sure you don't want to do this\")"),
     opt("free_will_onboarding", "permission_free_will", "Onboarding", Kind::Switch, "Bypass the onboarding requirements (\"Making this change will make your server incompatible [...]\")"),
     opt("reply_ping_users", "no_reply_mention", "User List", Kind::Ids, "List of user ids to allow or exempt pings for (separated by commas or spaces)"),
@@ -178,6 +179,8 @@ pub struct Settings {
     pub loading_preset_quotes: bool,
     pub loading_discord_quotes: bool,
     pub loading_quotes: Vec<String>,
+    /// On in Vencord. Off here until somebody asks for it, since it sends something again.
+    pub allow_badge_tracking: bool,
     pub free_will_lockout: bool,
     pub free_will_onboarding: bool,
     pub volume_multiplier: f32,
@@ -192,7 +195,7 @@ impl Default for Settings {
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
             fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
-            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, fake_nitro_emoji_size: 48, text_replace: vec![], raw_in_message_menu: true, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., boosted_volumes: Default::default(),
+            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, fake_nitro_emoji_size: 48, text_replace: vec![], raw_in_message_menu: true, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], allow_badge_tracking: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., boosted_volumes: Default::default(),
         }
     }
 }
