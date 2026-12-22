@@ -284,6 +284,9 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
     }
 }
 
+/// Whether something that isn't a command is for Discord.
+fn starts(a: &str) -> bool { a.starts_with("discord:") }
+
 fn main() {
     if install::stand_in() { return }
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -312,6 +315,8 @@ fn main() {
             let (root, args) = (PathBuf::from(&args[1]), args[2..].to_vec());
             run(root.clone(), args.clone()).or_else(|e| { eprintln!("starting Discord without cutecord: {e:#}"); launch::plain(&root, &install::launcher(&root)?, &args) })
         }
+        // Starting Discord by accident is worse than not starting it.
+        Some(a) if !starts(a) => { println!("cutecord [check | install | uninstall]\nWithout any of these, or with a discord:// link, it starts Discord."); Ok(()) }
         _ => run(root, args),
     };
     if let Err(e) = r {
@@ -324,6 +329,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unknown_words_do_not_start_discord() { assert_eq!(["--help", "-h", "instal", "", "discord://-/channels/@me"].map(starts), [false, false, false, false, true]) }
     /// Needs a real client: `CUTECORD_TEST_EXE=...\Discord.exe cargo test`.
     #[test]
     fn nothing_is_changed_twice() {
