@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::{sync::{atomic::Ordering, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Do { Raw, CopyFile, WhoReacted, SaveVoice, Edit, Highlight, Forget, ForgetAll, CopyUrl, Avatar, ServerAvatar, Decoration, Banner, ServerInfo }
+pub enum Do { Raw, CopyFile, WhoReacted, SaveVoice, Edit, Highlight, History, Forget, ForgetAll, CopyUrl, Avatar, ServerAvatar, Decoration, Banner, ServerInfo }
 
 impl Do {
     /// Icon and name. Only message menus have icons in Discord.
@@ -20,6 +20,7 @@ impl Do {
             Do::SaveVoice => ("\u{E896}", "Download Voice Message"),
             Do::Edit => ("\u{E70F}", "Edit Locally"),
             Do::Highlight => ("\u{E7B3}", "Toggle Deleted Highlight"),
+            Do::History => ("\u{E8BC}", "Message Edit History"),
             Do::Forget => ("\u{E81C}", "Clear Message History"),
             Do::ForgetAll => ("\u{E81C}", "Clear Message Log"),
             Do::CopyUrl => ("\u{E71B}", "Copy User URL"),
@@ -144,7 +145,7 @@ pub fn most(s: &crate::settings::Settings) -> usize {
     let p = &s.plugins;
     let n = |l: &[(bool, usize)]| l.iter().filter(|e| e.0).map(|e| e.1).sum::<usize>();
     // A message has text or a voice message, hardly ever a file of each.
-    let message = n(&[(p.copy_file_contents || p.voice_download, 1), (p.who_reacted, 1), (p.view_raw, 1), (p.edit_messages, 1), (p.message_logger, 1), (s.red_deletes(), 1)]);
+    let message = n(&[(p.copy_file_contents || p.voice_download, 1), (p.who_reacted, 1), (p.view_raw, 1), (p.edit_messages, 1), (p.message_logger, 2), (s.red_deletes(), 1)]);
     let user = n(&[(p.view_icons, 4), (p.copy_user_urls, 1), (p.view_raw, 1)]);
     message.max(user).max(n(&[(p.server_info, 1), (p.view_icons, 2), (p.view_raw, 1)]))
 }
@@ -158,7 +159,7 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
             let Some(m) = st.messages.get(id).map(|c| &c.msg) else { return vec![] };
             vec![(p.copy_file_contents && text_file(m).is_some(), Do::CopyFile), (p.voice_download && app.voice.load(Ordering::Relaxed) == 0 && voice_file(m).is_some(), Do::SaveVoice), (p.who_reacted && app.reacted.lock().unwrap().at == 0 && !m.list("reactions").is_empty(), Do::WhoReacted),
                 (p.view_raw && s.raw_in_message_menu, Do::Raw), (p.edit_messages && m["author"].s("id") != Some(&st.me) && !st.local.contains_key(id), Do::Edit),
-                (st.red && s.red_deletes() && st.deleted.contains_key(id), Do::Highlight), (st.has_history(id), Do::Forget)]
+                (st.red && s.red_deletes() && st.deleted.contains_key(id), Do::Highlight), (st.edits.contains_key(id), Do::History), (st.has_history(id), Do::Forget)]
         }
         Target::User(id) => {
             let u = st.users.get(id);
@@ -207,6 +208,7 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
                 input: Some((channel.clone(), id.clone(), fake.map(String::as_str).or(m.msg.s("content")).unwrap_or("").into())), ..Default::default() })
         }
         (Do::Highlight, Target::Message { channel, id }) => { app.toggle_highlight(channel, id); Show::Nothing }
+        (Do::History, Target::Message { id, .. }) => history(&app.st(), id).map_or_else(|| say("This message isn't loaded anymore"), Show::Dialog),
         (Do::Forget, Target::Message { channel, id }) => { app.forget_message(channel, id); Show::Nothing }
         (Do::ForgetAll, Target::Channel(id)) => { app.forget_channel(id); Show::Nothing }
         (_, Target::Message { channel, id }) => {
@@ -215,6 +217,18 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
         }
         _ => Show::Nothing,
     }
+}
+
+/// MessageLogger: everything a message said, each under the time it was written.
+fn history(st: &State, id: &str) -> Option<Dialog> {
+    let m = &st.messages.get(id)?.msg;
+    let old: Vec<Old> = st.edits.get(id).cloned().unwrap_or_default();
+    let time = |t: &str| secs_from_iso(t).map_or("Unknown".into(), crate::server::ago);
+    let mut tabs: Vec<(String, Vec<Block>)> = old.iter().map(|o| (&o.at[..], &o.text[..])).chain([(written(m), m.s("content").unwrap_or(""))]).map(|(at, t)| (time(at), vec![Block::Said(t.into())])).collect();
+    // It was edited before anything was logged.
+    let (first, sent) = (old.first().map_or(written(m), |o| &o.at), m.s("timestamp").unwrap_or(""));
+    if secs_from_iso(first) != secs_from_iso(sent) { tabs.insert(0, (time(sent), vec![Block::Text("This edit state was not logged so it can't be displayed.".into())])) }
+    Some(Dialog { title: "Message Edit History".into(), width: 800., tab: tabs.len() - 1, tabs, ..Default::default() })
 }
 
 pub fn told(r: Result<String, String>) -> Show { match r { Ok(t) => Show::Toast(t), Err(t) => Show::Sorry(t) } }
@@ -415,9 +429,28 @@ mod tests {
         st.screen = "9".into();
         let list = vec![n(Role::Row, "", "general, unread", 0, 0, 200, 30), n(Role::Text, "", "general", 30, 5, 80, 20), n(Role::Row, "", "memes", 0, 30, 200, 30), n(Role::Text, "", "memes", 30, 35, 80, 20)];
         assert_eq!(target(Of::Channel, &list, (50, 10), &st), None);
-        st.edits.insert("77".into(), vec!["before".into()]);
+        st.edits.insert("77".into(), vec![Old::default()]);
         assert_eq!(target(Of::Channel, &list, (50, 10), &st), Some(Target::Channel("5".into())));
         assert_eq!(target(Of::Channel, &list, (50, 40), &st), None);
+    }
+    #[test]
+    fn everything_a_message_said() {
+        let mut st = State::default();
+        let names = |st: &State| { let d = history(st, "1").unwrap(); let t: Vec<String> = d.tabs.iter().map(|(_, b)| match &b[..] { [Block::Said(t)] => t.clone(), _ => "-".into() }).collect(); (t, d.tab, d.tabs[0].0.clone()) };
+        assert!(history(&st, "1").is_none());
+        let s = Settings::default();
+        let mut see = |text: &str, edited: Value| crate::plugins::rewrite(&mut json!({ "id": "1", "channel_id": "9", "author": { "id": "2" }, "content": text, "timestamp": "2026-01-02T12:00:00.123000+00:00", "edited_timestamp": edited }), &s, &mut st, None);
+        see("a", Value::Null);
+        see("b", "2026-01-03T12:00:00+00:00".into());
+        see("c", "2026-01-04T12:00:00+00:00".into());
+        assert_eq!(st.edits["1"].iter().map(|o| &o.at[8..10]).collect::<Vec<_>>(), ["02", "03"]);
+        let day = |d: &str| crate::server::ago(secs_from_iso(&format!("2026-01-{d}T12:00:00")).unwrap());
+        assert_eq!(names(&st), (["a", "b", "c"].map(String::from).to_vec(), 2, day("02")));
+        // What it said first wasn't seen.
+        st.edits.get_mut("1").unwrap().remove(0);
+        assert_eq!(names(&st), (["-", "b", "c"].map(String::from).to_vec(), 2, day("02")));
+        st.edits.clear();
+        assert_eq!(names(&st), (["-", "c"].map(String::from).to_vec(), 1, day("02")));
     }
     #[test]
     fn avatars_of_one_server() {

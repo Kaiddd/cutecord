@@ -19,7 +19,8 @@ pub enum Answer { No, Yes, Always }
 pub type Asker = Arc<Mutex<Option<tokio::sync::oneshot::Sender<Answer>>>>;
 #[derive(Clone)]
 pub enum Block { /// The dialog's text field.
-    Input, Heading(String), Text(String), Code(String), /// Picture and name.
+    Input, Heading(String), Text(String), /// Like a message.
+    Said(String), Code(String), /// Picture and name.
     People(Vec<(Option<usize>, String)>),
     /// Picture n across the dialog. / Name, value and a picture before it, three in a row. / Rows of picture, name and username.
     Banner(usize), Info(Vec<(String, String, Option<usize>)>), Users(Vec<(Option<usize>, String, String)>) }
@@ -319,6 +320,7 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
         for (n, (name, _)) in c.tabs.iter().enumerate() {
             let on = n == c.tab;
             let (l, tw, h) = d.text(name, 16., 500, 300., 1)?;
+            if tx > x && tx + tw > x + cw { (tx, y) = (x, y + h + 20.) }
             it.push(item(Shape::Text(if on { Ink::Text } else { Ink::Muted }), None, Some(l), tx, y, tw, h));
             if on { it.push(item(Shape::Mark, None, None, tx, y + h + 10., tw, 2.)) }
             it.push(item(Shape::Hit, Some(Act::Tab(n)), None, tx - 12., y - 8., tw + 24., h + 20.));
@@ -330,6 +332,7 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
                 Block::Input => { it.push(item(Shape::Field(Key::Message), Some(Act::Edit(Key::Message)), None, x, y, cw, INPUT)); y += INPUT + 24. }
                 Block::Heading(t) => { let (l, _, h) = d.text(t, 16., 600, cw, 0)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h)); y += h + 8. }
                 Block::Text(t) => { let (l, _, h) = d.text(t, 14., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Muted), None, Some(l), x, y, cw, h)); y += h + 20. }
+                Block::Said(t) => { let (l, _, h) = d.text(t, 16., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h)); y += h + 20. }
                 Block::Code(t) => { let (l, h) = d.code(t, cw - 24.)?; it.push(item(Shape::Code, None, None, x, y, cw, h + 20.)); it.push(item(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 10., cw - 24., h)); y += h + 40. }
                 Block::Banner(n) => { let h = (cw * 135. / 240.).min(334.); it.push(item(Shape::Image(*n, 8.), None, None, x, y, cw, h)); y += h + 20. }
                 Block::Info(f) => {

@@ -1,5 +1,5 @@
 //! MessageLogger, ValidReply and ValidUser.
-use crate::{dimmed::{EDITED, MARK}, settings::Settings, state::{now_secs, Json, State}};
+use crate::{dimmed::{EDITED, MARK}, settings::Settings, state::{now_secs, written, Json, Old, State}};
 use serde_json::{json, Value};
 
 pub fn is_message(v: &Value) -> bool {
@@ -33,12 +33,12 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
         let gone: Vec<Value> = st.messages.get(&id).map_or(&[][..], |c| c.msg.list("attachments")).iter().filter(|a| !m.list("attachments").iter().any(|b| b.s("id") == a.s("id"))).cloned().collect();
         if !gone.is_empty() { st.lost.entry(id.clone()).or_default().extend(gone) }
     }
-    let old = st.messages.get(&id).and_then(|c| c.msg.s("content")).map(str::to_string);
+    let old = st.messages.get(&id).and_then(|c| Some(Old { text: c.msg.s("content")?.into(), at: written(&c.msg).into() }));
     if let Some(old) = old {
-        let changed = Some(old.as_str()) != m.s("content") && m.get("edited_timestamp").is_some_and(|t| !t.is_null());
-        if changed && s.log_edits && !old.is_empty() && logged(m, s, st) && ours {
+        let changed = Some(old.text.as_str()) != m.s("content") && m.get("edited_timestamp").is_some_and(|t| !t.is_null());
+        if changed && s.log_edits && !old.text.is_empty() && logged(m, s, st) && ours {
             let e = st.edits.entry(id.clone()).or_default();
-            if e.last() != Some(&old) { e.push(old) }
+            if e.last().is_none_or(|l| l.text != old.text) { e.push(old) }
         }
     }
     st.cache_message(m);
@@ -89,7 +89,7 @@ pub fn decorate(m: &mut Value, s: &Settings, st: &mut State) {
     let id = &m.s("id").unwrap_or("").to_string();
     let mut text = String::new();
     let fake = st.faked.get(id).filter(|_| s.plugins.edit_messages);
-    for old in st.edits.get(id).filter(|_| s.inline_edits && fake.is_none()).into_iter().flatten() {
+    for Old { text: old, .. } in st.edits.get(id).filter(|_| s.inline_edits && fake.is_none()).into_iter().flatten() {
         if st.dimmed && s.delete_style != "cutecord" { text += &dimmed(old); continue }
         let lines: Vec<_> = old.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("-# {l}")).collect();
         if !lines.is_empty() { text += &format!("{} (edited)\n", lines.join("\n")) }
@@ -281,7 +281,7 @@ mod tests {
         assert_eq!(shown(msg(100, "real", false), &s, &mut st), "made up");
         // The author's own edits stay hidden behind it, and nothing made up is remembered as theirs.
         assert_eq!(shown(msg(100, "newer", true), &s, &mut st), "made up");
-        assert_eq!((st.messages["100"].msg.s("content"), &st.edits["100"]), (Some("newer"), &vec!["real".to_string()]));
+        assert_eq!((st.messages["100"].msg.s("content"), &st.edits["100"][0].text[..], st.edits["100"].len()), (Some("newer"), "real", 1));
         s.plugins.edit_messages = false;
         assert_eq!(shown(msg(100, "newer", true), &s, &mut st), "-# real (edited)\nnewer");
     }
@@ -299,7 +299,7 @@ mod tests {
         assert!(is(&m, Settings::default()) && !is(&bot, Settings::default()) && is(&bot, Settings { logger_ignore_bots: false, ..Default::default() }) && !is(&private, Settings::default()));
         for c in ["9", "8"] { assert!(!is(&m, Settings { logger_ignore_channels: vec![c.into()], ..Default::default() })) }
         assert!(!is(&m, Settings { logger_ignore_servers: vec!["4".into()], ..Default::default() }) && !is(&m, Settings { logger_ignore_users: vec!["2".into()], ..Default::default() }));
-        st.edits.insert("1".into(), vec!["one\ntwo".into(), "three".into()]);
+        st.edits.insert("1".into(), ["one\ntwo", "three"].map(|t| Old { text: t.into(), ..Default::default() }).into());
         let mut shown = |inline_edits| { let mut m = m.clone(); decorate(&mut m, &Settings { inline_edits, ..Default::default() }, &mut st); m["content"].clone() };
         assert_eq!((shown(true), shown(false)), (json!("-# one\n-# two (edited)\n-# three (edited)\na"), json!("a")));
     }
