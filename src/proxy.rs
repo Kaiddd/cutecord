@@ -1,6 +1,6 @@
 //! The loopback proxy between Discord and discord.com. Addresses carry a random key, so nothing else
 //! on this PC can use it. If anything here can't handle some traffic, that traffic passes unchanged.
-use crate::{codec::Codec, favorites, launch, plugins::{access, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
+use crate::{codec::Codec, favorites, launch, reacted, plugins::{access, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
 use anyhow::Result;
 use axum::{body::Body, extract::{ws::{self, WebSocket}, FromRequestParts, Request, State as Ax, WebSocketUpgrade}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}, Router};
 use bytes::Bytes;
@@ -36,6 +36,8 @@ pub struct App {
     pub favorites: Mutex<Option<(usize, usize)>>,
     /// VoiceDownload: the memory shared with Discord. 0: there's no button in the player.
     pub voice: AtomicUsize,
+    /// WhoReacted: what's in the memory shared with Discord.
+    pub reacted: Mutex<reacted::Shown>,
     /// Discord's own font files, from the installed client.
     pub fonts: RwLock<Vec<Vec<u8>>>,
     /// Where Discord's pictures are.
@@ -52,7 +54,7 @@ impl App {
         Ok(Arc::new(Self {
             settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), fonts: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), fonts: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.
@@ -109,6 +111,12 @@ impl App {
         rewrite(&mut m, &self.s(), &mut st, g.as_deref());
         drop(st);
         self.emit(json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }));
+    }
+
+    /// Has Discord draw a message again.
+    pub fn redraw(&self, ch: &str, id: &str) {
+        let g = self.st().channel_guild.get(ch).cloned();
+        self.emit(json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": { "id": id, "channel_id": ch, "guild_id": g } }));
     }
 
     /// The account's favourite emojis, from the settings Discord syncs. `all`: these are all the settings.
@@ -406,6 +414,10 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
 fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
     if v["op"] != 0 { return vec![v] }
     let t = v.s("t").unwrap_or("").to_string();
+    if let Some(by) = match t.as_str() { "MESSAGE_REACTION_ADD" => Some(1), "MESSAGE_REACTION_REMOVE" => Some(-1), "MESSAGE_REACTION_REMOVE_ALL" | "MESSAGE_REACTION_REMOVE_EMOJI" => Some(0), _ => None } {
+        { let mut st = app.st(); st.note_user(&v["d"]["member"]["user"]); st.react(&v["d"], by); }
+        reacted::changed(app, &v["d"], by);
+    }
     let mut st = app.st();
     let st = &mut *st;
     let mut after = vec![];
@@ -453,9 +465,6 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                     }
                 }
             }
-            "MESSAGE_REACTION_ADD" => st.react(d, 1),
-            "MESSAGE_REACTION_REMOVE" => st.react(d, -1),
-            "MESSAGE_REACTION_REMOVE_ALL" | "MESSAGE_REACTION_REMOVE_EMOJI" => st.react(d, 0),
             "TYPING_START" => after.extend(channels::typing_start(d, s, st)),
             "MESSAGE_CREATE" => if let (Some(c), Some(u)) = (d.s("channel_id"), d["author"].s("id")) { after.extend(channels::typing_stop(c, u, s, st)) },
             "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" if s.plugins.message_logger => {
