@@ -171,6 +171,9 @@ pub struct State {
     /// Whose icons may have to change.
     pub changed: HashSet<String>,
     pub emojis: HashMap<String, String>,
+    pub emoji_names: HashMap<String, String>,
+    /// Whether only the changes of a server arrived, so that some of its emojis may not be known.
+    pub partly: bool,
     /// The ones among them that can't be used right now, and those that come with one of these roles, like a Twitch subscription's.
     pub locked_emojis: HashSet<String>,
     pub role_emojis: HashMap<String, Vec<String>>,
@@ -334,20 +337,27 @@ impl State {
     }
     /// The avatar somebody has only in the server on screen, and the server.
     pub fn server_avatar(&self, who: &str) -> Option<(String, String)> { Some((self.screen.clone(), self.member_avatars.get(&(self.screen.clone(), who.to_string()))?.clone())) }
+    /// All the emojis a server has now.
     pub fn note_emojis(&mut self, all: &[Value], guild: &str) {
+        self.forget_emojis(guild);
         for e in all {
             let Some(i) = e.s("id") else { continue };
             self.emojis.insert(i.into(), guild.into());
+            if let Some(n) = e.s("name") { self.emoji_names.insert(i.into(), n.into()); }
             if e["available"] == false { self.locked_emojis.insert(i.into()); } else { self.locked_emojis.remove(i); }
             if e["managed"] == true { self.role_emojis.insert(i.into(), role_ids(e)); }
         }
+    }
+    pub fn forget_emojis(&mut self, guild: &str) {
+        let gone: Vec<String> = self.emojis.iter().filter(|e| e.1 == guild).map(|e| e.0.clone()).collect();
+        for i in gone { self.emojis.remove(&i); self.emoji_names.remove(&i); self.locked_emojis.remove(&i); self.role_emojis.remove(&i); }
     }
     /// Whether an emoji comes with a role this account has.
     pub fn has_role_emoji(&self, id: &str) -> bool { self.role_emojis.get(id).is_some_and(|r| self.emojis.get(id).and_then(|g| self.guilds.get(g)).is_some_and(|g| g.my_roles.iter().any(|m| r.contains(m)))) }
     pub fn note_guild(&mut self, g: &Value) {
         let Some(id) = g.s("id") else { return };
         if g.get("roles").is_some() { self.recolor.insert((id.into(), String::new())); }
-        self.note_emojis(g.list("emojis"), id);
+        if g["emojis"].is_array() { self.note_emojis(g.list("emojis"), id) }
         let props = g.get("properties").unwrap_or(g);
         let e = self.guilds.entry(id.into()).or_default();
         if !e.raw.is_object() { e.raw = json!({}) }
