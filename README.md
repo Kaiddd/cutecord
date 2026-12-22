@@ -35,7 +35,7 @@ Discord's settings get a **cutecord Settings** section above Billing, like Venco
 | **People** | ShowMeYourName, PlatformIndicators, UserVoiceShow, VolumeBooster, CopyUserURLs, ViewIcons, SortFriendRequests |
 | **App** | NoTrack, Experiments, DisableCallIdle, LoadingQuotes, DisableHardwareAcceleration (new), PhoenixAccess (new) |
 
-**Not tried in a running Discord yet:** the settings section in its current form (only tested against Discord's code outside of Discord), MessageClickActions, VolumeBooster, DisableCallIdle, DisableHardwareAcceleration, VoiceDownload, ViewRaw, ViewIcons, WhoReacted, CopyFileContents, TextReplace, FakeNitro, SortFriendRequests, ShowHiddenThings, LoadingQuotes. The rest was tested in the real client, signed in to a fake server.
+**Not tried in a running Discord yet:** DisableCallIdle, DisableHardwareAcceleration, VoiceDownload, WhoReacted, CopyFileContents, FakeNitro, SortFriendRequests, ShowHiddenThings, LoadingQuotes, and exporting/importing settings. The rest was tested in the real client, signed in to a fake server.
 
 - **DisableHardwareAcceleration** covers watching: videos and screenshares are decoded on the CPU. H.265 has no software decoder in Discord, so it isn't available with this on.
 - **PhoenixAccess** opens the client on accounts outside Discord's rollout. It does nothing if yours is in it.

@@ -84,6 +84,26 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
     Ok(())
 }
 
+/// The channel whose messages are on screen, asked from Discord's accessibility tree. Blocks for a moment.
+pub fn open_channel(pid: u32) -> Option<String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let root = uia.ElementFromHandle(main_window(pid)?).ok()?;
+        let cache = uia.CreateCacheRequest().ok()?;
+        cache.AddProperty(UIA_AutomationIdPropertyId).ok()?;
+        let any = uia.CreateTrueCondition().ok()?;
+        // The tree can be missing parts while Discord redraws.
+        (0..6).find_map(|n| {
+            if n > 0 { std::thread::sleep(Duration::from_millis(100)) }
+            let all = root.FindAllBuildCache(TreeScope_Descendants, &any, &cache).ok()?;
+            (0..all.Length().ok()?).find_map(|i| channel_of(&all.GetElement(i).ok()?.CachedAutomationId().ok()?.to_string()).map(str::to_string))
+        })
+    }
+}
+/// `chat-messages-<channel>-<message>`
+fn channel_of(id: &str) -> Option<&str> { Some(id.strip_prefix("chat-messages-")?.rsplit_once('-')?.0).filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit())) }
+
 struct Tree { hwnd: HWND, uia: IUIAutomation, root: IUIAutomationElement }
 impl Tree {
     fn of(&self, t: UIA_CONTROLTYPE_ID) -> Option<IUIAutomationCondition> { unsafe { self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(t.0)).ok() } }
@@ -181,5 +201,15 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 shown = now;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn message_ids_name_their_channel() {
+        assert_eq!(super::channel_of("chat-messages-12-34"), Some("12"));
+        assert_eq!(super::channel_of("chat-messages-list"), None);
+        assert_eq!(super::channel_of("chat-messages-divider-34"), None);
     }
 }

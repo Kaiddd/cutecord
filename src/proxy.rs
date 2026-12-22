@@ -452,7 +452,13 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
 // ---- cutecord's own commands ----
 
 async fn interaction(app: Shared, i: Value) {
-    let ch = i.s("channel_id").unwrap_or("").to_string();
+    let mut ch = i.s("channel_id").unwrap_or("").to_string();
+    // From the voice list Discord names the voice channel, whose chat usually isn't the one on screen.
+    let in_voice = app.st().voice.values().any(|c| *c == ch);
+    if in_voice {
+        let pid = app.pid.load(Ordering::Relaxed);
+        if let Ok(Some(c)) = tokio::task::spawn_blocking(move || crate::ui::open_channel(pid)).await { ch = c }
+    }
     let guild = i.s("guild_id").map(str::to_string);
     let nonce = i["nonce"].clone();
     let d = &i["data"];
