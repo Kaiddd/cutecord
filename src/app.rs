@@ -714,16 +714,18 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 if was != st.listed.contains(&i) { after = channels::categories(&[i], s, st) }
             },
             "CHANNEL_DELETE" => if let (Some(g), Some(id)) = (&gid, d.s("id")) { if let Some(x) = st.guilds.get_mut(g) { x.channels.remove(id); } st.hidden.remove(id); },
-            "CHANNEL_SYNC" => if let Some(g) = &gid { if let Some(l) = d.get_mut("channels").and_then(Value::as_array_mut) { for c in l {
+            "CHANNEL_SYNC" if d["integrity_check"] != true => if let Some(g) = &gid { if let Some(l) = d.get_mut("channels").and_then(Value::as_array_mut) { for c in l {
                 let Some(id) = c.s("id").map(str::to_string) else { continue };
                 st.channel_guild.insert(id.clone(), g.clone());
                 if let Some(n) = c.s("name") { st.channel_names.insert(id.clone(), n.into()); }
                 if let Some(x) = st.guilds.get_mut(g) { x.channels.insert(id, c.clone()); }
                 *c = channels::view(c, g, s, st);
             } } },
+            // The ids of what still exists. A list that isn't there says nothing.
             "DELETED_ENTITY_IDS" => if let Some(x) = gid.as_ref().and_then(|g| st.guilds.get_mut(g)) {
-                for i in d.list("channels").iter().filter_map(Value::as_str) { x.channels.remove(i); st.hidden.remove(i); }
-                for i in d.list("roles").iter().filter_map(Value::as_str) { x.roles.remove(i); }
+                let here = |k: &str| d[k].as_array().map(|l| l.iter().filter_map(Value::as_str).collect::<std::collections::HashSet<_>>());
+                if let Some(l) = here("channels") { x.channels.retain(|i, _| l.contains(&**i) || { st.hidden.remove(i); false }) }
+                if let Some(l) = here("roles") { x.roles.retain(|i, _| l.contains(&**i)) }
             },
             "THREAD_CREATE" | "THREAD_UPDATE" => if let Some(g) = &gid { st.note_thread(d, g) },
             "THREAD_LIST_SYNC" => if let Some(g) = &gid { for x in d.list("threads") { st.note_thread(x, g) } },
@@ -979,6 +981,9 @@ mod tests {
         app.servers.lock().unwrap().arrived(&mut json!({ "id": "50", "version": 1, "data_mode": "full", "properties": { "name": "S" }, "roles": [{ "id": "50" }], "channels": [{ "id": "51", "name": "a", "type": 0 }], "threads": [] }));
         let r = dispatch(&app, &s, json!({ "op": 0, "t": "GUILD_CREATE", "d": { "id": "50", "version": 2, "data_mode": "partial", "threads": [], "partial_updates": { "channels": [{ "id": "52", "name": "b", "type": 0 }] } } }));
         assert_eq!((&r[0]["d"]["data_mode"], r[0]["d"]["channels"].as_array().unwrap().len(), app.st().guilds["50"].channels.len()), (&json!("full"), 2, 2));
+        // Discord names what still exists in a server.
+        dispatch(&app, &s, json!({ "op": 0, "t": "DELETED_ENTITY_IDS", "d": { "guild_id": "50", "channels": ["52"], "roles": null } }));
+        assert!(app.st().guilds["50"].channels.keys().eq(["52"]) && app.st().guilds["50"].roles.contains_key("50"));
         // A new session keeps the log, and whether names are changed here.
         app.st().names_everywhere = true;
         dispatch(&app, &s, json!({ "op": 0, "s": 1, "t": "READY", "d": { "user": { "id": "1", "username": "me" } } }));

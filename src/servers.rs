@@ -80,13 +80,21 @@ fn apply(g: &mut Value, t: &str, d: &Value) -> Option<()> {
             if let Some(x) = g.get_mut("properties").and_then(|p| p.get_mut(k)) { *x = v.clone() } else if let Some(x) = g.get_mut(k) { *x = v.clone() } else if !v.is_null() { return None }
         },
         "CHANNEL_CREATE" | "CHANNEL_UPDATE" => { let mut c = d.clone(); c.as_object_mut()?.shift_remove("guild_id"); put(g, "channels", &c)? }
+        // Discord only compares these with its own.
+        "CHANNEL_SYNC" if d["integrity_check"] == true => {}
         "CHANNEL_SYNC" => for c in d["channels"].as_array()? { let mut c = c.clone(); c.as_object_mut()?.shift_remove("guild_id"); put(g, "channels", &c)? },
         "CHANNEL_DELETE" => remove(g, "channels", std::slice::from_ref(&d["id"]))?,
         "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => put(g, "roles", &d["role"])?,
         "GUILD_ROLE_DELETE" => remove(g, "roles", std::slice::from_ref(&d["role_id"]))?,
         "GUILD_EMOJIS_UPDATE" => g["emojis"] = d.get("emojis").filter(|x| x.is_array())?.clone(),
         "GUILD_STICKERS_UPDATE" => g["stickers"] = d.get("stickers").filter(|x| x.is_array())?.clone(),
-        "DELETED_ENTITY_IDS" => for (l, del) in LISTS { for k in [l, del] { remove(g, l, d.list(k))? } },
+        // Despite its name: what still exists. Everything else is gone, and a list that isn't there says nothing.
+        "DELETED_ENTITY_IDS" => for (l, _) in LISTS { if let Some(ids) = d[l].as_array() {
+            // @everyone always exists.
+            if l == "roles" && ids.is_empty() { return None }
+            let ids: HashSet<&str> = ids.iter().filter_map(Value::as_str).collect();
+            g.get_mut(l)?.as_array_mut()?.retain(|x| x.s("id").is_some_and(|i| ids.contains(i)));
+        } },
         "VOICE_CHANNEL_STATUS_UPDATE" => if let Some(c) = g.get_mut("channels")?.as_array_mut()?.iter_mut().find(|c| c.s("id").is_some() && c["id"] == d["id"]) { c["status"] = d["status"].clone() },
         _ => return None,
     }
@@ -336,6 +344,22 @@ mod tests {
         assert!(!s.all.is_empty());
         s.event("GUILD_DELETE", &json!({ "id": "3" }));
         assert!(s.all.is_empty());
+    }
+    #[test]
+    fn lists_of_what_exists() {
+        let mut s = Servers::default();
+        login(&mut s, json!({}), None);
+        s.arrived(&mut full());
+        // Seen in Discord's own code: it keeps what's listed, and a list that is missing or null changes nothing.
+        s.event("DELETED_ENTITY_IDS", &json!({ "guild_id": "3", "channels": ["10", "77"], "roles": ["3", "30"], "emojis": [], "stickers": null }));
+        s.event("CHANNEL_SYNC", &json!({ "guild_id": "3", "channels": [{ "id": "10" }], "integrity_check": true }));
+        let mut g = json!({ "id": "3", "version": 120, "data_mode": "partial", "threads": [] });
+        assert!(s.arrived(&mut g).is_none());
+        assert_eq!((ids(&g, "channels"), ids(&g, "roles"), ids(&g, "emojis"), &g["channels"][0]["name"]), (vec!["10".into()], vec!["3".into(), "30".into()], vec![], &json!("general")));
+        s.event("CHANNEL_SYNC", &json!({ "guild_id": "3", "channels": [{ "id": "10", "name": "new" }], "integrity_check": false }));
+        assert_eq!(s.copy(&s.all["3"]).unwrap()["channels"][0]["name"], "new");
+        s.event("DELETED_ENTITY_IDS", &json!({ "guild_id": "3", "roles": [] }));
+        assert!(s.copy(&s.all["3"]).is_none());
     }
     #[test]
     fn what_is_not_understood_is_left_alone() {
