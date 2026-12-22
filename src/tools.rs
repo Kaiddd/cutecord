@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::{sync::{atomic::Ordering, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Do { Raw, CopyFile, WhoReacted, SaveVoice, Edit, Forget, CopyUrl, Avatar, Decoration, Banner, ServerInfo }
+pub enum Do { Raw, CopyFile, WhoReacted, SaveVoice, Edit, Highlight, Forget, CopyUrl, Avatar, Decoration, Banner, ServerInfo }
 
 impl Do {
     /// Icon and name. Only message menus have icons in Discord.
@@ -19,7 +19,8 @@ impl Do {
             Do::WhoReacted => ("\u{E76E}", "Who Reacted"),
             Do::SaveVoice => ("\u{E896}", "Download Voice Message"),
             Do::Edit => ("\u{E70F}", "Edit Locally"),
-            Do::Forget => ("\u{E81C}", "Remove Message History"),
+            Do::Highlight => ("\u{E7B3}", "Toggle Deleted Highlight"),
+            Do::Forget => ("\u{E81C}", "Clear Message History"),
             Do::CopyUrl => ("\u{E71B}", "Copy User URL"),
             Do::Avatar => ("\u{E91B}", "View Avatar"),
             Do::Decoration => ("\u{E91B}", "View Avatar Decoration"),
@@ -122,10 +123,11 @@ fn text_file(m: &Value) -> Option<&Value> {
 }
 
 /// The most entries a menu can get.
-pub fn most(p: &crate::settings::Plugins) -> usize {
+pub fn most(s: &crate::settings::Settings) -> usize {
+    let p = &s.plugins;
     let n = |l: &[(bool, usize)]| l.iter().filter(|e| e.0).map(|e| e.1).sum::<usize>();
     // A message has text or a voice message, hardly ever a file of each.
-    let message = n(&[(p.copy_file_contents || p.voice_download, 1), (p.who_reacted, 1), (p.view_raw, 1), (p.edit_messages, 1), (p.message_logger, 1)]);
+    let message = n(&[(p.copy_file_contents || p.voice_download, 1), (p.who_reacted, 1), (p.view_raw, 1), (p.edit_messages, 1), (p.message_logger, 1), (s.red_deletes(), 1)]);
     let user = n(&[(p.view_icons, 3), (p.copy_user_urls, 1), (p.view_raw, 1)]);
     message.max(user).max(n(&[(p.server_info, 1), (p.view_icons, 2), (p.view_raw, 1)]))
 }
@@ -138,7 +140,8 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
         Target::Message { id, .. } => {
             let Some(m) = st.messages.get(id).map(|c| &c.msg) else { return vec![] };
             vec![(p.copy_file_contents && text_file(m).is_some(), Do::CopyFile), (p.voice_download && app.voice.load(Ordering::Relaxed) == 0 && voice_file(m).is_some(), Do::SaveVoice), (p.who_reacted && app.reacted.lock().unwrap().at == 0 && !m.list("reactions").is_empty(), Do::WhoReacted),
-                (p.view_raw && s.raw_in_message_menu, Do::Raw), (p.edit_messages && m["author"].s("id") != Some(&st.me) && !st.local.contains_key(id), Do::Edit), (st.deleted.contains_key(id) || st.edits.contains_key(id), Do::Forget)]
+                (p.view_raw && s.raw_in_message_menu, Do::Raw), (p.edit_messages && m["author"].s("id") != Some(&st.me) && !st.local.contains_key(id), Do::Edit),
+                (st.red && s.red_deletes() && st.deleted.contains_key(id), Do::Highlight), (st.deleted.contains_key(id) || st.edits.contains_key(id), Do::Forget)]
         }
         Target::User(id) => {
             let u = st.users.get(id);
@@ -184,6 +187,7 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
                 buttons: [("Save", Press::Save)].into_iter().chain(fake.map(|_| ("Show Original", Press::Reset))).map(|(t, p)| (t.into(), p)).collect(),
                 input: Some((channel.clone(), id.clone(), fake.map(String::as_str).or(m.msg.s("content")).unwrap_or("").into())), ..Default::default() })
         }
+        (Do::Highlight, Target::Message { channel, id }) => { app.toggle_highlight(channel, id); Show::Nothing }
         (Do::Forget, Target::Message { channel, id }) => { app.forget_message(channel, id); Show::Nothing }
         (_, Target::Message { channel, id }) => {
             let Some(m) = app.st().messages.get(id).map(|c| c.msg.clone()) else { return say("This message isn't loaded anymore") };

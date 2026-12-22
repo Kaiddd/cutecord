@@ -7,13 +7,15 @@
 use crate::{launch, scan::{Patch, Pe}, settings::Settings, sidebar::Extension};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The shared memory: the text's colour and the background's (0xrrggbbaa, 0: Discord's own), then the ids.
 pub const ROOM: usize = IDS + SLOTS * 8;
 const IDS: usize = 0x1000;
 const SLOTS: usize = 1 << 14;
 const NEAR: usize = 64;
+/// An id no message has.
+const NOBODY: u64 = 1;
 const HASH: u64 = 0x9E37_79B9_7F4A_7C15;
 /// Vencord's `--status-danger` and `hsl(0 85% 61% / 15%)`.
 const TEXT: u32 = 0xf047_47ff;
@@ -172,7 +174,7 @@ pub fn find(pe: &Pe) -> Result<Extension> {
 
 /// What's in the shared memory. `at` is 0 without the hook.
 #[derive(Default)]
-pub struct Marks { at: usize, pid: u32, used: HashSet<usize>, ids: HashSet<u64> }
+pub struct Marks { at: usize, pid: u32, used: HashSet<usize>, ids: HashMap<u64, usize> }
 
 impl Marks {
     pub fn new(at: usize, pid: u32) -> Self { Self { at, pid, ..Default::default() } }
@@ -180,17 +182,23 @@ impl Marks {
     pub fn on(&self) -> bool { self.at != 0 }
     /// Where a new id goes: close to where its hash points, so that the code finds it.
     fn slot(&mut self, id: u64) -> Option<usize> {
-        if id == 0 || self.ids.contains(&id) { return None }
+        if id == 0 || self.ids.contains_key(&id) { return None }
         let h = (id.wrapping_mul(HASH) >> 50) as usize;
         let s = (0..NEAR).map(|i| (h + i) % SLOTS).find(|s| !self.used.contains(s))?;
         self.used.insert(s);
-        self.ids.insert(id);
+        self.ids.insert(id, s);
         Some(IDS + s * 8)
     }
     pub fn add<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) {
         if !self.on() { return }
         for id in ids.into_iter().filter_map(|i| i.parse().ok()) { if let Some(o) = self.slot(id) { launch::poke(self.pid, self.at + o, &id.to_le_bytes()) } }
     }
+    /// Takes a message's highlight away, or gives it back. Its place stays taken, by no message's id, so that those after it are found.
+    pub fn highlight(&mut self, id: &str, on: bool) {
+        if !self.on() { return }
+        match id.parse().ok().and_then(|n| self.change(n, on)) { Some((o, n)) => launch::poke(self.pid, self.at + o, &n.to_le_bytes()), None => if on { self.add([&id.to_string()]) } }
+    }
+    fn change(&self, id: u64, on: bool) -> Option<(usize, u64)> { Some((IDS + self.ids.get(&id)? * 8, if on { id } else { NOBODY })) }
     pub fn style(&self, s: &Settings) { if self.on() { launch::poke(self.pid, self.at, &look(s)) } }
 }
 fn look(s: &Settings) -> Vec<u8> { match (s.red_deletes(), &*s.delete_style) { (false, _) => [0, 0], (_, "overlay") => [0, OVERLAY], _ => [TEXT, 0] }.map(u32::to_le_bytes).concat() }
@@ -266,6 +274,13 @@ mod tests {
             assert_eq!(run(&off, id), ([1, 2, 3, 4], 1));
         }
         for id in [0, 5, ids[0] + 1] { assert_eq!((run(&text, id), run(&overlay, id)), (([1, 2, 3, 4], 1), ([1, 2, 3, 4], 1))) }
+        // Without its highlight, and with it again. The others stay as they are.
+        let mut some = text.clone();
+        for id in &ids[1000..2000] { let (o, n) = m.change(*id, false).unwrap(); some[o / 8] = n }
+        for (i, id) in ids.iter().enumerate() { assert_eq!(run(&some, *id).0[0], if (1000..2000).contains(&i) { 1 } else { TEXT }) }
+        let (o, n) = m.change(ids[1500], true).unwrap();
+        some[o / 8] = n;
+        assert_eq!((run(&some, ids[1500]).0[0], m.change(3, true)), (TEXT, None));
         // A full neighbourhood ends the search too.
         let full = vec![7u64; ROOM / 8];
         assert_eq!(run(&full, 9), ([1, 2, 3, 4], 1));

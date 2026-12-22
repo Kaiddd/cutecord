@@ -160,6 +160,8 @@ pub struct State {
     pub order: VecDeque<String>,
     /// message id -> when it was deleted
     pub deleted: HashMap<String, u64>,
+    /// The deleted messages that aren't highlighted anymore.
+    pub plain: HashSet<String>,
     pub deleted_by_channel: HashMap<String, Vec<String>>,
     pub edits: HashMap<String, Vec<String>>,
     /// Who is typing where, and until when.

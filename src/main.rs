@@ -177,7 +177,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             reacted::listen(&app, p.pid);
             let mut marks = logged::Marks::new(hook(f.logged.take(), logged::ROOM)?.unwrap_or(0), p.pid);
             marks.style(&s);
-            marks.add(app.st().deleted.keys());
+            { let st = app.st(); marks.add(st.deleted.keys().filter(|i| !st.plain.contains(*i))); }
             app.st().red = marks.on();
             *app.logged.lock().unwrap() = marks;
             let colors = colors::Colors::new(hook(f.colors.take(), colors::ROOM)?.unwrap_or(0), p.pid);
@@ -190,7 +190,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
                 st.renamed = st.users.keys().cloned().collect();
             }
             *app.author.lock().unwrap() = author;
-            let room = f.room.as_ref().map(|r| (r, pop::room(tools::most(&s.plugins))));
+            let room = f.room.as_ref().map(|r| (r, pop::room(tools::most(&s))));
             *app.icons.lock().unwrap() = launch::begin(&p, &f.patches, f.section.as_ref(), room, f.cave.as_ref())?;
             Ok(f)
         }) { Ok(f) => f, Err(e) => { p.kill(); return Err(e) } };
