@@ -90,6 +90,13 @@ type Shared = Arc<App>;
 /// What Discord is started with to open a channel.
 pub fn channel_link(g: &str, ch: &str) -> [std::ffi::OsString; 3] { ["--url", "--", &format!("discord://-/channels/{g}/{ch}")].map(Into::into) }
 
+/// A direct message, and who it's with.
+fn other(c: &Value) -> Option<(String, String)> {
+    if c["type"] != 1 { return None }
+    let who = c.list("recipient_ids").iter().find_map(Value::as_str).or(c.list("recipients").iter().find_map(|u| u.s("id")))?;
+    Some((c.s("id")?.into(), who.into()))
+}
+
 /// The channel to go back to after another account logged in: the one that was open, if this account has it too.
 fn kept(was: &str, d: &Value, st: &State) -> Option<(String, String)> {
     let ch = st.open.as_deref().filter(|_| !was.is_empty() && was != st.me)?;
@@ -147,6 +154,7 @@ impl App {
     fn fill_icons(&self, s: &Settings, events: &mut Vec<Value>) {
         let mut t = self.icons.lock().unwrap_or_else(|e| e.into_inner());
         let Some(t) = t.as_mut() else { return };
+        reacted::clickable(self, t.reactors());
         let mut st = self.st();
         let times = s.times_on_cards();
         t.clickable(s.plugins.view_icons);
@@ -621,6 +629,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     // Friends may have lost their nicknames meanwhile.
     for id in std::mem::take(&mut st.nicknames).into_keys() { st.renamed.insert(id); }
     for r in d.list("relationships") { st.note_relation(r); app.request(r) }
+    st.with = d.list("private_channels").iter().filter_map(other).collect();
     st.dms = d.list("private_channels").iter().filter_map(|c| c.s("id").map(Into::into)).collect();
     st.groups = d.list("private_channels").iter().filter(|c| c["type"] == 3).filter_map(|c| Some((c.s("id")?.into(), c.clone()))).collect();
     let mine: Vec<Vec<String>> = d.list("merged_members").iter().map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).map(role_ids).unwrap_or_default()).collect();
@@ -670,7 +679,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "GUILD_CREATE" => { st.note_guild(d); channels::guild(d, s, st) }
             "GUILD_UPDATE" => st.note_guild(d),
             "GUILD_DELETE" => { if d["unavailable"] != true { if let Some(id) = d.s("id") { st.guilds.remove(id); } } }
-            "CHANNEL_CREATE" | "CHANNEL_UPDATE" if gid.is_none() => if let Some(id) = d.s("id") { st.dms.insert(id.into()); if d["type"] == 3 { st.groups.insert(id.into(), d.clone()); } },
+            "CHANNEL_CREATE" | "CHANNEL_UPDATE" if gid.is_none() => if let Some(id) = d.s("id") { st.dms.insert(id.into()); st.with.extend(other(&d)); if d["type"] == 3 { st.groups.insert(id.into(), d.clone()); } },
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" => if let (Some(g), Some(id)) = (&gid, d.s("id").map(str::to_string)) {
                 st.channel_guild.insert(id.clone(), g.clone());
                 if let Some(n) = d.s("name") { st.channel_names.insert(id.clone(), n.into()); }

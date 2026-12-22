@@ -169,6 +169,7 @@ pub const OPTIONS: &[Opt] = &[
     opt("raw_strip", "view_raw", "Strip Sensitive Data", Kind::Switch, "Remove sensitive data from the raw data, such as your email and phone number."),
     opt("icon_format", "view_icons", "Format", Kind::Choice(&[("webp", "webp"), ("png", "png"), ("jpg", "jpg")]), "Choose the image format to use for non-animated images. Animated images will always use .webp"),
     opt("volume_multiplier", "volume_booster", "Volume Multiplier", Kind::Slider(&[("1.0", "1"), ("1.5", "1.5"), ("2.0", "2"), ("2.5", "2.5"), ("3.0", "3"), ("3.5", "3.5"), ("4.0", "4"), ("4.5", "4.5"), ("5.0", "5")]), "Volume Multiplier"),
+    opt("who_reacted_clickable", "who_reacted", "Clickable Avatars", Kind::Switch, "While this is enabled, clicking a reacting user's avatar will open their profile instead of adding the reaction"),
     opt("reaction_limit", "who_reacted", "Reaction Limit", Kind::Slider(&[("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8"), ("9", "9"), ("10", "10")]), "Only show for messages with at most this many reactions"),
     opt("reactor_limit", "who_reacted", "Reactor Limit", Kind::Text, "Only show for reactions with at most this many users who reacted (0 to always show)"),
     opt("who_reacted_not_read_only", "who_reacted", "Disable Read Only Channels", Kind::Switch, "Disable showing for messages sent in channels that you cannot send messages, such as announcement channels"),
@@ -268,6 +269,7 @@ pub struct Settings {
     pub icon_format: String,
     pub icon_size: u32,
     /// WhoReacted's, for the avatars in reactions.
+    pub who_reacted_clickable: bool,
     pub reaction_limit: u32,
     pub reactor_limit: u32,
     pub who_reacted_not_read_only: bool,
@@ -300,7 +302,7 @@ impl Default for Settings {
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
             fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_stream_quality: true, fake_nitro_no_embed_check: false, request_dates: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
-            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, inverse_shift_reply: false, fake_nitro_emoji_size: 48, text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }], raw_click: "Left".into(), raw_message_menu: false, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_event_quotes: true, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], loading_delimiter: "|".into(), disable_analytics: true, allow_badge_tracking: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., boosted_volumes: Default::default(),
+            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, inverse_shift_reply: false, fake_nitro_emoji_size: 48, text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }], raw_click: "Left".into(), raw_message_menu: false, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, who_reacted_clickable: true, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_event_quotes: true, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], loading_delimiter: "|".into(), disable_analytics: true, allow_badge_tracking: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., boosted_volumes: Default::default(),
         }
     }
 }

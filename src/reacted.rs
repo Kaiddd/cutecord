@@ -9,7 +9,7 @@ use serde_json::Value;
 use windows_sys::Win32::{System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::*};
 use std::{collections::HashMap, sync::{atomic::Ordering, Arc}};
 
-/// The shared memory: who to tell, how the avatars look, then the reactions (key, list) and what they point to.
+/// The shared memory: who to tell, how the avatars look, what makes them open profiles (0: nothing), then the reactions (key, list) and what they point to.
 pub const ROOM: usize = 8 << 20;
 const INDEX: usize = 0x1000;
 const SLOTS: usize = 1 << 14;
@@ -118,7 +118,13 @@ cc_reacted:
     mov [rsp+0x70], rcx
     lea rcx, [rsp+0x20]
     call [rip+cc_reacted_slots+24]
-    mov rcx, rbx
+    mov r10, [r12+24]
+    test r10, r10
+    je 8f
+    mov rcx, rax
+    mov rdx, r13
+    call r10
+8:  mov rcx, rbx
     mov rdx, rax
     call [rip+cc_reacted_slots+32]
     mov rbx, rax
@@ -235,21 +241,22 @@ struct Reaction { slot: usize, message: String, channel: String, emoji: Value, b
 
 /// What's in the shared memory. `at` is 0 without the hook.
 #[derive(Default)]
-pub struct Shown { pub at: usize, used: usize, reactions: HashMap<u64, Reaction>, waiting: Vec<u64>, busy: bool }
+pub struct Shown { pub at: usize, opens: Option<u64>, used: usize, reactions: HashMap<u64, Reaction>, waiting: Vec<u64>, busy: bool }
 
 impl Shown {
     pub fn new(at: usize) -> Self { Self { at, used: REST, ..Default::default() } }
 
     /// A list for the shared memory, and where it goes: how many, what Discord calls the element (address, length),
-    /// then for each a name and a picture (0x18, address, length).
-    fn list(&mut self, k: u64, who: &[(String, String)]) -> Option<(usize, Vec<u8>)> {
+    /// then for each a name and a picture (0x18, address, length), and whose those are.
+    fn list(&mut self, k: u64, who: &[(String, String, u64)]) -> Option<(usize, Vec<u8>)> {
         let (at, mut b, mut text) = (self.at + self.used, vec![], format!("who-reacted-{k:x}").into_bytes());
-        let texts = at + 24 + who.len() * 48;
+        let texts = at + 24 + who.len() * 56;
         for n in [who.len(), texts, text.len()] { b.extend((n as u64).to_le_bytes()) }
         for t in who.iter().flat_map(|w| [&w.0, &w.1]) {
             for n in [0x18, texts + text.len(), t.len()] { b.extend((n as u64).to_le_bytes()) }
             text.extend(t.bytes());
         }
+        for w in who { b.extend(w.2.to_le_bytes()) }
         b.extend(text);
         if self.used + b.len() > ROOM { return None }
         self.used += b.len().next_multiple_of(8);
@@ -348,7 +355,7 @@ fn show(app: &App, k: u64) {
         (u.and_then(|u| u.name.clone().or(Some(u.username.clone()))).unwrap_or_else(|| i.clone()), match u.and_then(|u| u.avatar.as_ref()) {
             Some(h) => format!("{}/avatars/{i}/{h}.webp?size=64", app.cdn),
             None => format!("{}/embed/avatars/{}.png", app.cdn, (i.parse::<u64>().unwrap_or(0) >> 22) % 6),
-        })
+        }, i.parse().unwrap_or(0))
     }).collect() };
     let slot = r.slot;
     let Some((at, b)) = s.list(k, &who) else { return };
@@ -371,6 +378,13 @@ pub fn changed(app: &Arc<App>, d: &Value, by: i64) {
     }
     drop(s);
     for k in keys { want(app, k); show(app, k) }
+}
+
+/// Whether a click on an avatar opens that profile, or does what one on the reaction does.
+pub fn clickable(app: &App, opens: u64) {
+    let opens = if app.s().who_reacted_clickable { opens } else { 0 };
+    let mut s = app.reacted.lock().unwrap();
+    if s.at != 0 && s.opens.replace(opens) != Some(opens) { launch::poke(app.pid.load(Ordering::Relaxed), s.at + 24, &opens.to_le_bytes()) }
 }
 
 /// The options changed.
@@ -556,8 +570,9 @@ mod tests {
             let [k, slot] = *ASKED.lock().unwrap();
             assert_eq!(Some(k as u64), key("42", &json!({ "id": null, "name": name }), false));
             let mut s = Shown::new(at);
-            let mut put = |who: &[(String, String)]| { let (a, b) = s.list(0xab, who).unwrap(); (a as *mut u8).copy_from(b.as_ptr(), b.len()); ((slot + 8) as *mut usize).write_volatile(a) };
-            put(&[("Bob".into(), "http://a/1".into()), ("Ann".into(), "http://a/2".into())]);
+            let mut put = |who: &[(String, String, u64)]| { let (a, b) = s.list(0xab, who).unwrap(); (a as *mut u8).copy_from(b.as_ptr(), b.len()); ((slot + 8) as *mut usize).write_volatile(a); a };
+            let two = put(&[("Bob".into(), "http://a/1".into(), 7), ("Ann".into(), "http://a/2".into(), 8)]);
+            assert_eq!([0, 8].map(|i| read::<u64>(two + 24 + 2 * 48 + i)), [7, 8]);
             // Without a context there's nothing to ask for the theme.
             assert_eq!((draw(&plain), took()), (5, vec![row()]));
             // Both ways to make a reaction leave it, and pass on what they got.
@@ -567,6 +582,13 @@ mod tests {
                 // It's for one reaction only.
                 assert_eq!((draw(&plain), took()), (5, vec![row()]));
             }
+            // With something that makes them clickable, what that returns is added.
+            ((at + 24) as *mut usize).write_volatile(cc_reacted_pill as *const () as usize);
+            call(0, &[(11, 8)]);
+            took();
+            assert_eq!(draw(&plain), 6);
+            assert_eq!(took().split_off(3), [format!("pill 77 {two} {}", 0xdeaddeaddeaddeadu64), "add 6".into()]);
+            ((at + 24) as *mut usize).write_volatile(0);
             put(&[]);
             call(0, &[(11, 8)]);
             took();

@@ -342,8 +342,18 @@ fn on_profile(st: &State, id: &str, what: u64) -> Option<(&'static str, String, 
     let server = guild.and_then(|g| Some(("guilds", format!("{g}/users/{id}/avatars"), st.member_avatars.get(&(g.into(), id.into()))?.clone())));
     server.or_else(|| Some(match &st.users.get(id)?.avatar { Some(h) => ("avatars", id.into(), h.clone()), None => ("embed", "avatars".into(), plain(id)) }))
 }
-/// ViewIcons: an avatar or a banner on a profile was clicked.
+/// Whose picture the direct message that's open shows.
+fn opened(st: &State) -> Option<Target> {
+    let c = st.open.as_ref()?;
+    if st.groups.contains_key(c) { Some(Target::Channel(c.clone())) } else { st.with.get(c).map(|u| Target::User(u.clone())) }
+}
+/// ViewIcons: an avatar or a banner on a profile was clicked, or the picture of the direct message that's open. WhoReacted: or somebody who reacted.
 pub fn view(app: &Arc<App>, id: u64, what: u64) {
+    if what & 0xff == 5 { return app.open_profile(id) }
+    if what & 0xff > 2 {
+        let of = opened(&app.st());
+        return match of { Some(t) => start(app, Do::Avatar, t), None => crate::pop::send(app, Show::Sorry("There is no image".into())) }
+    }
     let i = on_profile(&app.st(), &id.to_string(), what);
     let app = app.clone();
     app.rt.clone().spawn(async move { let r = image(&app, i).await; crate::pop::send(&app, r) });
@@ -494,6 +504,10 @@ mod tests {
     #[test]
     fn pictures_on_profiles() {
         let mut st = state();
+        // Direct messages: with somebody, and with a group.
+        st.groups.insert("70".into(), json!({ "id": "70", "type": 3 }));
+        st.with.insert("71".into(), "2".into());
+        assert_eq!(["70", "71", "72"].map(|c| { st.open = Some(c.into()); opened(&st) }), [Some(Target::Channel("70".into())), Some(Target::User("2".into())), None]);
         let user = json!({ "id": "2", "username": "bob", "avatar": "aa" });
         st.note_user(&user);
         st.banners.insert("2".into(), "bb".into());

@@ -193,6 +193,8 @@ pub struct State {
     pub nicknames: HashMap<String, String>,
     /// The private channels, and whether one is on screen.
     pub dms: HashSet<String>,
+    /// Who a direct message is with.
+    pub with: HashMap<String, String>,
     pub dm: bool,
     /// EditMessages: message id -> what it says instead, only here
     pub faked: HashMap<String, String>,
