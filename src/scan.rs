@@ -417,6 +417,20 @@ impl Pe {
         Some(((at + n).checked_add_signed(to as isize)?, n))
     }
 
+    /// ForceOwnerCrown: the member list has no crown for the owner if one of the server's roles is shown
+    /// separately and has Administrator. The loop that looks for one never finds any.
+    pub fn crown_patch(&self) -> Result<Vec<Patch>> {
+        // test rax, rax; sete cl; test rdx, rdx; sete al; or al, cl; jne done; cmp byte [rdx + hoist], 1; jne next;
+        // mov rcx, [rdx + permissions]; and ecx, 8; je next; done: mov rdx, [rsi + owner]; movzx eax, al
+        let re = regex::bytes::Regex::new(r"(?s-u)\x48\x85\xc0\x0f\x94\xc1\x48\x85\xd2\x0f\x94\xc0\x08\xc8\x75\x12\x80\xba....\x01\x75.\x48\x8b\x4a.\x83\xe1\x08\x74.\x48\x8b\x96....\x0f\xb6\xc0")?;
+        let v = self.code_matches(&re)?;
+        let [at] = v[..] else { bail!("owner crown: found {} checks", v.len()) };
+        let d = self.bytes(at, 34).context("owner crown: no code")?;
+        let (Some(a), Some(b)) = (Self::jump(&d[23..], at + 23), Self::jump(&d[32..], at + 32)) else { bail!("owner crown: no loop") };
+        if a.0 != b.0 || a.0 >= at { bail!("owner crown: not a loop") }
+        Ok(vec![Patch { what: "owner crown".into(), rva: at + 32, old: vec![0x74], new: vec![0xeb] }])
+    }
+
     /// NoUnblockToJump: the code that jumps to a message asks "is the author blocked", then either opens
     /// "Unblock to jump" or goes on. Make it always go on.
     pub fn unblock_to_jump_patch(&self) -> Result<Vec<Patch>> {
