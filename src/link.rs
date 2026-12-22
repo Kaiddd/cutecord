@@ -356,7 +356,9 @@ mod tests {
     struct Table { drop: extern "win64" fn(*mut Made), size: usize, align: usize, poll: extern "win64" fn(*mut usize, *mut Made, *mut Cx) -> *mut usize }
     static MADE_TABLE: Table = Table { drop: drop_made, size: size_of::<Made>(), align: 8, poll: poll_made };
     // A body of Discord's is freed by its fifth function.
-    extern "win64" fn drop_bytes(_: usize, at: usize, len: usize) { free(at, len, 1) }
+    /// It gets the body's owner itself, not where that is.
+    const OWNER: usize = 0x77;
+    extern "win64" fn drop_bytes(owner: usize, at: usize, len: usize) { assert_eq!(owner, OWNER); free(at, len, 1) }
     fn bytes_table() -> usize { static T: std::sync::OnceLock<Box<[usize; 5]>> = std::sync::OnceLock::new(); T.get_or_init(|| Box::new([0, 0, 0, 0, drop_bytes as *const () as usize])).as_ptr() as usize }
     extern "win64" fn drop_made(m: *mut Made) {
         unsafe {
@@ -364,7 +366,7 @@ mod tests {
             LET_GO.fetch_add(1, SeqCst);
             drop_headers(r.as_ptr());
             if r[0x98 / 8] != 0 { free(r[0xa0 / 8], r[0x98 / 8], 1) }
-            if r[0x60 / 8] == 1 { let d: extern "win64" fn(usize, usize, usize) = std::mem::transmute(*(r[0x68 / 8] as *const usize).add(4)); d(m as usize + 0x80, r[0x70 / 8], r[0x78 / 8]) }
+            if r[0x60 / 8] == 1 { let d: extern "win64" fn(usize, usize, usize) = std::mem::transmute(*(r[0x68 / 8] as *const usize).add(4)); d(r[0x80 / 8], r[0x70 / 8], r[0x78 / 8]) }
             for o in [0x100, 0x128] { if r[o / 8] != 0 { (*(r[o / 8] as *const AtomicUsize)).fetch_sub(1, SeqCst); } }
         }
     }
@@ -426,7 +428,7 @@ mod tests {
             let mut r = [0usize; 40];
             no_headers(r.as_mut_ptr());
             for (i, v) in put_text(url).into_iter().enumerate() { r[0x98 / 8 + i] = v }
-            if let Some(b) = body { let b = put_text(b); r[0x60 / 8] = 1; r[0x68 / 8] = bytes_table(); (r[0x70 / 8], r[0x78 / 8]) = (b[1], b[2]) }
+            if let Some(b) = body { let b = put_text(b); r[0x60 / 8] = 1; r[0x68 / 8] = bytes_table(); (r[0x70 / 8], r[0x78 / 8], r[0x80 / 8]) = (b[1], b[2], OWNER) }
             r[0xc8 / 8] = 3;
             r[0xd0 / 8] = method as usize;
             r[0x100 / 8] = self.extra.as_ptr() as usize;

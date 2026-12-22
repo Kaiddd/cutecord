@@ -449,7 +449,8 @@ unsafe extern "win64" fn poll(out: P, s: &'static Slot, cx: usize) -> P {
             1 => {
                 if what == CHANGED && get(p, BODY_KIND) == 1 {
                     let v = get(p, BODY) as *const usize;
-                    call(*v.add(4), p as usize + BODY + 24, get(p, BODY + 8), get(p, BODY + 16));
+                    // It wants the owner itself. The others want to know where that is.
+                    call(*v.add(4), get(p, BODY + 24), get(p, BODY + 8), get(p, BODY + 16));
                     for (i, v) in [&OURS as *const _ as usize, at, len, 0].into_iter().enumerate() { put(p, BODY + i * 8, v) }
                 }
                 s.more.store(if s.answered() { s.code.load(Relaxed) } else { 0 }, Relaxed);
