@@ -1,6 +1,6 @@
 //! What the plugins need to remember about the account, kept only in memory.
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// The id cutecord's own commands, messages and the server-info channel author use.
 pub const APP_ID: &str = "1000000000000000001";
@@ -131,7 +131,12 @@ pub struct State {
     pub deleted: HashMap<String, u64>,
     pub deleted_by_channel: HashMap<String, Vec<String>>,
     pub edits: HashMap<String, Vec<String>>,
+    /// Who is typing where, and until when.
     pub typing: HashMap<String, HashMap<String, u64>>,
+    /// The channels whose rows have typing dots now.
+    pub dots: BTreeSet<String>,
+    /// The muted channels of each server.
+    pub muted: HashMap<String, HashSet<String>>,
     pub unknown_users: HashSet<String>,
     /// Request headers used for the few lookups cutecord makes itself. Never written anywhere.
     pub auth: Vec<(String, String)>,

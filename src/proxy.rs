@@ -73,6 +73,7 @@ impl App {
         // Switching a plugin changes everyone's.
         if t.show(&[s.plugins.platform_indicators, s.plugins.user_voice_show]) { let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).cloned().collect(); st.changed.extend(all); }
         for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { t.set(n, &people::icons(&id, s, &st)) } }
+        if let Some((ids, events)) = channels::typing(s, &mut st) { t.typing(&ids); drop(st); self.emit_all(events) }
     }
 
     /// Whether a message is a real one that can be replied to or edited.
@@ -376,7 +377,7 @@ async fn gateway(app: Shared, client: WebSocket, host: String, query: String, ua
                 _ => {}
             }
         }
-        _ = tick.tick() => { let s = app.s(); app.show_icons(&s); let e = channels::typing_expire(&s, &mut app.st()); app.emit_all(e) }
+        _ = tick.tick() => { let s = app.s(); app.show_icons(&s) }
     } } Ok(()) }.await;
     app.clients.lock().unwrap().remove(&id);
     r
@@ -412,6 +413,8 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
+    let g = &d["user_guild_settings"];
+    for e in g.as_array().unwrap_or(&g["entries"].as_array().unwrap_or(&vec![])) { channels::note_muted(e, st) }
     for r in d.list("relationships") { st.note_relation(r) }
     if let Some(u) = d.s("resume_gateway_url") { st.resume_host = Some(u.trim_end_matches('/').into()); d["resume_gateway_url"] = format!("ws://127.0.0.1:{}/{}/resume", app.port, app.key).into() }
     let mine: Vec<Vec<String>> = d.list("merged_members").iter().map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).map(role_ids).unwrap_or_default()).collect();
@@ -471,6 +474,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 if s.plugins.fake_nitro && st.premium == 0 { d["premium_type"] = 2.into() }
                 if s.plugins.experiments { for k in ["flags", "public_flags"] { d[k] = (d[k].as_u64().unwrap_or(0) | 1).into() } }
             }
+            "USER_GUILD_SETTINGS_UPDATE" => channels::note_muted(d, st),
             "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => st.note_relation(d),
             "RELATIONSHIP_REMOVE" => if let Some(id) = d.s("id") { st.relations.remove(id); },
             "VOICE_STATE_UPDATE" => st.note_voice(d),
@@ -478,8 +482,8 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "MESSAGE_REACTION_ADD" => st.react(d, 1),
             "MESSAGE_REACTION_REMOVE" => st.react(d, -1),
             "MESSAGE_REACTION_REMOVE_ALL" | "MESSAGE_REACTION_REMOVE_EMOJI" => st.react(d, 0),
-            "TYPING_START" => after.extend(channels::typing_start(d, s, st)),
-            "MESSAGE_CREATE" => if let (Some(c), Some(u)) = (d.s("channel_id"), d["author"].s("id")) { after.extend(channels::typing_stop(c, u, s, st)) },
+            "TYPING_START" => channels::typing_start(d, st),
+            "MESSAGE_CREATE" => if let (Some(c), Some(u)) = (d.s("channel_id"), d["author"].s("id")) { channels::typing_stop(c, u, st) },
             "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" if s.plugins.message_logger => {
                 let (keep, gone) = messages::deleted(d, s, st);
                 let seq = v["s"].clone();

@@ -1,6 +1,7 @@
 //! ShowHiddenChannels, MemberCount, TypingIndicator, ForceOwnerCrown, ShowHiddenThings.
 use crate::{settings::Settings, state::*};
 use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashMap};
 
 const HISTORY: u64 = 1 << 16;
 /// Everything that writes or connects. The client greys these out itself when they're denied.
@@ -26,7 +27,6 @@ pub fn view(ch: &Value, guild_id: &str, s: &Settings, st: &mut State) -> Value {
         c["last_message_id"] = Value::Null;
         name = format!("🔒{name}");
     }
-    if s.plugins.typing_indicator && st.typing.get(&id).is_some_and(|t| !t.is_empty()) { name += " 💬" }
     c["name"] = name.into();
     c
 }
@@ -71,25 +71,31 @@ pub fn channel_event(id: &str, s: &Settings, st: &mut State) -> Option<Value> {
     Some(update(view(&raw, &gid, s, st), &gid))
 }
 
-pub fn typing_start(d: &Value, s: &Settings, st: &mut State) -> Option<Value> {
-    let (c, u) = (d.s("channel_id")?, d.s("user_id")?);
-    if !s.plugins.typing_indicator || u == st.me || !st.guilds.get(st.channel_guild.get(c)?)?.channels.contains_key(c) { return None }
-    let t = st.typing.entry(c.into()).or_default();
-    let first = t.is_empty();
-    t.insert(u.into(), now_secs() + TYPING_SECS);
-    if first { channel_event(c, s, st) } else { None }
+pub fn typing_start(d: &Value, st: &mut State) {
+    let (Some(c), Some(u)) = (d.s("channel_id"), d.s("user_id")) else { return };
+    if u != st.me && st.channel_guild.contains_key(c) { st.typing.entry(c.into()).or_default().insert(u.into(), now_secs() + TYPING_SECS); }
 }
 
-pub fn typing_stop(channel: &str, user: &str, s: &Settings, st: &mut State) -> Option<Value> {
-    let t = st.typing.get_mut(channel)?;
-    t.remove(user)?;
-    if t.is_empty() { st.typing.remove(channel); channel_event(channel, s, st) } else { None }
+pub fn typing_stop(channel: &str, user: &str, st: &mut State) { if let Some(t) = st.typing.get_mut(channel) { t.remove(user); } }
+
+/// Which channels a server's notification settings mute.
+pub fn note_muted(e: &Value, st: &mut State) {
+    let Some(g) = e.s("guild_id") else { return };
+    st.muted.insert(g.into(), e.list("channel_overrides").iter().filter(|o| o["muted"] == true).filter_map(|o| Some(o.s("channel_id")?.into())).collect());
 }
 
-pub fn typing_expire(s: &Settings, st: &mut State) -> Vec<Value> {
+/// The channels whose rows get typing dots, if they aren't the same as last time, and events that make Discord draw the changed ones again.
+pub fn typing(s: &Settings, st: &mut State) -> Option<(Vec<u64>, Vec<Value>)> {
     let now = now_secs();
-    let done: Vec<String> = st.typing.iter_mut().filter_map(|(c, t)| { t.retain(|_, e| *e > now); t.is_empty().then(|| c.clone()) }).collect();
-    done.iter().filter_map(|c| { st.typing.remove(c); channel_event(c, s, st) }).collect()
+    st.typing.retain(|_, t| { t.retain(|_, e| *e > now); !t.is_empty() });
+    let seen = |c: &str, t: &HashMap<String, u64>| (s.typing_in_current_channel || st.open.as_deref() != Some(c))
+        && (s.typing_in_muted_channels || !st.channel_guild.get(c).and_then(|g| st.muted.get(g)).is_some_and(|m| m.contains(c)))
+        && t.keys().any(|u| { let r = st.relations.get(u).copied().unwrap_or_default(); (s.typing_by_blocked_users || r.0 != 2) && (s.typing_by_ignored_users || !r.1) });
+    let dots: BTreeSet<String> = st.typing.iter().filter(|(c, t)| s.plugins.typing_indicator && seen(c, t)).map(|t| t.0.clone()).collect();
+    if dots == st.dots { return None }
+    let old = std::mem::replace(&mut st.dots, dots);
+    let changed: Vec<String> = old.symmetric_difference(&st.dots).cloned().collect();
+    Some((st.dots.iter().filter_map(|c| c.parse().ok()).collect(), changed.iter().filter_map(|c| channel_event(c, s, st)).collect()))
 }
 
 /// GUILD_MEMBER_LIST_UPDATE: counts, the owner's crown, and timeouts.
@@ -204,15 +210,26 @@ mod tests {
         assert!(u.len() == 1 && u[0]["d"]["name"] == "staff" && u[0]["d"]["guild_id"] == G && refresh(G, &s, &mut st).is_empty());
     }
     #[test]
-    fn typing_marks_and_unmarks() {
-        let (s, mut st, _) = setup();
-        let d = json!({ "channel_id": "175928847299117100", "user_id": "3" });
-        assert_eq!(typing_start(&d, &s, &mut st).unwrap()["d"]["name"], "open 💬");
-        assert!(typing_start(&d, &s, &mut st).is_none());
-        assert_eq!(typing_stop("175928847299117100", "3", &s, &mut st).unwrap()["d"]["name"], "open");
-        typing_start(&d, &s, &mut st);
-        st.typing.get_mut("175928847299117100").unwrap().insert("3".into(), 0);
-        assert_eq!(typing_expire(&s, &mut st).len(), 1);
+    fn typing_dots_come_and_go() {
+        let (mut s, mut st, _) = setup();
+        let c = "175928847299117100";
+        let d = json!({ "channel_id": c, "user_id": "3" });
+        typing_start(&d, &mut st);
+        let (ids, e) = typing(&s, &mut st).unwrap();
+        assert!(ids == [175928847299117100] && e.len() == 1 && e[0]["d"]["name"] == "open" && typing(&s, &mut st).is_none());
+        typing_stop(c, "3", &mut st);
+        assert!(typing(&s, &mut st).unwrap().0.is_empty());
+        // Neither blocked people nor muted channels, unless wanted.
+        typing_start(&d, &mut st);
+        st.note_relation(&json!({ "id": "3", "type": 2 }));
+        assert!(typing(&s, &mut st).is_none());
+        s.typing_by_blocked_users = true;
+        note_muted(&json!({ "guild_id": G, "channel_overrides": [{ "channel_id": c, "muted": true }] }), &mut st);
+        assert!(typing(&s, &mut st).is_none());
+        s.typing_in_muted_channels = true;
+        assert!(typing(&s, &mut st).is_some());
+        st.typing.get_mut(c).unwrap().insert("3".into(), 0);
+        assert!(typing(&s, &mut st).unwrap().0.is_empty());
     }
     #[test]
     fn requests_never_mention_hidden_channels() {
