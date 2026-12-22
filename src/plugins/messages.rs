@@ -32,7 +32,7 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
     let ours = author(m) != st.me || st.texts.on();
     if s.log_edits && s.log_attachments && m["attachments"].is_array() && ours && !st.deleted.contains_key(&id) && logged(m, s, st) {
         let gone: Vec<Value> = st.messages.get(&id).map_or(&[][..], |c| c.msg.list("attachments")).iter().filter(|a| !m.list("attachments").iter().any(|b| b.s("id") == a.s("id"))).cloned().collect();
-        if !gone.is_empty() { st.lost.entry(id.clone()).or_default().extend(gone) }
+        if !gone.is_empty() { st.newly_lost.extend(gone.iter().filter_map(|a| a.s("id").map(Into::into))); st.lost.entry(id.clone()).or_default().extend(gone) }
     }
     let old = st.messages.get(&id).and_then(|c| Some(Old { text: c.msg.s("content")?.into(), at: written(&c.msg).into() }));
     if let Some(old) = old {

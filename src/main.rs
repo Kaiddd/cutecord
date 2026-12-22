@@ -272,7 +272,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             *app.folded.lock().unwrap() = folded;
             let mut grey = logged::Marks::new(hook(f.grey.take(), grey::ROOM)?.unwrap_or(0), p.pid);
             grey.style(&s);
-            { let st = app.st(); grey.add(st.deleted.keys().filter(|i| !st.plain.contains(*i))); }
+            { let st = app.st(); grey.add(st.deleted.keys().filter(|i| !st.plain.contains(*i))); let gone: Vec<String> = st.lost.values().flatten().filter_map(|a| Some(a.get("id")?.as_str()?.into())).collect(); grey.add(&gone); }
             *app.grey.lock().unwrap() = grey;
             { let on = hook(f.dimmed.take(), dimmed::ROOM)?.is_some(); let mut st = app.st(); (st.red, st.dimmed) = (marks.on(), on); st.texts = shown::Texts::new(hook(f.shown.take(), shown::ROOM)?.unwrap_or(0), p.pid) }
             *app.logged.lock().unwrap() = marks;

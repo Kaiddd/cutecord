@@ -199,6 +199,7 @@ impl App {
     /// RoleColorEverywhere: mentions have the colours of this server.
     fn on_screen(&self, g: Option<String>, st: &mut State) { st.screen = g.unwrap_or_default(); self.recolor(st) }
     fn recolor(&self, st: &mut State) {
+        if !st.newly_lost.is_empty() { self.grey.lock().unwrap_or_else(|e| e.into_inner()).add(&std::mem::take(&mut st.newly_lost)) }
         self.reply.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());
         self.colors.lock().unwrap_or_else(|e| e.into_inner()).update(st);
         self.author.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());

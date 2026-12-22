@@ -217,6 +217,8 @@ pub struct State {
     pub edits: HashMap<String, Vec<Old>>,
     /// Files that an edit took from a message.
     pub lost: HashMap<String, Vec<Value>>,
+    /// The ids of those the client hasn't been told about yet.
+    pub newly_lost: Vec<String>,
     /// Who is typing where, in the order they started.
     pub typing: HashMap<String, Vec<Typer>>,
     /// The channels whose rows say now that somebody is typing, and what they show.
