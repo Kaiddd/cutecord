@@ -47,8 +47,11 @@ pub struct Icon { pub name: &'static str, pub places: u8, pub size: u8, pub colo
 // +48 new box(source), +50 flex(box), +58 items-center(box), +60 pixels(u8), +68 gap(box, pixels), +70 add child(box, child), +78 box to child(box, source).
 // +40 where the dots' size is, +80 where the end of a list item is, +88 what this row gets, +90 their colour, +a0 a source location,
 // +c0 a name, +d0 the table's row of the channel being made, +d8 where a channel's id is in what its row is made from, +e0 its icon, +e8 whether it's muted,
-// +f0 icon to child(icon, source), // +100 the channels with dots.
+// +f0 icon to child(icon, source), +100 the channels with dots.
+// For the rows of text channels: +910 new typing dots(key, colour, size, opacity) -> box, +918 add box(box, box) -> box, +920 the channel if it gets dots.
 std::arch::global_asm!(r#"
+.globl cute_cave
+.globl cute_cave_end
 .p2align 4
 cute_cave:
 .set D, cute_cave + 0x1000
@@ -194,10 +197,33 @@ cute_cave_icons:
     pop rbx
     ret
 
+// Whether somebody is typing in the channel r10. Changes only rax.
+cute_cave_typing:
+    push rdx
+    lea rdx, [rip + D + 0x108]
+    mov eax, [rip + D + 0x100]
+1:  dec eax
+    js 2f
+    cmp r10, [rdx + rax * 8]
+    jne 1b
+    pop rdx
+    mov eax, 1
+    ret
+2:  pop rdx
+    xor eax, eax
+    ret
+
 // Makes the row of the text channel at rcx with the function in r11, after changing its icon and look.
 cute_cave_text_row:
     mov rax, [rip + D + 0xd8]
     mov r10, [rcx + rax]
+    call cute_cave_typing
+    test eax, eax
+    cmovnz rax, r10
+    // Only if what makes them was found.
+    cmp qword ptr [rip + D + 0x910], 0
+    cmovz rax, [rip + D + 0x910]
+    mov [rip + D + 0x920], rax
     call cute_cave_find
     mov [rip + D + 0xd0], r10
     test r10, r10
@@ -219,9 +245,10 @@ cute_cave_text_row:
 3:  pop rdx
 4:  forward
     mov qword ptr [rip + D + 0xd0], 0
+    mov qword ptr [rip + D + 0x920], 0
     back
 
-// Makes the line with its icon and name with the function in r11, and puts icons at its end.
+// Makes the line with its icon and name with the function in r11, and puts icons and typing dots at its end.
 cute_cave_text_line:
     push rbx
     sub rsp, 0x20
@@ -233,7 +260,20 @@ cute_cave_text_line:
     lea rcx, [rax + 0x10]
     mov r8d, 4
     call cute_cave_icons
-1:  mov rax, rbx
+1:  mov rcx, [rip + D + 0x920]
+    test rcx, rcx
+    jz 2f
+    mov edx, 0xa6a6a6ff
+    mov eax, 0x40c00000
+    movd xmm2, eax
+    mov eax, 0x3f800000
+    movd xmm3, eax
+    call [rip + D + 0x910]
+    mov rcx, rbx
+    mov rdx, rax
+    call [rip + D + 0x918]
+    mov rbx, rax
+2:  mov rax, rbx
     add rsp, 0x20
     pop rbx
     ret
@@ -244,17 +284,9 @@ cute_cave_row:
     push rcx
     mov rax, [rip + D + 0xd8]
     mov r10, [rdx + rax]
-    xor ecx, ecx
-    mov eax, [rip + D + 0x100]
-1:  dec eax
-    js 2f
-    push rdx
-    lea rdx, [rip + D + 0x108]
-    cmp r10, [rdx + rax * 8]
-    pop rdx
-    jne 1b
-    mov ecx, 1
-2:  call cute_cave_find
+    call cute_cave_typing
+    mov ecx, eax
+    call cute_cave_find
     mov [rip + D + 0xd0], r10
     test r10, r10
     jz 5f
@@ -395,6 +427,8 @@ struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
 pub struct Cave { functions: Vec<(usize, usize)>, values: Vec<(usize, u64)>, push: Option<(usize, Vec<u8>)>, calls: Vec<Call>, numbers: HashMap<String, u16> }
 
 const SPACING: usize = 0x60;
+/// What makes typing dots for text channels.
+const DOTS: usize = 0x910;
 
 /// The only match in the code.
 fn only(pe: &Pe, re: &str, what: &str) -> Result<usize> {
@@ -526,6 +560,28 @@ impl Cave {
         Ok(())
     }
 
+    /// Typing dots in the rows of text channels: a box with dots that Discord has for its own rows.
+    pub fn text_dots(&mut self, pe: &Pe) -> Result<()> {
+        let push = self.push.as_ref().context("icons next to names: adding a child not found")?.0;
+        let line = self.calls.iter().find(|c| matches!(c.with, With::TextLine)).context("icons next to names: rows of text channels not found")?.to;
+        // Where it says who's typing under a chat, too. It keeps opacity, size, colour (rgba) and key in that order.
+        let made = Regex::new(r"(?s-u)\x0f\x28\xf3\x0f\x28\xfa\x89\xd6\x48\x89\xcf")?;
+        let has = pe.users_of(b"typing-dots")?;
+        let mut dots = vec![];
+        for f in pe.users_of(b"typing-users-dots")? { let (a, b) = pe.function_range(f)?; dots.extend(calls(pe, a, b).into_iter().map(|c| c.1).filter(|t| has.contains(t))) }
+        dots.sort(); dots.dedup();
+        dots.retain(|f| pe.bytes(*f, 0x50).is_some_and(|b| made.is_match(b)));
+        let [dots] = dots[..] else { bail!("{WHAT}: found {} typing dots for text channels", dots.len()) };
+        // The line adds its icon, name and what's after it with a function that wraps the box as a child of kind 0 and adds it.
+        let wraps = Regex::new(r"(?s-u)\xc7\x02\x00\x00\x00\x00\x48\x89\x72\x08")?;
+        let (a, b) = pe.function_range(line)?;
+        let mut n: HashMap<usize, usize> = HashMap::new();
+        for (_, t) in calls(pe, a, b) { *n.entry(t).or_default() += 1 }
+        let add: Vec<usize> = n.into_iter().filter(|n| n.1 > 1).map(|n| n.0).filter(|t| pe.function_range(*t).is_ok_and(|(a, b)| b - a < 0x100 && calls(pe, a, b).iter().any(|c| c.1 == push) && pe.bytes(a, b - a).is_some_and(|b| wraps.is_match(b)))).collect();
+        let [add] = add[..] else { bail!("{WHAT}: found {} functions that add a box", add.len()) };
+        self.functions.extend([(DOTS, dots), (0x918, add)]);
+        Ok(())
+    }
     /// The names in the member list.
     pub fn names(&mut self, pe: &Pe) -> Result<()> {
         // A list with room for one 32-byte child inside: "if full, grow", then append.
@@ -630,6 +686,176 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // `cave_test_call` calls a function with eight arguments and tells whether it kept what it has to keep.
+    // The others stand in for Discord's: they note who was called with what, check the stack, and leave rubbish in
+    // everything a function may change. `cave_test_row` makes a line on the way, like Discord's rows.
+    core::arch::global_asm!(r#"
+    cave_test_call:
+        .irp r, rbx, rbp, rsi, rdi, r12, r13, r14, r15
+        push \r
+        .endr
+        sub rsp, 0x78
+        movups [rsp + 0x50], xmm6
+        mov [rsp + 0x60], r8
+        mov r11, rcx
+        mov r10, rdx
+        .irp i, 0x20, 0x28, 0x30, 0x38
+        mov rax, [r10 + \i]
+        mov [rsp + \i], rax
+        .endr
+        mov rcx, [r10]
+        mov rdx, [r10 + 8]
+        mov r8, [r10 + 16]
+        mov r9, [r10 + 24]
+        .irp r, rbx, rbp, rsi, rdi, r12, r13, r14, r15
+        mov \r, 0x1234567
+        .endr
+        pcmpeqd xmm6, xmm6
+        call r11
+        mov r10, [rsp + 0x60]
+        mov [r10], rax
+        xor eax, eax
+        .irp r, rbx, rbp, rsi, rdi, r12, r13, r14, r15
+        cmp \r, 0x1234567
+        jne 9f
+        .endr
+        movmskps ecx, xmm6
+        cmp ecx, 15
+        sete al
+    9:  movups xmm6, [rsp + 0x50]
+        add rsp, 0x78
+        .irp r, r15, r14, r13, r12, rdi, rsi, rbp, rbx
+        pop \r
+        .endr
+        ret
+    cave_test_note:
+        // Eight values each: who, four arguments, xmm2 and xmm3, the fifth argument.
+        mov r10, [rip + cave_test_log]
+        mov [r10], rax
+        mov [r10 + 8], rcx
+        mov [r10 + 16], rdx
+        mov [r10 + 24], r8
+        mov [r10 + 32], r9
+        movd [r10 + 40], xmm2
+        movd [r10 + 44], xmm3
+        mov r11, [rsp + 0x30]
+        mov [r10 + 48], r11
+        lea r11, [r10 + 64]
+        mov [rip + cave_test_log], r11
+        ret
+    .irp n, 1, 2, 3, 4, 5, 6, 7, 8, 9
+    cave_test_\n:
+        mov eax, \n
+        jmp cave_test_any
+    .endr
+    cave_test_any:
+        test spl, 15
+        jz 9f
+        call cave_test_note
+        mov r10, -1
+        .irp i, 0x08, 0x10, 0x18, 0x20
+        mov [rsp + \i], r10
+        .endr
+        .irp r, rcx, rdx, r8, r9, r11
+        mov \r, r10
+        .endr
+        .irp r, xmm0, xmm1, xmm2, xmm3, xmm4, xmm5
+        pcmpeqd \r, \r
+        .endr
+        shl eax, 12
+        ret
+    9:  ud2
+    cave_test_row:
+        test spl, 15
+        jz 9b
+        mov eax, 100
+        call cave_test_note
+        sub rsp, 0x28
+        mov rcx, 0x55
+        mov rdx, 0x66
+        call [rip + cave_test_line]
+        add rsp, 0x28
+        mov eax, 100
+        jmp cave_test_any
+    .bss
+    .p2align 3
+    cave_test_log: .quad 0
+    cave_test_line: .quad 0
+    .text
+    "#);
+    extern "C" {
+        fn cave_test_call(f: usize, args: *const u64, out: *mut u64) -> u32;
+        fn cave_test_row(); fn cave_test_1(); fn cave_test_2(); fn cave_test_3(); fn cave_test_4(); fn cave_test_5(); fn cave_test_6(); fn cave_test_7(); fn cave_test_8(); fn cave_test_9();
+        static mut cave_test_log: *mut u64; static mut cave_test_line: usize;
+    }
+    /// Our code in this process, with stand-ins for Discord's functions.
+    struct Here { at: usize, entries: Vec<usize>, log: Vec<u64> }
+    /// What the stand-ins store is kept in one place.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    impl Here {
+        fn new(functions: &[(usize, unsafe extern "C" fn())], values: &[(usize, u64)], calls: &[(With, unsafe extern "C" fn(), u8)]) -> Self {
+            use windows_sys::Win32::System::{Memory::*, Threading::GetCurrentProcess};
+            unsafe {
+                let at = crate::launch::near(GetCurrentProcess(), code().as_ptr() as usize & !0xffff, LEN + 0x1000).unwrap() as usize;
+                let c = Cave { functions: functions.iter().map(|f| (f.0, f.1 as usize)).collect(), values: values.into(), calls: calls.iter().enumerate().map(|(i, c)| Call { at: at + LEN + i * 5, old: vec![0; 5], to: c.1 as usize, with: c.0, place: c.2 }).collect(), ..Default::default() };
+                let (b, p) = c.place(0, at).unwrap();
+                std::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, b.len());
+                assert!(VirtualProtect(at as _, CODE, PAGE_EXECUTE_READ, &mut 0) != 0);
+                Self { at, entries: p.iter().map(|p| (p.rva + 5).wrapping_add_signed(i32::from_le_bytes(p.new[1..5].try_into().unwrap()) as isize)).collect(), log: vec![0; 64 * 8] }
+            }
+        }
+        fn put(&self, o: usize, v: &[u64]) { unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), (self.at + CODE + o) as *mut u64, v.len()) } }
+        fn read(&self, o: usize) -> u64 { unsafe { *((self.at + CODE + o) as *const u64) } }
+        /// The icons of an id, as cutecord writes them.
+        fn icons(&self, id: u64, icons: &[(u16, u8, u8, u32)]) {
+            let v: Vec<u64> = std::iter::once(id).chain(icons.iter().map(|i| i.0 as u64 | (i.1 as u64) << 16 | (i.2 as u64) << 24 | (i.3 as u64) << 32)).chain([0]).collect();
+            self.put(TABLE - CODE + (id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize * ROW, &v);
+        }
+        /// Runs one entry; what it returned, and what was called.
+        fn run(&mut self, entry: usize, args: [u64; 8]) -> (u64, Vec<[u64; 8]>) {
+            self.log.fill(0);
+            let mut out = 0;
+            unsafe {
+                cave_test_log = self.log.as_mut_ptr();
+                assert_eq!(cave_test_call(self.entries[entry], args.as_ptr(), &mut out), 1, "registers changed");
+            }
+            (out, self.log.chunks(8).take_while(|c| c[0] != 0).map(|c| c.try_into().unwrap()).collect())
+        }
+    }
+    const DOT: u64 = 6f32.to_bits() as u64 | (1f32.to_bits() as u64) << 32;
+
+    #[test]
+    fn text_rows_get_dots_and_icons() {
+        let _one = ONE.lock().unwrap();
+        let (id, other) = (600_000_000_000_000_002, 77);
+        let mut channel = [0u64; 0x24];
+        channel[0xd8 / 8] = id;
+        let mut h = Here::new(&[(0, cave_test_3), (SPACING, cave_test_4), (DOTS, cave_test_5), (0x918, cave_test_6)], &[(0xd8, 0xd8), (0xe0, 0xfe), (0xe8, 0x104)], &[(With::TextRow, cave_test_row, 0), (With::TextLine, cave_test_2, 0)]);
+        unsafe { cave_test_line = h.entries[1] }
+        let a = [channel.as_ptr() as u64, 2, 3, 4, 5, 6, 7, 8];
+        let who = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).collect::<Vec<_>>();
+        // Nothing for this channel: only Discord's functions, with what they were called with.
+        h.put(0x100, &[1, other]);
+        let (_, l) = h.run(0, a);
+        assert_eq!(who(&l), [100, 2, 100]);
+        assert!(l[0][1..5] == a[..4] && l[0][6] == 5 && l[1][1..3] == [0x55, 0x66]);
+        // Somebody is typing: the dots are made with the channel as their key and added to the finished line.
+        h.put(0x100, &[2, other, id]);
+        let (_, l) = h.run(0, a);
+        assert_eq!(who(&l), [100, 2, 5, 6, 100]);
+        assert!(l[2][1..3] == [id, 0xa6a6_a6ff] && l[2][5] == DOT && l[3][1..3] == [2 << 12, 5 << 12]);
+        assert_eq!((h.read(0x920), h.read(0xd0)), (0, 0));
+        // With an icon at the end, and a look and an icon of the channel's own.
+        h.icons(id, &[(290, END | MUTED, 20, 0), (391, CHANNEL, 20, 0)]);
+        let (_, l) = h.run(0, a);
+        assert_eq!(who(&l), [100, 2, 4, 3, 5, 6, 100]);
+        assert!(l[3][1] == (2 << 12) + 0x10 && channel_look(&channel) == (391, 1));
+        // Dots that weren't found aren't called.
+        h.put(DOTS, &[0]);
+        assert_eq!(who(&h.run(0, a).1), [100, 2, 4, 3, 100]);
+    }
+    fn channel_look(c: &[u64]) -> (u16, u8) { let b: Vec<u8> = c.iter().flat_map(|x| x.to_le_bytes()).collect(); (u16::from_le_bytes([b[0xfe], b[0xff]]), b[0x104]) }
+
     /// Needs a real client: `CUTECORD_TEST_EXE=...\Discord.exe cargo test`.
     #[test]
     fn real_client() {
@@ -640,8 +866,9 @@ mod tests {
         c.names(&pe).unwrap();
         c.text_rows(&pe).unwrap();
         c.dots(&pe).unwrap();
+        c.text_dots(&pe).unwrap();
         println!("{:x?} {:x?}", c.functions, c.values);
         let (b, p) = c.place(pe.base, pe.base + 0x3000_0000).unwrap();
-        if let Some(o) = std::env::var_os("CUTECORD_TEST_OUT") { std::fs::write(o, &b[..TABLE]).unwrap(); for x in &p { println!("{:x} {:02x?} -> {:02x?}", x.rva, x.old, x.new) } }
+        if let Some(o) = std::env::var_os("CUTECORD_TEST_OUT") { let o = o.into_string().unwrap(); std::fs::write(&o, &b[..TABLE]).unwrap(); std::fs::write(o + ".txt", p.iter().map(|x| format!("{:x} {}\n", x.rva, x.new.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect::<String>()).unwrap(); }
     }
 }

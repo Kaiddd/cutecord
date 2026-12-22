@@ -45,7 +45,7 @@ fn apply(h: *mut c_void, base: usize, p: &Patch) -> Result<()> {
 }
 
 /// Memory that code at `base` can reach (2 GB in each direction; Discord itself is well below that).
-fn near(h: *mut c_void, base: usize, len: usize) -> Option<*mut c_void> {
+pub fn near(h: *mut c_void, base: usize, len: usize) -> Option<*mut c_void> {
     (1..0x6000).map(|i| unsafe { VirtualAllocEx(h, (base + i * 0x10000) as _, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) }).find(|p| !p.is_null())
 }
 
