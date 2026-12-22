@@ -59,6 +59,8 @@ pub const PROFILE: u8 = 64;
 pub const SERVER: u8 = 128;
 /// Where somebody's badges start on their profile. The same as the one before: servers have rows of their own.
 pub const BADGES: u8 = SERVER;
+/// Whose icons are yours, for the popout over your panel, which doesn't say who you are.
+pub const OWN: u64 = 1;
 /// The colour of the text around the icon.
 pub const PLAIN: u32 = u32::MAX;
 
@@ -100,6 +102,7 @@ const VOICE: u32 = 7;
 // +af0 one more than how long the one whose card is made has been there, +af8 whether times have letters.
 // For avatars that overlap: +d00 stacked avatars to child(result, what they are, source), +d08 picture(result, text with its address,
 // size as a float), +d10 what a handler can do that only keeps a click from what's behind.
+// For embeds of profiles: +d40 where the user's id is from rbp.
 std::arch::global_asm!(r#"
 .globl cute_cave
 .globl cute_cave_end
@@ -1432,6 +1435,24 @@ cute_cave_after:
     pop rbx
     ret
 
+// A new line for things next to each other, cl pixels apart, that may shrink.
+cute_cave_side:
+    sub rsp, 0x28
+    call [rip + D + 0x60]
+    movss [rsp + 0x20], xmm0
+    call [rip + D + 0x960]
+    mov rcx, rax
+    call [rip + D + 0x968]
+    mov rcx, rax
+    call [rip + D + 0x970]
+    mov rcx, rax
+    call [rip + D + 0x978]
+    mov rcx, rax
+    movss xmm1, [rsp + 0x20]
+    call [rip + D + 0x980]
+    add rsp, 0x28
+    ret
+
 // Puts the box with a profile's name at rdx into the one at rcx with the function in r11, which returns that.
 // If there are icons for them, a line with the name and the icons goes there instead, made like Discord's for a name with a tag.
 // What it's made from is in rsi.
@@ -1454,18 +1475,7 @@ cute_cave_profile:
     mov r12, r10
     mov r13, r11
     mov cl, 6
-    call [rip + D + 0x60]
-    movss [rsp + 0x30], xmm0
-    call [rip + D + 0x960]
-    mov rcx, rax
-    call [rip + D + 0x968]
-    mov rcx, rax
-    call [rip + D + 0x970]
-    mov rcx, rax
-    call [rip + D + 0x978]
-    mov rcx, rax
-    movss xmm1, [rsp + 0x30]
-    call [rip + D + 0x980]
+    call cute_cave_side
     mov rcx, rax
     mov rdx, rdi
     call r13
@@ -1513,18 +1523,7 @@ cute_cave_badges:
     mov r12, r10
     mov r13, r11
     mov cl, 4
-    call [rip + D + 0x60]
-    movss [rsp + 0x48], xmm0
-    call [rip + D + 0x960]
-    mov rcx, rax
-    call [rip + D + 0x968]
-    mov rcx, rax
-    call [rip + D + 0x970]
-    mov rcx, rax
-    call [rip + D + 0x978]
-    mov rcx, rax
-    movss xmm1, [rsp + 0x48]
-    call [rip + D + 0x980]
+    call cute_cave_side
     mov [rsp + 0x48], rax
     lea rcx, [rax + 0x10]
     mov rdx, r12
@@ -1564,6 +1563,60 @@ cute_cave_badges:
     add rsp, 0x58
     pop r13
     pop r12
+    pop rdi
+    pop rbx
+    ret
+
+// Puts your username (rdx) into its box (rcx) in the popout over your panel: what comes out is a line with that box and
+// your platforms, which are in the table for the id 1. Discord's badges come behind it, if there are any.
+cute_cave_account:
+    push rbx
+    push rdi
+    sub rsp, 0x28
+    call r11
+    mov rbx, rax
+    mov r10d, 1
+    call cute_cave_find
+    mov eax, 128
+    call cute_cave_shown
+    test eax, eax
+    jz 1f
+    mov rdi, r10
+    mov cl, 4
+    call cute_cave_side
+    mov rcx, rax
+    mov rdx, rbx
+    call [rip + D + 0x918]
+    mov rbx, rax
+    lea rcx, [rax + 0x10]
+    mov rdx, rdi
+    mov r8d, 128
+    call cute_cave_icons
+1:  mov rax, rbx
+    add rsp, 0x28
+    pop rdi
+    pop rbx
+    ret
+
+// Puts the name into its line on a profile's embed, which leaves room between things, and the icons behind it.
+cute_cave_embed:
+    push rbx
+    push rdi
+    sub rsp, 0x28
+    mov rax, [rip + D + 0xd40]
+    mov r10, [rbp + rax]
+    call cute_cave_find
+    mov rdi, r10
+    call r11
+    mov rbx, rax
+    test rdi, rdi
+    jz 1f
+    lea rcx, [rax + 0x10]
+    mov rdx, rdi
+    mov r8d, 128
+    call cute_cave_icons
+1:  mov rax, rbx
+    add rsp, 0x28
     pop rdi
     pop rbx
     ret
@@ -1771,14 +1824,14 @@ cute_cave_look:
     ret
 cute_cave_end:
 "#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_end: u8;
+extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_end: u8;
     static cute_cave_click: u8; static cute_cave_draw: u8; static cute_cave_tree: u8; static cute_cave_nothing: u8; static cute_cave_gone: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
 fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
 
 /// Our code that runs instead of a function of Discord's.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges }
+enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed }
 /// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
@@ -2108,6 +2161,65 @@ impl Cave {
         self.calls.extend(two);
         Ok(())
     }
+    /// Your platforms in the popout over your panel.
+    pub fn account(&mut self, pe: &Pe) -> Result<()> {
+        const LOOKS: &str = "icons next to names: the popout over your panel looks different";
+        const ID: &[u8] = b"account-popout-badges";
+        self.lines()?;
+        let [f] = pe.users_of(ID)?[..] else { bail!(LOOKS) };
+        let (a, b) = pe.function_range(f)?;
+        let d = pe.bytes(a, b - a).context("code")?;
+        // mov rcx, rsi: the box; mov rdx, rbx: your username; call; nop; mov rsi, rax; mov [rbp + ..], rax; cmp qword [r14 + badges], -1; je;
+        // .. the length of the id; lea r9, [id]; call what makes the badges.
+        let re = Regex::new(r"(?s-u)\x48\x89\xf1\x48\x89\xda(\xe8)....\x90\x48\x89\xc6\x48\x89\x85....\x49\x83\x7e.\xff\x0f\x84.{4,64}?\x48\xc7\x44\x24\x20\x15\x00\x00\x00.{0,8}?\x4c\x8d\x0d(....)\xe8")?;
+        let found: Vec<_> = re.captures_iter(d).collect();
+        let [m] = &found[..] else { bail!(LOOKS) };
+        let id = a + m.get(2).context("code")?.end();
+        let id = id.wrapping_add_signed(i32::from_le_bytes(m[2].try_into()?) as isize);
+        if pe.bytes(id, ID.len()) != Some(ID) { bail!(LOOKS) }
+        let at = a + m.get(1).context("code")?.start();
+        let to = calls(pe, at, at + 5).first().context(LOOKS)?.1;
+        self.calls.push(call(pe, at, to, With::Account, 0)?);
+        Ok(())
+    }
+    /// Next to the name on embeds of profiles.
+    pub fn embeds(&mut self, pe: &Pe) -> Result<()> {
+        const LOOKS: &str = "icons next to names: embeds of profiles look different";
+        let (gap, shrink) = self.lines()?;
+        let push = self.push.as_ref().context(LOOKS)?.0;
+        let [f] = pe.users_of(b"profile-embed-display-name-row")?[..] else { bail!(LOOKS) };
+        let (a, b) = pe.function_range(f)?;
+        let d = pe.bytes(a, b - a).context("code")?;
+        let to = |at: usize| calls(pe, a + at, a + at + 5).first().map(|c| c.1);
+        // The line: .. gap; nop; ..; mov rcx, rax; call shrink; nop; mov [rbp + line], rax
+        let line = Regex::new(r"(?s-u)\x0f\x28\xc8(\xe8)....\x90(?:\x88\x9d....){0,3}\x48\x89\xc1(\xe8)....\x90\x48\x89\x85(....)")?;
+        let line: Vec<_> = line.captures_iter(d).filter(|m| [(1, gap), (2, shrink)].iter().all(|(i, f)| m.get(*i).and_then(|c| to(c.start())) == Some(*f))).collect();
+        let [line] = &line[..] else { bail!(LOOKS) };
+        // The name goes in: mov rcx, [rbp + line]; xor edx, edx; mov [rbp + ..], dl ..; mov rdx, rax; call
+        let after = line.get(0).context("code")?.end();
+        let add = Regex::new(r"(?s-u)\x48\x8b\x8d(....)\x31\xd2(?:\x88\x95....){0,3}\x48\x89\xc2(\xe8)")?;
+        let m = add.captures_iter(&d[after..]).find(|m| m[1] == line[3]).context(LOOKS)?;
+        let at = after + m.get(2).context("code")?.start();
+        let add = to(at).context(LOOKS)?;
+        let (x, y) = pe.function_range(add)?;
+        if at - after > 0x600 || !calls(pe, x, y).iter().any(|c| c.1 == push) { bail!(LOOKS) }
+        // Who it is: mov [rbp + id], rdx at the start. What the name is drawn from in between has it after the text:
+        // mov rcx, [rbp + id]; mov [rbp + from + 10h], rcx; movups [rbp + from], xmm0
+        let int = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap());
+        let first = Regex::new(r"(?s-u)\x48\x89\x95(....)")?;
+        let id = &first.captures(&d[..0x80]).context(LOOKS)?[1];
+        let from = Regex::new(r"(?s-u)\x48\x8b\x8d(....)\x48\x89\x8d(....)\x0f\x11\x85(....)")?;
+        if !from.captures_iter(&d[after..at]).any(|m| m[1] == *id && int(&m[2]) - int(&m[3]) == 16) { bail!(LOOKS) }
+        self.values.push((0xd40, int(id) as i64 as u64));
+        self.calls.push(call(pe, a + at, add, With::Embed, 0)?);
+        Ok(())
+    }
+    /// What makes lines, found with the profiles: the room between things, and that they may shrink.
+    fn lines(&self) -> Result<(usize, usize)> {
+        let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1);
+        let (Some(gap), Some(shrink), Some(_), Some(_)) = (has(0x980), has(0x978), has(0x918), has(SPACING)) else { bail!("{WHAT}: how to make lines not found") };
+        Ok((gap, shrink))
+    }
     /// Texts for icons that are pointed at, and clicks on them.
     pub fn tips(&mut self, pe: &Pe) -> Result<()> {
         let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1);
@@ -2375,7 +2487,7 @@ impl Cave {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
             let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row,
-                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges };
+                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed };
             if matches!(c.with, With::Reason) { p.push(patch(c.at, &c.old, 0xe8, entry(with))?); continue }
             // lea r11, [to]; mov r10d, place; jmp with
             b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
@@ -2861,6 +2973,29 @@ mod tests {
     }
 
     #[test]
+    fn your_popout_and_embeds_of_profiles_get_icons() {
+        let _one = ONE.lock().unwrap();
+        let id = 600_000_000_000_000_013;
+        let from = [0u64, 0, id];
+        // 5 makes the line, 7 puts the username's box into it, 3 is what makes that box, 4 what puts a name into its line.
+        let mut h = Here::new(&[(0, cave_test_1), (SPACING, cave_test_6), (0x918, cave_test_7), (0x960, cave_test_6), (0x968, cave_test_6), (0x970, cave_test_6), (0x978, cave_test_6), (0x980, cave_test_5)],
+            &[(0xd40, 16)], &[(With::Account, cave_test_3, 0), (With::Embed, cave_test_4, 0)]);
+        let entry = h.entries[1];
+        h.with_rbx(entry, from.as_ptr() as u64);
+        for (places, n) in [(BADGES, 2), (MESSAGES | PROFILE, 0)] {
+            for who in [OWN, id] { h.icons(who, &[(290, places, 20, 0x45a366ff), (291, places, 17, 0xda3e44ff), (292, MEMBERS, 16, 0)]) }
+            let got = |l: &[[u64; 8]]| l.iter().filter(|c| c[0] == 1).map(|c| c[1]).collect::<Vec<_>>();
+            let (r, l) = h.run(0, [0x1111, 0x2222, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(l[0][..3], [3, 0x1111, 0x2222]);
+            assert_eq!(r, if n > 0 { 7 << 12 } else { 3 << 12 });
+            assert_eq!(l.iter().filter(|c| c[0] == 7).map(|c| [c[1], c[2]]).collect::<Vec<_>>(), if n > 0 { vec![[5 << 12, 3 << 12]] } else { vec![] });
+            assert_eq!(got(&l), vec![(7 << 12) + 0x10; n]);
+            let (r, l) = h.run(2, [0x1111, 0x2222, 0, 0, 0, 0, 0, 0]);
+            assert!(r == 4 << 12 && l[0][..3] == [4, 0x1111, 0x2222]);
+            assert_eq!(got(&l), vec![(4 << 12) + 0x10; n]);
+        }
+    }
+    #[test]
     fn profiles_get_icons_before_the_badges() {
         let _one = ONE.lock().unwrap();
         let id = 600_000_000_000_000_012;
@@ -3177,6 +3312,8 @@ mod tests {
         c.dms(&pe).unwrap();
         c.profiles(&pe).unwrap();
         c.badges(&pe).unwrap();
+        c.account(&pe).unwrap();
+        c.embeds(&pe).unwrap();
         c.tips(&pe).unwrap();
         c.avatars(&pe).unwrap();
         c.stacks(&pe).unwrap();
