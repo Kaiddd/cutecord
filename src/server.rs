@@ -8,6 +8,22 @@ const PEOPLE: [(&str, fn(u64, bool) -> bool); 3] = [("Friends", |t, _| t == 1), 
 
 /// A moment as Windows writes it here: "1/31/2017 3:20 PM".
 fn local(secs: u64) -> String { let (d, t) = parts(secs); format!("{d} {t}").trim_end().into() }
+/// "January 31, 2017", in Windows' language.
+pub fn long_day(secs: u64) -> String {
+    use windows_sys::Win32::{Foundation::{FILETIME, SYSTEMTIME}, Globalization::*, System::Time::*};
+    unsafe {
+        let t = (secs + 11_644_473_600) * 10_000_000;
+        let (mut utc, mut here): (SYSTEMTIME, SYSTEMTIME) = std::mem::zeroed();
+        let (mut form, mut d) = ([0u16; 80], [0u16; 120]);
+        if FileTimeToSystemTime(&FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut here) == 0 { return iso_from_secs(secs)[..10].into() }
+        // The long form of this language, without the day of the week.
+        let n = GetLocaleInfoEx(std::ptr::null(), LOCALE_SLONGDATE, form.as_mut_ptr(), 80);
+        let form = String::from_utf16_lossy(&form[..(n - 1).max(0) as usize]).replace("dddd", "");
+        let form: Vec<u16> = form.trim_matches(|c: char| c.is_whitespace() || ",.;".contains(c)).encode_utf16().chain([0]).collect();
+        let n = GetDateFormatEx(std::ptr::null(), 0, &here, form.as_ptr(), d.as_mut_ptr(), 120, std::ptr::null());
+        String::from_utf16_lossy(&d[..(n - 1).max(0) as usize])
+    }
+}
 /// Only the day.
 pub fn day(secs: u64) -> String { parts(secs).0 }
 fn parts(secs: u64) -> (String, String) {

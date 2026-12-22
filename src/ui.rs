@@ -146,6 +146,36 @@ impl Tree {
             (0..all.Length().ok()?).find_map(|i| Some(all.GetElement(i).ok()?.CachedAutomationId().ok()?.to_string().strip_prefix("chat-messages-")?.split_once('-')?.0.to_string()))
         }
     }
+    /// The channel on screen, one of its messages, and the largest thing around that which starts right under the channel's header.
+    fn chat(&self) -> Option<(String, IUIAutomationElement, IUIAutomationElement)> {
+        unsafe {
+            let c = self.uia.CreateCacheRequest().ok()?;
+            c.AddProperty(UIA_AutomationIdPropertyId).ok()?;
+            let all = self.root.FindAllBuildCache(TreeScope_Descendants, &self.uia.CreateTrueCondition().ok()?, &c).ok()?;
+            let (ch, msg) = (0..all.Length().ok()?).find_map(|i| { let e = all.GetElement(i).ok()?; let (c, m) = { let id = e.CachedAutomationId().ok()?.to_string(); let (c, m) = id.strip_prefix("chat-messages-")?.split_once('-')?; (c.to_string(), m.to_string()) }; (c.parse::<u64>().is_ok() && m.parse::<u64>().is_ok()).then_some((c, e)) })?;
+            let walk = self.uia.ControlViewWalker().ok()?;
+            let (area, k) = (pop::area(self.hwnd), GetDpiForWindow(self.hwnd) as i32);
+            let (mut e, mut best) = (msg.clone(), None);
+            for _ in 0..24 {
+                let Ok(up) = walk.GetParentElement(&e) else { break };
+                if under_header(up.CurrentBoundingRectangle().ok()?, area, k) { best = Some(up.clone()) }
+                e = up;
+            }
+            Some((ch, msg, best?))
+        }
+    }
+    /// Where Discord shows something on top. None if it covers everything.
+    fn on_top(&self) -> Option<Vec<RECT>> {
+        unsafe {
+            let any = [UIA_WindowControlTypeId, UIA_MenuControlTypeId, UIA_ToolTipControlTypeId].into_iter().filter_map(|t| self.of(t)).reduce(|a, b| self.uia.CreateOrCondition(&a, &b).unwrap_or(a))?;
+            let c = self.uia.CreateCacheRequest().ok()?;
+            c.AddProperty(UIA_BoundingRectanglePropertyId).ok()?;
+            let all = self.root.FindAllBuildCache(TreeScope_Descendants, &any, &c).ok()?;
+            let r: Vec<RECT> = (0..all.Length().ok()?).filter_map(|i| all.GetElement(i).ok()?.CachedBoundingRectangle().ok()).chain(self.by_id("search-popout").and_then(|e| e.CurrentBoundingRectangle().ok())).filter(|r| r.right > r.left && r.bottom > r.top).collect();
+            let a = pop::area(self.hwnd);
+            (!r.iter().any(|r| (r.right - r.left) * 10 > (a.right - a.left) * 9 && (r.bottom - r.top) * 10 > (a.bottom - a.top) * 9)).then_some(r)
+        }
+    }
     /// Something of Discord's is open on top.
     fn popup(&self) -> bool {
         self.by_id("search-popout").is_some() || [UIA_WindowControlTypeId, UIA_MenuControlTypeId, UIA_ToolTipControlTypeId].into_iter()
@@ -207,6 +237,12 @@ impl Tree {
     }
 }
 
+/// Whether something starts under a channel's header, which ends 80 below the window's top, and is large enough for a chat.
+fn under_header(r: RECT, window: RECT, dpi: i32) -> bool {
+    let d = |n: i32| n * dpi / 96;
+    (d(56)..=d(150)).contains(&(r.top - window.top)) && r.left - window.left >= d(60) && r.right <= window.right + 2 && r.right - r.left >= d(200) && r.bottom - r.top >= d(150)
+}
+
 /// Discord's open context menu, and what it was opened on.
 #[derive(Default)]
 struct Menus { /// The screen as it was before a menu.
@@ -259,6 +295,53 @@ impl Timer {
         if at == self.sent { return }
         self.sent = at;
         pop::send(app, match (at, &self.line) { (Some((r, since)), Some(l)) => Show::Timer { at: r, name: l.2.clone(), since }, _ => Show::NoTimer });
+    }
+}
+
+/// ShowHiddenChannels: Vencord's lock screen, over the chat of a channel this account can't open, its message box and the member list.
+/// Whatever isn't found where it should be leaves the message with the same text that's underneath.
+#[derive(Default)]
+struct Locked { channel: String, found: Option<(IUIAutomationElement, IUIAutomationElement)>, sent: Option<pop::Lock>, ground: u32, next: Option<Instant>, look: Option<Instant> }
+impl Locked {
+    fn check(&mut self, app: &App, hwnd: HWND, tree: impl Fn() -> Option<Tree>, covered: bool, clicked: bool) {
+        let on = !covered && app.s().plugins.show_hidden_channels && !app.st().listed.is_empty();
+        if self.next.is_some_and(|n| Instant::now() < n) && (on || self.sent.is_none()) { return }
+        self.next = Some(Instant::now() + Duration::from_millis(80));
+        let want = if on { self.want(app, hwnd, tree, clicked) } else { None };
+        if want == self.sent { return }
+        pop::send(app, match &want { Some(l) => Show::Lock(l.clone()), None => Show::NoLock });
+        self.sent = want;
+    }
+    fn want(&mut self, app: &App, hwnd: HWND, tree: impl Fn() -> Option<Tree>, clicked: bool) -> Option<pop::Lock> {
+        let rect = |e: &IUIAutomationElement| unsafe { e.CurrentBoundingRectangle() }.ok().filter(|r| r.right > r.left && r.bottom > r.top);
+        let open = |f: &(IUIAutomationElement, IUIAutomationElement)| { rect(&f.0)?; rect(&f.1) };
+        let mut at = self.found.as_ref().and_then(open);
+        // Looking around costs more, so without a click it only happens now and then.
+        if self.sent.is_none() && !clicked && self.look.is_some_and(|l| Instant::now() < l) { return None }
+        self.look = Some(Instant::now() + Duration::from_millis(1500));
+        let t = tree()?;
+        let holes = t.on_top()?;
+        if at.is_none() {
+            match t.chat() {
+                Some((c, msg, around)) => { self.channel = c; self.found = Some((msg, around)); at = self.found.as_ref().and_then(open) }
+                // A menu hides everything else from the tree, but not from the screen.
+                None if !holes.is_empty() => return self.sent.clone().map(|l| pop::Lock { holes, ..l }),
+                None => return None,
+            }
+        }
+        let (at, area) = (at?, pop::area(hwnd));
+        let (page, people) = {
+            let (s, st) = (app.s(), app.st());
+            let page = crate::plugins::channels::page(&self.channel, &s, &st, crate::server::long_day)?;
+            let people = page.connected.iter().flatten().map(|u| st.users.get(u).map_or("Unknown User".into(), |u| u.name.clone().unwrap_or_else(|| u.username.clone()))).collect();
+            (page, people)
+        };
+        if !under_header(at, area, unsafe { GetDpiForWindow(hwnd) } as i32) { return None }
+        if self.sent.is_none() {
+            if !holes.is_empty() { return None }
+            self.ground = pop::pixels(hwnd, [(at.left + 4, at.top + 4)])?[0];
+        }
+        Some(pop::Lock { at: RECT { right: area.right, bottom: area.bottom, ..at }, page, people, holes, bg: self.ground })
     }
 }
 
@@ -329,7 +412,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
         let mut last: Option<Click> = None;
         let mut menus = Menus::default();
         let (mut mouse, mut moved) = ((0, 0), false);
-        let (mut timer, mut count) = (Timer::default(), Count::default());
+        let (mut timer, mut count, mut locked) = (Timer::default(), Count::default(), Locked::default());
         loop {
             let busy = shown.is_some() || menus.shown.is_some() || Instant::now() < until;
             let front = sandbox || GetForegroundWindow() == hwnd;
@@ -372,7 +455,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
-            if front || shown.is_some() { timer.check(app, tree, shown.is_some() || menus.shown.is_some()); count.check(app, hwnd, tree, shown.is_some(), Instant::now() < until) }
+            if front || shown.is_some() { timer.check(app, tree, shown.is_some() || menus.shown.is_some()); locked.check(app, hwnd, tree, shown.is_some(), Instant::now() < until); count.check(app, hwnd, tree, shown.is_some() || locked.sent.is_some(), Instant::now() < until) }
             if !(shown.is_some() || menus.shown.is_some() || Instant::now() < until) { continue }
             let t = if IsIconic(hwnd).as_bool() { None } else { tree() };
             if let Some(t) = &t { menus.check(app, t) }
@@ -385,5 +468,19 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 shown = now;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_chat_starts_under_its_header() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let w = r(100, 50, 1380, 850);
+        // The messages, with or without the member list. Then the header too, the whole window, one message, and a short list at the bottom.
+        for c in [r(412, 130, 1380, 780), r(412, 130, 1140, 780), r(172, 130, 1380, 850)] { assert!(under_header(c, w, 96)) }
+        for c in [r(412, 82, 1380, 850), w, r(412, 700, 1140, 780), r(412, 400, 1140, 780), r(1200, 130, 1380, 850)] { assert!(!under_header(c, w, 96)) }
+        assert!(under_header(r(724, 210, 2660, 1510), r(100, 50, 2660, 1650), 192) && !under_header(r(724, 114, 2660, 1510), r(100, 50, 2660, 1650), 192));
     }
 }

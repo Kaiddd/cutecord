@@ -4,7 +4,7 @@
 //! Discord's and never take the keyboard from it, except for an open dialog.
 use crate::{draw::*, app::App, tools::{self, Do, Target}};
 use std::{cell::RefCell, sync::{atomic::Ordering, Arc, Mutex}};
-use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Gdi::*},
+use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Gdi::*},
     System::LibraryLoader::GetModuleHandleW, UI::{Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
 
 /// Thread message: a boxed `Show`.
@@ -39,7 +39,12 @@ pub enum Show { Menu(Menu), NoMenu, Dialog(Dialog), Toast(String), /// A toast a
     Sorry(String), Nothing, /// How long this account has been in the voice channel, next to its name (`at`: that line, up to the buttons).
     Timer { at: RECT, name: String, since: u64 }, NoTimer,
     /// MemberCount's line on top of the member list: online, all, in voice (empty: not shown).
-    Count { at: RECT, n: [String; 3] }, NoCount }
+    Count { at: RECT, n: [String; 3] }, NoCount,
+    /// A hidden channel's page over its chat, with holes where something of Discord's is on top. `bg` is the chat's colour.
+    Lock(Lock), NoLock }
+#[derive(Clone, PartialEq)]
+pub struct Lock { pub at: RECT, pub page: crate::plugins::channels::Page, /// Who's connected, by name.
+    pub people: Vec<String>, pub holes: Vec<RECT>, pub bg: u32 }
 
 /// Shows something from any thread.
 pub fn send(app: &App, s: Show) {
@@ -48,7 +53,7 @@ pub fn send(app: &App, s: Show) {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Menu, Dialog, Toast, Timer, Count }
+enum Kind { Menu, Dialog, Toast, Timer, Count, Lock }
 struct Pop {
     app: Arc<App>, kind: Kind, hwnd: HWND, owner: HWND, d: Draw, rt: ID2D1DCRenderTarget, dc: HDC, bmp: HBITMAP, old: HGDIOBJ, w: i32, h: i32, offset: (i32, i32),
     body: Layer, foot: Layer, plain: bool, /// The menu grows upwards.
@@ -58,6 +63,8 @@ struct Pop {
     edit: Option<Edit>, pick: bool,
     /// Where Discord's menu shows its colour.
     probe: (i32, i32),
+    /// The hidden channel's page this is, if it's one.
+    lock: Option<Lock>,
 }
 impl Drop for Pop { fn drop(&mut self) { unsafe { SelectObject(self.dc, self.old); let _ = DeleteObject(self.bmp.into()); let _ = DeleteDC(self.dc); } } }
 
@@ -80,6 +87,8 @@ pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
         Show::NoTimer => { close(Kind::Timer); Ok(()) }
         Show::Count { at, n } => count(app, owner, at, &n),
         Show::NoCount => { close(Kind::Count); Ok(()) }
+        Show::Lock(l) => lock(app, owner, l),
+        Show::NoLock => { close(Kind::Lock); Ok(()) }
     };
     if let Err(e) = r { eprintln!("showing something failed: {e}") }
 }
@@ -89,7 +98,7 @@ fn close(k: Kind) {
     let gone: Vec<Pop> = POPS.with(|p| { let mut p = p.borrow_mut(); let (a, b) = std::mem::take(&mut *p).into_iter().partition(|x| x.kind == k); *p = b; a });
     for p in gone { unsafe { if GetForegroundWindow() == p.hwnd { let _ = SetForegroundWindow(p.owner); } let _ = DestroyWindow(p.hwnd); } }
 }
-pub fn close_all() { for k in [Kind::Menu, Kind::Dialog, Kind::Toast, Kind::Timer, Kind::Count] { close(k) } }
+pub fn close_all() { for k in [Kind::Menu, Kind::Dialog, Kind::Toast, Kind::Timer, Kind::Count, Kind::Lock] { close(k) } }
 /// Discord's window moved: a menu goes away like Discord's, the rest moves along.
 pub fn follow() {
     close(Kind::Menu);
@@ -124,7 +133,7 @@ pub fn pixels<const N: usize>(owner: HWND, at: [(i32, i32); N]) -> Option<[u32; 
 }
 
 /// Discord's window without its frame, on the screen.
-fn area(owner: HWND) -> RECT {
+pub fn area(owner: HWND) -> RECT {
     unsafe {
         let (mut r, mut p) = (RECT::default(), POINT::default());
         let _ = GetClientRect(owner, &mut r);
@@ -150,7 +159,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
         let rt = d.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: dpi, dpiY: dpi, ..Default::default() })?;
         let mut o = RECT::default();
         GetWindowRect(owner, &mut o)?;
-        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0) })
+        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0), lock: None })
     }
 }
 /// Puts it on the screen, instead of any other of its kind.
@@ -267,6 +276,88 @@ fn count(app: &Arc<App>, owner: HWND, at: RECT, n: &[String; 3]) -> Result<()> {
     let mut p = open(app, owner, Kind::Count, at, d)?;
     p.body = Layer { items, height: h, scroll: 0., x: 0., y: 0., w, view: h };
     present(p)
+}
+
+/// Vencord's lock screen, measured like its style sheet.
+fn lock(app: &Arc<App>, owner: HWND, l: Lock) -> Result<()> {
+    // Only the holes changed: the page stays as it is, also where it's scrolled to.
+    let kept = POPS.with(|p| p.borrow_mut().iter_mut().find(|p| p.kind == Kind::Lock && p.lock.as_ref().is_some_and(|o| Lock { holes: vec![], ..o.clone() } == Lock { holes: vec![], ..l.clone() })).map(|p| { p.lock = Some(l.clone()); p.draw() }));
+    if let Some(r) = kept { return r }
+    let mut d = drawing(app, owner)?;
+    d.bg = [l.bg & 255, l.bg >> 8 & 255, l.bg >> 16 & 255].map(|c| c as f32 / 255.);
+    let (w, h) = ((l.at.right - l.at.left) as f32 / d.scale, (l.at.bottom - l.at.top) as f32 / d.scale);
+    let (items, height) = lock_items(&d, &l, w, h)?;
+    let scroll = POPS.with(|p| p.borrow().iter().find(|p| p.kind == Kind::Lock && p.lock.as_ref().is_some_and(|o| o.page.title == l.page.title && o.page.details == l.page.details)).map_or(0., |p| p.body.scroll));
+    let mut p = open(app, owner, Kind::Lock, l.at, d)?;
+    p.body = Layer { items, height, scroll: scroll.min((height - h).max(0.)), x: 0., y: 0., w, view: h };
+    p.lock = Some(l);
+    present(p)
+}
+fn lock_items(d: &Draw, l: &Lock, w: f32, h: f32) -> Result<(Vec<Item>, f32)> {
+    let p = &l.page;
+    let cw = w.min(560.) - 32.;
+    let x = (w - cw) / 2.;
+    let (mut items, mut y) = (vec![], 48.);
+    items.push(item(Shape::Lock, None, None, x + (cw - 120.) / 2., y + 15., 120., 90.));
+    y += 136.;
+    for (t, size, weight, ink) in [(Some(&p.title), 24., 700, Ink::Text), (p.topic.as_ref(), 16., 400, Ink::Text), (Some(&p.about), 16., 400, Ink::Muted)] {
+        let Some(t) = t else { continue };
+        let (l, _, th) = d.text(t, size, weight, cw, 0)?;
+        unsafe { l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? }
+        items.push(item(Shape::Text(ink), None, Some(l), x, y, cw, th));
+        y += th + 8.;
+    }
+    if !p.tags.is_empty() {
+        let t = p.tags.iter().map(|t| d.text(t, 12., 600, 300., 1)).collect::<Result<Vec<_>>>()?;
+        let mut tx = x + (cw - t.iter().map(|t| t.1 + 16.).sum::<f32>() - 8. * (t.len() - 1) as f32) / 2.;
+        for (l, tw, th) in t { items.push(item(Shape::Pill, None, Some(l), tx, y, tw + 16., th + 8.)); tx += tw + 24. }
+        y += 32.;
+    }
+    y += 8.;
+    // A box with a heading and a grid of columns at least 192 wide; `cell` draws one and says how high it is.
+    let card = |items: &mut Vec<Item>, y: &mut f32, heading: &str, n: usize, gap: f32, cell: &dyn Fn(&mut Vec<Item>, usize, f32, f32, f32) -> Result<f32>| -> Result<()> {
+        let (at, top) = (items.len(), *y);
+        items.push(item(Shape::Card, None, None, x, top, cw, 0.));
+        let (l, tw, th) = d.text(heading, 16., 600, cw - 34., 1)?;
+        items.push(item(Shape::Text(Ink::Text), None, Some(l), x + 17., top + 17., tw, th));
+        *y += 17. + th + 8.;
+        let inner = cw - 34.;
+        let columns = (((inner + 16.) / 208.) as usize).max(1);
+        let one = (inner + 16.) / columns as f32 - 16.;
+        for row in 0..n.div_ceil(columns) {
+            let mut high = 0f32;
+            for i in row * columns..n.min((row + 1) * columns) { high = high.max(cell(items, i, x + 17. + (i % columns) as f32 * (one + 16.), *y, one)?) }
+            *y += high + gap;
+        }
+        *y += 17. - if n > 0 { gap } else { 0. };
+        items[at].h = *y - top;
+        *y += 16.;
+        Ok(())
+    };
+    if p.connected.is_some() {
+        let none = l.people.is_empty();
+        card(&mut items, &mut y, &if none { "Connected".into() } else { format!("Connected - {}", l.people.len()) }, l.people.len().max(1), 0., &|items, i, cx, cy, one| {
+            let Some(name) = l.people.get(i) else { let (l, tw, th) = d.text("Nobody is connected right now.", 14., 400, one, 0)?; items.push(item(Shape::Text(Ink::Muted), None, Some(l), cx, cy, tw, th)); return Ok(th) };
+            let (l, ..) = d.text(&name.chars().take(1).collect::<String>().to_uppercase(), 14., 600, 32., 1)?;
+            items.push(item(Shape::Initial, None, Some(l), cx + 8., cy + 4., 32., 32.));
+            let (l, _, th) = d.text(name, 16., 500, one - 60., 1)?;
+            items.push(item(Shape::Text(Ink::Text), None, Some(l), cx + 48., cy + (40. - th) / 2., one - 60., th));
+            Ok(40.)
+        })?;
+    }
+    card(&mut items, &mut y, "Details", p.details.len(), 12., &|items, i, cx, cy, one| {
+        let (label, value) = &p.details[i];
+        let (l, _, lh) = d.text(label, 12., 500, one, 1)?;
+        items.push(item(Shape::Text(Ink::Muted), None, Some(l), cx, cy, one, lh));
+        let (l, _, vh) = d.text(value, 16., 500, one, 0)?;
+        items.push(item(Shape::Text(Ink::Text), None, Some(l), cx, cy + lh + 4., one, vh));
+        Ok(lh + 4. + vh)
+    })?;
+    let height = y + 32.;
+    // In the middle if there's room.
+    let down = ((h - height) / 2.).max(0.);
+    for i in &mut items { i.y += down }
+    Ok((items, height.max(h)))
 }
 
 fn toast(app: &Arc<App>, owner: HWND, t: &str, icon: &str) -> Result<()> {
@@ -467,6 +558,8 @@ impl Pop {
                 }
                 Kind::Toast => { let r = round(0.5, 0.5, w - 1., h - 1., 8.); rt.FillRoundedRectangle(&r, &brush(bg, 1.)?); rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None); }
                 Kind::Count => {}
+                // It reaches into the window's rounded corner.
+                Kind::Lock => rt.FillRoundedRectangle(&round(-20., -20., w + 20., h + 20., if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush(bg, 1.)?),
                 Kind::Timer => if let (true, Some(i)) = (self.up, self.body.items.first()) { rt.FillRectangle(&rect(i.x - 6., 0., w, h), &brush(bg, 1.)?) },
                 Kind::Dialog => {
                     rt.FillRoundedRectangle(&round(0., 0., w, h, if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush([0.; 3], if self.plain { 0.85 } else { 0.7 })?);
@@ -480,6 +573,13 @@ impl Pop {
             }
             self.d.layer(rt, &self.body, self.hover, self.edit.as_ref())?;
             self.d.layer(rt, &self.foot, self.hover, None)?;
+            // Clicks go through what's fully clear as well.
+            if let Some(l) = &self.lock { for r in &l.holes {
+                let k = self.d.scale;
+                rt.PushAxisAlignedClip(&rect((r.left - l.at.left) as f32 / k, (r.top - l.at.top) as f32 / k, (r.right - r.left) as f32 / k, (r.bottom - r.top) as f32 / k), D2D1_ANTIALIAS_MODE_ALIASED);
+                rt.Clear(Some(&D2D1_COLOR_F::default()));
+                rt.PopAxisAlignedClip();
+            } }
             rt.EndDraw(None, None)?;
             let (size, zero) = (SIZE { cx: self.w, cy: self.h }, POINT::default());
             UpdateLayeredWindow(self.hwnd, None, None, Some(&size), Some(self.dc), Some(&zero), COLORREF(0), Some(&BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() }), ULW_ALPHA)
@@ -652,5 +752,41 @@ mod tests {
             drop(p);
             let _ = DestroyWindow(owner);
         }
+    }
+    /// Draws a hidden channel's page off-screen: `CUTECORD_TEST_SHOTS=folder cargo test lock_screen`.
+    #[test]
+    fn lock_screen() {
+        let Some(out) = std::env::var_os("CUTECORD_TEST_SHOTS") else { return };
+        unsafe { std::env::set_var("CUTECORD_SANDBOX", "1") };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let app = crate::app::App::new(Default::default()).unwrap();
+        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) { *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect() }
+        let details = |d: &[(&'static str, &str)]| d.iter().map(|(a, b)| (*a, b.to_string())).collect::<Vec<_>>();
+        let text = crate::plugins::channels::Page { title: "secret-plans".into(), topic: Some("What we do next, and when".into()), about: "You don't have access to this text channel.".into(), tags: vec!["Age-restricted", "Spoiler"], connected: None,
+            details: details(&[("Category", "Text"), ("Created", "January 31, 2017"), ("Slowmode", "1 hour and 30 minutes"), ("Hides inactive threads after", "3 days")]) };
+        let voice = crate::plugins::channels::Page { title: "Staff".into(), topic: None, about: "You don't have access to this voice channel.".into(), tags: vec![], connected: Some(vec![]), details: details(&[("Category", "None"), ("Created", "January 31, 2017"), ("Bitrate", "64 kbps")]) };
+        let owner = unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 1280, 800, None, None, None, None).unwrap() };
+        let people = vec!["Alice".to_string(), "Bob".into(), "Eve".into()];
+        for (name, w, h, page, people, holes) in [("lock", 830, 710, &text, vec![], vec![]), ("lock_voice", 830, 710, &voice, people, vec![RECT { left: -8990, top: 110, right: -8800, bottom: 300 }]), ("lock_small", 360, 300, &voice, vec![], vec![])] {
+            let clear = !holes.is_empty();
+            lock(&app, owner, Lock { at: RECT { left: -9000, top: 100, right: -9000 + w, bottom: 100 + h }, page: page.clone(), people, holes, bg: 0x1e1a1a }).unwrap();
+            POPS.with(|l| {
+                let mut l = l.borrow_mut();
+                let p = l.iter_mut().find(|p| p.kind == Kind::Lock).unwrap();
+                let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+                let mut px = vec![0u8; (w * h * 4) as usize];
+                unsafe { GetDIBits(p.dc, p.bmp, 0, h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS); }
+                let alpha = |x: i32, y: i32| px[((y * w + x) * 4 + 3) as usize];
+                assert!(px.chunks(4).any(|c| c[0] > 200) && alpha(w / 2, 2) == 255, "{name} is blank");
+                assert_eq!((alpha(100, 100) == 0, alpha(205, 100)), (clear, 255));
+                std::fs::write(std::path::Path::new(&out).join(format!("{name}_{w}x{h}.bgra")), px).unwrap();
+                // Only the small one has something to scroll to.
+                p.event(WM_MOUSEWHEEL, WPARAM((-120i32 << 16) as u32 as usize), LPARAM(0));
+                assert_eq!(p.body.scroll > 0., h == 300);
+            });
+        }
+        close_all();
+        unsafe { let _ = DestroyWindow(owner); }
     }
 }
