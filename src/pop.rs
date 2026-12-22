@@ -2,7 +2,7 @@
 //!
 //! Discord draws its menu; the entries continue it in the same colours and sizes. The windows belong to
 //! Discord's and never take the keyboard from it, except for an open dialog.
-use crate::{draw::*, app::App, tools::{self, Do, Target}};
+use crate::{draw::*, app::App, markdown::{Go, Kind as Look, Mark, Paint, Part}, tools::{self, Do, Target}};
 use std::{cell::RefCell, sync::{atomic::Ordering, Arc, Mutex}};
 use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Gdi::*},
     System::LibraryLoader::GetModuleHandleW, UI::{Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
@@ -12,7 +12,8 @@ pub const SHOW: u32 = WM_APP + 40;
 
 #[derive(Clone)]
 pub enum Press { Copy(String), Open(String), /// What's in the text field: use it, or go back to the original.
-    Save, Reset, /// Tells whoever asked, once.
+    Save, Reset, /// Opens a channel: its server, and itself.
+    Go(String, String), /// Tells whoever asked, once.
     Answer(Asker, Answer), Restart, Close }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Answer { No, Yes, Always }
@@ -20,7 +21,7 @@ pub type Asker = Arc<Mutex<Option<tokio::sync::oneshot::Sender<Answer>>>>;
 #[derive(Clone)]
 pub enum Block { /// The dialog's text field.
     Input, Heading(String), Text(String), /// Like a message.
-    Said(String), Code(String),
+    Said(Vec<Part>), Code(String),
     /// Picture n across the dialog. / Name, value and a picture before it, three in a row. / Rows of people.
     Banner(usize), Info(Vec<(String, String, Option<usize>)>), Users(Vec<Person>) }
 #[derive(Clone)]
@@ -37,6 +38,8 @@ pub struct Dialog {
     /// ServerInfo: the server, a number of its own, what a server without an icon shows, where pictures are in full size,
     /// the tabs that were asked for, and how far it's scrolled.
     pub server: String, pub serial: u64, pub acronym: Option<String>, pub views: Vec<(usize, String)>, pub asked: Vec<usize>, pub scroll: f32,
+    /// The spoilers of this tab that were opened.
+    pub seen: Vec<usize>,
     /// What's shown again once this is closed.
     pub back: Option<Box<Dialog>>,
 }
@@ -200,7 +203,7 @@ fn drawing(app: &App, owner: HWND) -> Result<Draw> {
     d.scale = unsafe { GetDpiForWindow(owner) } as f32 / 96.;
     Ok(d)
 }
-fn item(shape: Shape, act: Option<Act>, l: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>, x: f32, y: f32, w: f32, h: f32) -> Item { Item { shape, act, layout: l, x, y, w, h, dim: false } }
+fn item(shape: Shape, act: Option<Act>, l: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>, x: f32, y: f32, w: f32, h: f32) -> Item { Item { shape, act, layout: l, x, y, w, h, dim: false, marks: vec![] } }
 
 /// Where the entries go: under Discord's menu, or next to its end if the screen has no room there.
 fn place(m: RECT, high: i32, over: i32, room: RECT) -> RECT {
@@ -447,6 +450,58 @@ fn fill(app: &Arc<App>, owner: HWND, mut f: Fill) -> Result<()> {
     if d.fill(&mut f) { dialog(app, owner, d) } else { Ok(()) }
 }
 
+/// A message, below `y`; returns where it ends.
+fn said(d: &Draw, parts: &[Part], c: &Dialog, it: &mut Vec<Item>, more: &mut Vec<Press>, (x, mut y, w): (f32, f32, f32)) -> Result<f32> {
+    let quote = |it: &mut Vec<Item>, from: Option<f32>, to: f32| if let Some(from) = from { it.push(item(Shape::Quote, None, None, x, from, 4., to - from)) };
+    let (top, mut open) = (y, None);
+    for p in parts {
+        if p.quote && open.is_none() { open = Some(y) } else if !p.quote { quote(it, open.take(), y) }
+        let left = x + if p.quote { 16. } else { 0. } + p.depth as f32 * 24.;
+        let w = w - (left - x);
+        if p.kind == Look::Code {
+            if y > top { y += 6. }
+            let (l, h) = d.code(&p.text, w - 18.)?;
+            it.push(item(Shape::Code, None, None, left, y, w, h + 16.));
+            it.push(item(Shape::Text(Ink::Text), None, Some(l), left + 9., y + 8., w - 18., h));
+            y += h + 16.;
+            continue;
+        }
+        let (size, weight, line, ink) = match p.kind { Look::Head(1) => (24., 700, 33., Ink::Text), Look::Head(2) => (20., 700, 27.5, Ink::Text), Look::Head(_) => (16., 700, 22., Ink::Text), Look::Small => (13., 400, 18., Ink::Muted), _ => (16., 400, 22., Ink::Text) };
+        if matches!(p.kind, Look::Head(_)) && y > top { y += 16. }
+        let (l, _, h) = d.rich(p, size, weight, line, w)?;
+        if !p.point.is_empty() { let (l, tw, h) = d.text(&p.point, 16., 400, 60., 1)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), left - tw - 8., y, tw, h)) }
+        let hidden = |m: &Mark| m.spoiler.is_some_and(|s| !c.seen.contains(&s));
+        let mut t = item(Shape::Text(ink), None, Some(l.clone()), left, y, w, h);
+        for m in &p.marks {
+            // What's under a spoiler shows once it's opened.
+            if hidden(m) { t.marks.push((m.from, m.to, Tint::Unseen)); continue }
+            if m.spoiler.is_some() { t.marks.push((m.from, m.to, Tint::Seen)) }
+            t.marks.extend(match m.paint { Paint::Plain => None, Paint::Link => Some(Tint::Link), Paint::Mention(c) => Some(Tint::Mention(c)), Paint::Code => Some(Tint::Code), Paint::Time => Some(Tint::Time), Paint::Emoji(_) => Some(Tint::Empty) }.map(|k| (m.from, m.to, k)));
+        }
+        it.push(t);
+        for m in &p.marks {
+            let at = ranges(&l, m.from, m.to).into_iter().map(|r| (left + r.left, y + r.top, r.width, r.height));
+            if hidden(m) { it.extend(at.map(|r| item(Shape::Blank, m.spoiler.map(Act::Reveal), None, r.0, r.1, r.2, r.3))); continue }
+            if let Paint::Emoji(n) = m.paint {
+                let Some(p) = c.pictures.get(n) else { continue };
+                let k = 22. / p.w.max(p.h).max(1) as f32;
+                let (pw, ph) = (p.w as f32 * k, p.h as f32 * k);
+                it.extend(at.map(|r| item(Shape::Image(n, 0.), None, None, r.0 + (r.2 - pw) / 2., r.1 + (r.3 - ph) / 2., pw, ph)));
+                continue;
+            }
+            let act = match m.go.clone() {
+                Some(Go::Profile(id)) => Act::Profile(id),
+                Some(go) => { more.push(match go { Go::Web(u) => Press::Open(u), Go::Channel(g, ch) => Press::Go(g, ch), Go::Profile(_) => unreachable!() }); Act::Press(c.buttons.len() + more.len() - 1) }
+                None => continue,
+            };
+            it.extend(at.map(|r| item(if m.paint == Paint::Link { Shape::Under } else { Shape::Blank }, Some(act), None, r.0, r.1, r.2, r.3)));
+        }
+        y += h + if matches!(p.kind, Look::Head(_)) { 8. } else { 0. };
+    }
+    quote(it, open, y);
+    Ok(y)
+}
+
 /// How high the text field is.
 const INPUT: f32 = 164.;
 
@@ -457,6 +512,8 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
     let (a, k) = (area(owner), d.scale);
     let (aw, ah) = ((a.right - a.left) as f32 / k, (a.bottom - a.top) as f32 / k);
     let (mut body, mut foot) = (Layer::default(), Layer::default());
+    // What links do, after the buttons.
+    let mut more = vec![];
     if c.plain {
         let Some(p) = c.pictures.first() else { return Ok(()) };
         // Small pictures are enlarged a little, big ones fit the window.
@@ -501,7 +558,7 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
                 Block::Input => { it.push(item(Shape::Field(Key::Message), Some(Act::Edit(Key::Message)), None, x, y, cw, INPUT)); y += INPUT + 24. }
                 Block::Heading(t) => { let (l, _, h) = d.text(t, 16., 600, cw, 0)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h)); y += h + 8. }
                 Block::Text(t) => { let (l, _, h) = d.text(t, 14., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Muted), None, Some(l), x, y, cw, h)); y += h + 20. }
-                Block::Said(t) => { let (l, _, h) = d.text(t, 16., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h)); y += h + 20. }
+                Block::Said(parts) => y = said(&d, parts, &c, it, &mut more, (x, y, cw))? + 20.,
                 Block::Code(t) => { let (l, h) = d.code(t, cw - 24.)?; it.push(item(Shape::Code, None, None, x, y, cw, h + 20.)); it.push(item(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 10., cw - 24., h)); y += h + 40. }
                 Block::Banner(n) => { let h = (cw * 135. / 240.).min(334.); it.push(item(Shape::Image(*n, 8.), view(*n), None, x, y, cw, h)); y += h + 20. }
                 Block::Info(f) => {
@@ -555,7 +612,7 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
         p.edit = Some(Edit { key: Key::Message, at: text.len(), from: text.len(), text, shift: 0. });
         p.target = Some(Target::Message { channel, id });
     }
-    (p.body, p.foot, p.plain, p.press) = (body, foot, c.plain, c.buttons.into_iter().map(|b| b.1).collect());
+    (p.body, p.foot, p.plain, p.press) = (body, foot, c.plain, c.buttons.into_iter().map(|b| b.1).chain(more).collect());
     p.reveal();
     present(p)
 }
@@ -717,6 +774,7 @@ impl Pop {
                     Some(Act::Press(n)) => match self.press.get(n)? {
                         Press::Copy(t) => { crate::win::copy(t); send(&self.app, Show::Toast("Copied to clipboard!".into())); After::Handled }
                         Press::Open(u) => { crate::win::open(u); After::Handled }
+                        Press::Go(g, ch) => { self.app.go_to(g, ch, std::time::Duration::ZERO); After::Close }
                         Press::Save => self.save()?,
                         Press::Reset => After::Write(self.target.clone()?, None),
                         Press::Restart => { self.app.restart.store(true, Ordering::Relaxed); After::Close }
@@ -725,6 +783,7 @@ impl Pop {
                     },
                     Some(Act::Tab(n)) => { let mut d = self.dialog.take()?; if n == d.tab { self.dialog = Some(d); After::Handled } else {
                         (d.tab, d.scroll) = (n, 0.);
+                        d.seen.clear();
                         // Like in Vencord, who's in the server is only looked up for a tab that's opened, and once.
                         if !d.server.is_empty() && n > 0 && !d.asked.contains(&n) {
                             d.asked.push(n);
@@ -733,6 +792,7 @@ impl Pop {
                         }
                         After::Again(d)
                     } }
+                    Some(Act::Reveal(n)) => { let mut d = self.dialog.take()?; d.seen.push(n); d.scroll = self.body.scroll; After::Again(d) }
                     Some(Act::View(n)) => After::View(self.dialog.as_ref()?.views.get(n)?.1.clone()),
                     Some(Act::Edit(_)) => After::Handled,
                     Some(_) => After::Close,
@@ -875,6 +935,52 @@ mod tests {
             assert_eq!(now_open().unwrap().tabs[1].0, "Friends (3)");
             close_all();
             assert!(now_open().is_none());
+            let _ = DestroyWindow(owner);
+        }
+    }
+    /// MessageLogger's old versions, off-screen, with every kind of formatting; a spoiler opens when it's clicked.
+    #[test]
+    fn edit_history() {
+        let Some(out) = std::env::var_os("CUTECORD_TEST_SHOTS") else { return };
+        unsafe { std::env::set_var("CUTECORD_SANDBOX", "1") };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let app = crate::app::App::new(Default::default()).unwrap();
+        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) { *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect() }
+        let mut st = crate::state::State::default();
+        st.note_guild(&serde_json::json!({ "id": "9", "properties": { "name": "S" }, "roles": [{ "id": "7", "name": "mods", "color": 0xe91e63, "permissions": "0" }], "channels": [] }));
+        st.note_user(&serde_json::json!({ "id": "3", "username": "ann", "global_name": "Ann" }));
+        let text = "# Heading\nHello **bold** *italic* __under__ ~~gone~~ `code` 😀 <:a:22> and a [link **here**](https://a.b) <@3> <@&7> <t:1700000000:F> ||a secret 😀|| https://discord.com/a/rather/long/address/that/goes/on/and/on/until/the/line/is/full/and/then/some/more\n## Smaller\n> a quote\n> - with a point\n>   - and one below\n1. first\n2. second, which is so long that it needs another line to fit in here, and so it wraps around below itself, not below the number\n-# small text\n```rs\nfn main() {}\n```\nafter";
+        let parts = crate::markdown::parse(text, &crate::markdown::Names { st: &st, msg: &serde_json::json!({ "guild_id": "9" }), emojis: &std::collections::HashMap::from([("22".into(), 0)]) });
+        let mut bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+        bmp.resize(54, 0);
+        bmp.extend([0, 0, 255, 0]);
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            let owner = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 900, 900, None, None, None, None).unwrap();
+            let shot = |name: &str| POPS.with(|p| {
+                let p = p.borrow();
+                let p = p.iter().find(|p| p.kind == Kind::Dialog).unwrap();
+                let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: p.w, biHeight: -p.h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+                let mut px = vec![0u8; (p.w * p.h * 4) as usize];
+                GetDIBits(p.dc, p.bmp, 0, p.h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+                std::fs::write(std::path::Path::new(&out).join(format!("{name}_{}x{}.bgra", p.w, p.h)), px).unwrap();
+            });
+            dialog(&app, owner, Dialog { title: "Message Edit History".into(), width: 800., tabs: vec![("Today".into(), vec![Block::Said(parts)])], pictures: vec![Picture::decode(&bmp, 64).unwrap()], ..Default::default() }).unwrap();
+            shot("history");
+            let d = POPS.with(|p| {
+                let mut p = p.borrow_mut();
+                let p = p.iter_mut().find(|p| p.kind == Kind::Dialog).unwrap();
+                // The links go where they say.
+                assert!(matches!(&p.press[..], [Press::Open(a), Press::Open(b), Press::Open(c)] if a == "https://a.b" && b == a && c.starts_with("https://discord.com/a/")));
+                let i = p.body.items.iter().find(|i| i.act == Some(Act::Reveal(0))).unwrap();
+                let (x, y) = ((p.body.x + i.x + i.w / 2.) * p.d.scale, (p.body.y + i.y + i.h / 2.) * p.d.scale);
+                match p.event(WM_LBUTTONUP, WPARAM(0), LPARAM((y as isize) << 16 | x as isize)) { Some(After::Again(d)) => d, _ => panic!() }
+            });
+            assert_eq!(d.seen, [0]);
+            dialog(&app, owner, d).unwrap();
+            shot("history_seen");
+            close_all();
             let _ = DestroyWindow(owner);
         }
     }

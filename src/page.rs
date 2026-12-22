@@ -170,10 +170,10 @@ impl Page {
         let mut items = vec![];
         for (n, t) in names.iter().enumerate() {
             let picked = a == Act::TagMenu && self.tags.contains(t);
-            if picked { let (l, ..) = self.text(DONE, -16., 400, 24., 1)?; items.push(Item { shape: Shape::Icon, act: None, layout: Some(l), x: w - 44., y: 12. + n as f32 * 40., w: 24., h: 24., dim: false }) }
+            if picked { let (l, ..) = self.text(DONE, -16., 400, 24., 1)?; items.push(Item { shape: Shape::Icon, act: None, layout: Some(l), x: w - 44., y: 12. + n as f32 * 40., w: 24., h: 24., dim: false, marks: vec![] }) }
             let (t, _, th) = self.text(t, 16., 400, w - 32., 1)?;
-            items.push(Item { shape: Shape::Entry(n == now || picked), act: Some(Act::Pick(n)), layout: None, x: 4., y: 4. + n as f32 * 40., w: w - 8., h: 40., dim: false });
-            items.push(Item { shape: Shape::Text(Ink::Text), act: None, layout: Some(t), x: 14., y: 4. + n as f32 * 40. + (40. - th) / 2., w: w - 28., h: th, dim: false });
+            items.push(Item { shape: Shape::Entry(n == now || picked), act: Some(Act::Pick(n)), layout: None, x: 4., y: 4. + n as f32 * 40., w: w - 8., h: 40., dim: false, marks: vec![] });
+            items.push(Item { shape: Shape::Text(Ink::Text), act: None, layout: Some(t), x: 14., y: 4. + n as f32 * 40. + (40. - th) / 2., w: w - 28., h: th, dim: false, marks: vec![] });
         }
         self.menu = Some((a, Layer { items, height: all, scroll: 0., x, y, w, view: h }));
         Ok(())
@@ -226,7 +226,7 @@ impl Page {
         let (w, h) = (w + 24., h + 16.);
         let y = l.y + i.y - l.scroll;
         let (x, y) = ((l.x + i.x + (i.w - w) / 2.).clamp(4., (self.width - w - 4.).max(4.)), if y - h - 6. > 0. { y - h - 6. } else { y + i.h + 6. });
-        let l = Layer { items: vec![Item { shape: Shape::Text(Ink::Text), act: None, layout: Some(t), x: 12., y: 8., w: w - 24., h: h - 16., dim: false }], height: h, scroll: 0., x, y, w, view: h };
+        let l = Layer { items: vec![Item { shape: Shape::Text(Ink::Text), act: None, layout: Some(t), x: 12., y: 8., w: w - 24., h: h - 16., dim: false, marks: vec![] }], height: h, scroll: 0., x, y, w, view: h };
         self.panel(rt, &l, 0.055)?;
         self.layer(rt, &l, None, None)
     }
@@ -295,7 +295,7 @@ impl Page {
             },
             Act::AddRule(regex) => { self.find[regex as usize].clear(); self.change(|s| s.text_replace.push(Rule { regex, ..Default::default() })) }
             Act::DropRule(n) => self.remove(n),
-            Act::Edit(_) | Act::Tool(_) | Act::Press(_) | Act::Profile(_) | Act::Tab(_) | Act::View(_) => {}
+            Act::Edit(_) | Act::Tool(_) | Act::Press(_) | Act::Profile(_) | Act::Tab(_) | Act::Reveal(_) | Act::View(_) => {}
         }
         let _ = self.build();
     }
@@ -486,7 +486,7 @@ impl Page {
 struct Build<'a> { page: &'a Page, s: &'a Settings, x: f32, y: f32, w: f32, items: Vec<Item> }
 impl Build<'_> {
     fn add(&mut self, shape: Shape, act: Option<Act>, layout: Option<IDWriteTextLayout>, x: f32, y: f32, w: f32, h: f32) -> &mut Item {
-        self.items.push(Item { shape, act, layout, x, y, w, h, dim: false });
+        self.items.push(Item { shape, act, layout, x, y, w, h, dim: false, marks: vec![] });
         self.items.last_mut().unwrap()
     }
     fn text(&mut self, t: &str, size: f32, weight: i32, ink: Ink, gap: f32) -> Result<()> {
@@ -540,7 +540,7 @@ impl Build<'_> {
     fn card(&mut self, shape: Shape, f: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> { self.padded(shape, 16., f) }
     fn padded(&mut self, shape: Shape, by: f32, f: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         let (n, y) = (self.items.len(), self.y);
-        self.items.push(Item { shape, act: None, layout: None, x: self.x, y, w: self.w, h: 0., dim: false });
+        self.items.push(Item { shape, act: None, layout: None, x: self.x, y, w: self.w, h: 0., dim: false, marks: vec![] });
         (self.x, self.y, self.w) = (self.x + by, self.y + by, self.w - 2. * by);
         f(self)?;
         (self.x, self.y, self.w) = (self.x - by, self.y + by, self.w + 2. * by);

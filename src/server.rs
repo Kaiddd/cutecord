@@ -28,6 +28,38 @@ pub fn ago(secs: u64) -> String {
     let (d, t) = parts(secs);
     match now_secs() { n if d == day(n) => format!("Today at {t}"), n if d == day(n.saturating_sub(86400)) => format!("Yesterday at {t}"), _ => format!("{d} {t}").trim_end().into() }
 }
+fn week_day(secs: u64) -> String {
+    use windows_sys::Win32::{Foundation::{FILETIME, SYSTEMTIME}, Globalization::*, System::Time::*};
+    unsafe {
+        let t = (secs + 11_644_473_600) * 10_000_000;
+        let (mut utc, mut here): (SYSTEMTIME, SYSTEMTIME) = std::mem::zeroed();
+        let (form, mut d): ([u16; 5], _) = ([100, 100, 100, 100, 0], [0u16; 80]);
+        if FileTimeToSystemTime(&FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut here) == 0 { return String::new() }
+        let n = GetDateFormatEx(std::ptr::null(), 0, &here, form.as_ptr(), d.as_mut_ptr(), 80, std::ptr::null());
+        String::from_utf16_lossy(&d[..(n - 1).max(0) as usize])
+    }
+}
+/// What Discord shows for `<t:…:style>`.
+pub fn moment(secs: u64, style: &str) -> Option<String> {
+    let (d, t) = parts(secs);
+    Some(match style {
+        "t" => t,
+        "T" => match t.split_once(' ') { Some((a, b)) => format!("{a}:{:02} {b}", secs % 60), None => format!("{t}:{:02}", secs % 60) },
+        "d" => d,
+        "D" => long_day(secs),
+        "f" => format!("{} {t}", long_day(secs)),
+        "F" => format!("{}, {} {t}", week_day(secs), long_day(secs)),
+        "s" => format!("{d}, {t}"),
+        "R" => {
+            let now = now_secs();
+            let n = now.abs_diff(secs);
+            let (n, unit) = [(31_536_000, "year"), (2_592_000, "month"), (86400, "day"), (3600, "hour"), (60, "minute"), (1, "second")].into_iter().find(|u| n >= u.0).map_or((0, "second"), |u| (n / u.0, u.1));
+            let n = format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+            if secs > now { format!("in {n}") } else { format!("{n} ago") }
+        }
+        _ => return None,
+    })
+}
 /// Only the day.
 pub fn day(secs: u64) -> String { parts(secs).0 }
 fn parts(secs: u64) -> (String, String) {

@@ -262,7 +262,15 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
                 input: Some((channel.clone(), id.clone(), fake.map(String::as_str).or(m.msg.s("content")).unwrap_or("").into())), ..Default::default() })
         }
         (Do::Highlight, Target::Message { channel, id }) => { app.toggle_highlight(channel, id); Show::Nothing }
-        (Do::History, Target::Message { id, .. }) => history(&app.st(), id).map_or_else(|| say("This message isn't loaded anymore"), Show::Dialog),
+        (Do::History, Target::Message { id, .. }) => {
+            // The emojis in it, as Discord's own client loads them. Without their pictures, their names are shown.
+            let ids = { let st = app.st(); let mut v: Vec<String> = st.edits.get(id).into_iter().flatten().map(|o| &o.text[..]).chain(st.messages.get(id).and_then(|m| m.msg.s("content"))).flat_map(crate::markdown::emojis).collect(); v.sort(); v.dedup(); v.truncate(40); v };
+            let urls: Vec<String> = ids.iter().map(|e| format!("{}/emojis/{e}.png?size=48", app.cdn)).collect();
+            let load = futures_util::future::join_all(urls.iter().map(|u| tokio::time::timeout(Duration::from_secs(2), picture(app, u, 48))));
+            let (mut pictures, mut known) = (vec![], std::collections::HashMap::new());
+            for (e, p) in ids.into_iter().zip(load.await) { if let Ok(Some(p)) = p { known.insert(e, pictures.len()); pictures.push(p) } }
+            history(&app.st(), id, &known).map_or_else(|| say("This message isn't loaded anymore"), |d| Show::Dialog(Dialog { pictures, ..d }))
+        }
         (Do::Forget, Target::Message { channel, id }) => { app.forget_message(channel, id); Show::Nothing }
         (Do::ForgetAll, Target::Channel(id) | Target::Log(id)) => { app.forget_channel(id); Show::Nothing }
         (_, Target::Message { id, .. }) => {
@@ -274,11 +282,11 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
 }
 
 /// MessageLogger: everything a message said, each under the time it was written.
-fn history(st: &State, id: &str) -> Option<Dialog> {
+fn history(st: &State, id: &str, emojis: &std::collections::HashMap<String, usize>) -> Option<Dialog> {
     let m = &st.messages.get(id)?.msg;
     let old: Vec<Old> = st.edits.get(id).cloned().unwrap_or_default();
     let time = |t: &str| secs_from_iso(t).map_or("Unknown".into(), crate::server::ago);
-    let mut tabs: Vec<(String, Vec<Block>)> = old.iter().map(|o| (&o.at[..], &o.text[..])).chain([(written(m), m.s("content").unwrap_or(""))]).map(|(at, t)| (time(at), vec![Block::Said(t.into())])).collect();
+    let mut tabs: Vec<(String, Vec<Block>)> = old.iter().map(|o| (&o.at[..], &o.text[..])).chain([(written(m), m.s("content").unwrap_or(""))]).map(|(at, t)| (time(at), vec![Block::Said(crate::markdown::parse(t, &crate::markdown::Names { st, msg: m, emojis }))])).collect();
     // It was edited before anything was logged.
     let (first, sent) = (old.first().map_or(written(m), |o| &o.at), m.s("timestamp").unwrap_or(""));
     if secs_from_iso(first) != secs_from_iso(sent) { tabs.insert(0, (time(sent), vec![Block::Text("This edit state was not logged so it can't be displayed.".into())])) }
@@ -552,8 +560,8 @@ mod tests {
     #[test]
     fn everything_a_message_said() {
         let mut st = State::default();
-        let names = |st: &State| { let d = history(st, "1").unwrap(); let t: Vec<String> = d.tabs.iter().map(|(_, b)| match &b[..] { [Block::Said(t)] => t.clone(), _ => "-".into() }).collect(); (t, d.tab, d.tabs[0].0.clone()) };
-        assert!(history(&st, "1").is_none());
+        let names = |st: &State| { let d = history(st, "1", &Default::default()).unwrap(); let t: Vec<String> = d.tabs.iter().map(|(_, b)| match &b[..] { [Block::Said(t)] => t[0].text.clone(), _ => "-".into() }).collect(); (t, d.tab, d.tabs[0].0.clone()) };
+        assert!(history(&st, "1", &Default::default()).is_none());
         let s = Settings::default();
         let mut see = |text: &str, edited: Value| crate::plugins::rewrite(&mut json!({ "id": "1", "channel_id": "9", "author": { "id": "2" }, "content": text, "timestamp": "2026-01-02T12:00:00.123000+00:00", "edited_timestamp": edited }), &s, &mut st, None);
         see("a", Value::Null);

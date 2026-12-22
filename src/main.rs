@@ -12,6 +12,7 @@ mod kept;
 mod launch;
 mod link;
 mod logged;
+mod markdown;
 mod colors;
 mod draw;
 mod favorites;

@@ -47,7 +47,8 @@ pub enum Act {
     /// TextReplace: a new rule, of the kind with regular expressions or not; delete; open or close, or drag.
     AddRule(bool), DropRule(usize), Rule(usize),
     /// In cutecord's menus and dialogs: a menu entry; button n.
-    Tool(crate::tools::Do), Press(usize),
+    Tool(crate::tools::Do), Press(usize), /// Shows a spoiler.
+    Reveal(usize),
     /// Tab n of a dialog; one of its pictures, larger.
     Tab(usize), View(usize),
     /// Somebody's profile.
@@ -73,12 +74,18 @@ pub enum Shape { Text(Ink), Card, Warning, Chip, Line, Switch(bool), Button(bool
     /// A server without an icon: what its name starts with.
     Acronym,
     /// The line under an open tab; something to click without a look of its own.
-    Mark, Hit, /// The same, for a row that's lighter when it's pointed at.
+    Mark, Hit, /// A link's underline while it's pointed at. / A quote's line.
+    Under, Quote, Blank, /// The same, for a row that's lighter when it's pointed at.
     Lit, /// The lock on a hidden channel's page. / A round picture's stand-in with the first letter of a name. / A tag with fully round ends.
     Lock, Initial, Tag,
     /// MemberCount's: a dot, a ring, a microphone, and text, each in its colour.
     Dot([f32; 3]), Ring([f32; 3]), Mic([f32; 3]), Tint([f32; 3]) }
-pub struct Item { pub shape: Shape, pub act: Option<Act>, pub layout: Option<IDWriteTextLayout>, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub dim: bool }
+pub struct Item { pub shape: Shape, pub act: Option<Act>, pub layout: Option<IDWriteTextLayout>, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub dim: bool, /// How parts of its text look.
+    pub marks: Vec<(usize, usize, Tint)> }
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tint { Link, Mention(Option<[f32; 3]>), Code, Time, /// A spoiler that was opened, and one that wasn't.
+    Seen, Unseen, /// The place of a picture.
+    Empty }
 impl Item { pub fn has(&self, x: f32, y: f32) -> bool { x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h } }
 
 /// Things that scroll together: the page, or the dialog on top of it.
@@ -236,6 +243,33 @@ impl Draw {
         }
     }
 
+    /// Text with formatting: `line` is how high its lines are.
+    pub fn rich(&self, p: &crate::markdown::Part, size: f32, weight: i32, line: f32, w: f32) -> Result<(IDWriteTextLayout, f32, f32)> {
+        use crate::markdown::*;
+        unsafe {
+            let (l, ..) = self.text(&p.text, size, weight, w, 0)?;
+            l.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
+            l.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, line * 0.5 + size * 0.36)?;
+            for m in &p.marks {
+                let r = DWRITE_TEXT_RANGE { startPosition: m.from as u32, length: (m.to - m.from) as u32 };
+                if m.style & BOLD != 0 { l.SetFontWeight(DWRITE_FONT_WEIGHT(700), r)? }
+                if m.style & ITALIC != 0 { l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, r)? }
+                if m.style & UNDER != 0 { l.SetUnderline(true, r)? }
+                if m.style & STRIKE != 0 { l.SetStrikethrough(true, r)? }
+                match m.paint {
+                    Paint::Code => { l.SetFontCollection(None, r)?; l.SetFontFamilyName(w!("Consolas"), r)?; l.SetFontSize(size * 0.85, r)? }
+                    Paint::Mention(_) => l.SetFontWeight(DWRITE_FONT_WEIGHT(if m.style & BOLD != 0 { 700 } else { 500 }), r)?,
+                    // An em space as wide as Discord's emojis.
+                    Paint::Emoji(_) => l.SetFontSize(size * 1.375, r)?,
+                    _ => {}
+                }
+            }
+            let mut m = DWRITE_TEXT_METRICS::default();
+            l.GetMetrics(&mut m)?;
+            Ok((l, m.width, m.height))
+        }
+    }
+
     /// One line whose digits all have the same width.
     pub fn digits(&self, t: &str, size: f32, weight: i32, w: f32) -> Result<(IDWriteTextLayout, f32, f32)> {
         let (l, ..) = self.text(t, size, weight, w, 1)?;
@@ -328,7 +362,26 @@ impl Draw {
                 let size = |t: &IDWriteTextLayout| { let mut m = DWRITE_TEXT_METRICS::default(); let _ = t.GetMetrics(&mut m); (m.width, m.height) };
                 match i.shape {
                     Shape::Line => rt.FillRectangle(&rect(x, y, i.w, 1.), &brush(ink, 0.10)?),
-                    Shape::Text(k) => if let Some(t) = &i.layout { put(t, x, y, &match k { Ink::Text => brush(ink, fade)?, Ink::Muted => brush(ink, 0.7 * fade)?, Ink::Link => brush(link, fade)?, Ink::Danger => brush([0.941, 0.278, 0.278], 1.)? }) },
+                    Shape::Text(k) => if let Some(t) = &i.layout {
+                        for &(a, b, m) in &i.marks {
+                            let (back, by, front) = match m {
+                                Tint::Link => (ink, 0., brush(link, fade)?),
+                                Tint::Mention(None) => (blurple, if light { 0.16 } else { 0.24 }, brush(if light { [0.314, 0.361, 0.863] } else { [0.788, 0.804, 0.984] }, 1.)?),
+                                Tint::Mention(Some(c)) => (c, 0.1, brush(c, 1.)?),
+                                Tint::Code => ([0.; 3], if light { 0.06 } else { 0.25 }, brush(ink, 1.)?),
+                                Tint::Time => (ink, 0.08, brush(ink, 1.)?),
+                                Tint::Seen => (ink, 0.1, brush(ink, 1.)?),
+                                Tint::Unseen => (ink, 0., brush(ink, 0.)?),
+                                Tint::Empty => (ink, 0., brush(ink, 0.)?),
+                            };
+                            if by > 0. { for r in ranges(t, a, b) { rt.FillRoundedRectangle(&round(x + r.left, y + r.top + 1., r.width, r.height - 2., 3.), &brush(back, by)?) } }
+                            let _ = t.SetDrawingEffect(&front, DWRITE_TEXT_RANGE { startPosition: a as u32, length: (b - a) as u32 });
+                        }
+                        // Over the text, since emojis have colours of their own.
+                        let hidden = i.marks.iter().filter(|m| m.2 == Tint::Unseen).flat_map(|m| ranges(t, m.0, m.1));
+                        put(t, x, y, &match k { Ink::Text => brush(ink, fade)?, Ink::Muted => brush(ink, 0.7 * fade)?, Ink::Link => brush(link, fade)?, Ink::Danger => brush([0.941, 0.278, 0.278], 1.)? });
+                        for r in hidden { rt.FillRoundedRectangle(&round(x + r.left, y + r.top + 1., r.width, r.height - 2., 3.), &brush([0, 1, 2].map(|n| ink[n] * 0.4 + self.bg[n] * 0.6), 1.)?) }
+                    },
                     Shape::Card | Shape::Warning => {
                         let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 8.);
                         rt.FillRoundedRectangle(&r, &if i.shape == Shape::Warning { brush([0.94, 0.70, 0.2], 0.12)? } else { brush(self.raised(0.022), 1.)? });
@@ -384,6 +437,9 @@ impl Draw {
                     }
                     Shape::Mark => rt.FillRectangle(&rect(x, y, i.w, i.h), &brush(ink, 1.)?),
                     Shape::Lit => if on { rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush(ink, 0.06)?) },
+                    Shape::Under => if on { rt.FillRectangle(&rect(x, y + i.h - 3., i.w, 1.), &brush(link, 1.)?) },
+                    Shape::Blank => {}
+                    Shape::Quote => rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.w / 2.), &brush(ink, 0.2)?),
                     Shape::Hit => if on { rt.FillRectangle(&rect(x + 12., y + i.h - 2., i.w - 24., 2.), &brush(ink, 0.6)?) },
                     Shape::Dot(c) => rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + i.w / 2., Y: y + i.h / 2. }, radiusX: i.w / 3., radiusY: i.h / 3. }, &brush(c, 1.)?),
                     Shape::Ring(c) => rt.DrawEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + i.w / 2., Y: y + i.h / 2. }, radiusX: i.w / 3., radiusY: i.h / 3. }, &brush(c, 1.)?, i.w / 6., None),
@@ -492,7 +548,7 @@ pub fn nearest(t: &IDWriteTextLayout, x: f32, y: f32) -> usize {
     m.textPosition as usize + if trail.as_bool() { m.length as usize } else { 0 }
 }
 /// What a selection covers, line by line.
-fn ranges(t: &IDWriteTextLayout, a: usize, b: usize) -> Vec<DWRITE_HIT_TEST_METRICS> {
+pub fn ranges(t: &IDWriteTextLayout, a: usize, b: usize) -> Vec<DWRITE_HIT_TEST_METRICS> {
     unsafe {
         let mut n = 0;
         let _ = t.HitTestTextRange(a as u32, (b - a) as u32, 0., 0., None, &mut n);

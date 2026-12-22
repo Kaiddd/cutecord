@@ -232,7 +232,7 @@ impl App {
     }
 
     /// Opens a channel, like a link to it does.
-    fn go_to(&self, g: &str, ch: &str, after: Duration) {
+    pub fn go_to(&self, g: &str, ch: &str, after: Duration) {
         let (root, link) = (self.root.read().unwrap().clone(), channel_link(g, ch));
         self.rt.spawn(async move {
             tokio::time::sleep(after).await;
