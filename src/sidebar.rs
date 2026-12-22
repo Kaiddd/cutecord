@@ -30,6 +30,8 @@ pub struct Extension { blob: Vec<u8>, #[serde(default)] memory: usize, pointers:
 
 impl Extension {
     pub fn len(&self) -> usize { self.blob.len() }
+    /// Whether a function of Discord's goes there.
+    pub fn uses(&self, at: usize) -> bool { self.pointers.iter().any(|p| p.0 == at) }
     pub fn changes(&self) -> usize { self.leas.len() + self.patches.len() }
     fn align(&mut self, n: usize) -> usize { self.blob.resize(self.blob.len().next_multiple_of(n), 0); self.blob.len() }
     fn text(&mut self, t: &str) -> usize { let at = self.blob.len(); self.blob.extend(t.bytes()); at }
