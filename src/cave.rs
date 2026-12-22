@@ -121,7 +121,9 @@ pub const BARE_PAGE: Icon = Icon { name: "Lock", places: 0, size: 0, color: 1 };
 // For the list of friends, in a style: +e28 whether it grows or shrinks, +e30 its size before that, +e38 round corners, +e40 the background, +e70 width and height;
 // in a theme: +e48 a button's background, +e50 the one when its row is pointed at; from rbp in the row's function: +e58 the user's id, +e60 the app.
 // +e68 makes room for one more in a list(list).
-// For clicks on voice channels that can't be joined: +e78 where a channel's kind is, +e80 a channel that looks like one for text.
+// For clicks on voice channels that can't be joined: +e78 where a channel's kind is, +e80 a channel that looks like one for text;
+// +dd8 where the row says from rbp that there's no button to open the chat.
+// For joining a voice channel: +fe0 the one to join when it's opened next, +fe8 joins or opens(workspace, channel, context).
 std::arch::global_asm!(r#"
 .globl cute_cave
 .globl cute_cave_end
@@ -2379,16 +2381,32 @@ cute_cave_header:
     jz 1f
     xor r8d, r8d
 1:  jmp r11
+
+// Goes somewhere (rdx) in the workspace (rcx) with the function in r11, or joins the voice channel there if that's wanted.
+cute_cave_go:
+    mov r10, [rip + D + 0xfe0]
+    test r10, r10
+    jz 1f
+    // A channel (8), and this one.
+    cmp dword ptr [rdx], 8
+    jne 1f
+    cmp [rdx + 0x28], r10
+    jne 1f
+    mov qword ptr [rip + D + 0xfe0], 0
+    mov rdx, r10
+    mov r8, [rsp + 0x30]
+    jmp [rip + D + 0xfe8]
+1:  jmp r11
 cute_cave_end:
 "#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_panel: u8; static cute_cave_friend: u8; static cute_cave_kind: u8; static cute_cave_chat: u8; static cute_cave_no: u8; static cute_cave_header: u8; static cute_cave_end: u8;
+extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_panel: u8; static cute_cave_friend: u8; static cute_cave_kind: u8; static cute_cave_chat: u8; static cute_cave_no: u8; static cute_cave_header: u8; static cute_cave_go: u8; static cute_cave_end: u8;
     static cute_cave_click: u8; static cute_cave_view: u8; static cute_cave_draw: u8; static cute_cave_tree: u8; static cute_cave_nothing: u8; static cute_cave_gone: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
 fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
 
 /// Our code that runs instead of a function of Discord's.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed, Picture, Panel, Friend, Kind, Chat, No, Header }
+enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed, Picture, Panel, Friend, Kind, Chat, No, Header, Go }
 /// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
@@ -3024,9 +3042,30 @@ impl Cave {
         }
         let ([view], [first]) = (&view[..], &first[..]) else { bail!("{WHAT}: {LOOKS} (views: {}, first: {})", view.len(), first.len()) };
         let all = [join, chat, *view, *first];
-        if all.iter().any(|x| (x.1, x.2) != (join.1, join.2)) || join.2 > 0x160 { bail!("{WHAT}: {LOOKS}") }
+        if all.iter().any(|x| (x.1, x.2) != (join.1, join.2)) || join.2 > 0x140 { bail!("{WHAT}: {LOOKS}") }
         self.values.push((0xe78, join.2 as u64));
+        // Given a voice channel, this one joins it.
+        self.functions.push((0xfe8, view.3));
         for x in all { self.calls.push(call(pe, x.0, x.1, With::Kind, 0)?) }
+        Ok(())
+    }
+    /// UserVoiceShow: joining a voice channel, which is what a click on it in the list does, when a link to it is opened.
+    pub fn joining(&mut self, pe: &Pe) -> Result<()> {
+        const LOOKS: &str = "going to channels looks different";
+        if !self.functions.iter().any(|f| f.0 == 0xfe8) { bail!("{WHAT}: how to join channels not found") }
+        // One of those that go somewhere: mov r12, [rdx]; mov rbx, [rdx + 0x28]; ..; cmp r12d, 8: what it is, and the channel
+        let place = Regex::new(r"(?s-u)\x4c\x8b\x22\x48\x8b\x5a\x28.{0,80}?\x41\x83\xfc\x08\x75")?;
+        // mov rcx, rsi; mov rdx, rbx; xor r8d, r8d; xor r9d, r9d; call
+        let [at] = pe.code_matches(&place)?[..] else { bail!("{WHAT}: {LOOKS}") };
+        let (a, b) = pe.function_range(at)?;
+        let d = pe.bytes(a, b - a).context("code")?;
+        let go = Regex::new(r"(?s-u)\x48\x89\xf1\x48\x89\xda\x45\x31\xc0\x45\x31\xc9(\xe8....)")?;
+        let [ref m] = go.captures_iter(d).collect::<Vec<_>>()[..] else { bail!("{WHAT}: {LOOKS}") };
+        let at = a + m.get(1).unwrap().start();
+        let [(_, go)] = calls(pe, at, at + 5)[..] else { bail!("{WHAT}: {LOOKS}") };
+        // Its sixth argument is the context: mov [rsp + 0x28], r13
+        if !d.windows(5).any(|w| w == [0x4c, 0x89, 0x6c, 0x24, 0x28]) { bail!("{WHAT}: {LOOKS}") }
+        for at in pe.callers(go)? { self.calls.push(call(pe, at, go, With::Go, 0)?) }
         Ok(())
     }
     /// ShowHiddenChannels: no button to open the chat on the rows of voice channels that can't be joined.
@@ -3363,7 +3402,7 @@ impl Cave {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
             let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row,
-                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed, With::Picture => &raw const cute_cave_picture, With::Panel => &raw const cute_cave_panel, With::Friend => &raw const cute_cave_friend, With::Kind => &raw const cute_cave_kind, With::Chat => &raw const cute_cave_chat, With::No => &raw const cute_cave_no, With::Header => &raw const cute_cave_header };
+                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed, With::Picture => &raw const cute_cave_picture, With::Panel => &raw const cute_cave_panel, With::Friend => &raw const cute_cave_friend, With::Kind => &raw const cute_cave_kind, With::Chat => &raw const cute_cave_chat, With::No => &raw const cute_cave_no, With::Header => &raw const cute_cave_header, With::Go => &raw const cute_cave_go };
             if matches!(c.with, With::Reason) { p.push(patch(c.at, &c.old, 0xe8, entry(with))?); continue }
             // lea r11, [to]; mov r10d, place; jmp with
             b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
@@ -3412,7 +3451,7 @@ fn several<'a>(t: impl IntoIterator<Item = &'a String>) -> Vec<u8> { t.into_iter
 
 /// The table in Discord's memory.
 pub struct Table { process: *mut c_void, base: usize, at: usize, numbers: HashMap<String, u16>, rows: HashMap<u64, usize>, used: Vec<u64>, plugins: Vec<bool>, texts: Texts, counts: HashMap<u64, Option<(Option<u64>, u64)>>, /// Whether the voice panel has a timer of its own.
-    pub panel: bool }
+    pub panel: bool, joins: bool }
 /// The texts in Discord's memory, by what they are about: their places and what they say; and where the next one goes.
 #[derive(Default)]
 struct Texts { all: HashMap<u64, (usize, Vec<u8>)>, half: usize, used: usize }
@@ -3442,7 +3481,7 @@ impl Texts {
 }
 unsafe impl Send for Table {}
 impl Table {
-    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![], texts: Texts::default(), counts: HashMap::new(), panel: c.calls.iter().any(|c| matches!(c.with, With::Panel)) }.start() }
+    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![], texts: Texts::default(), counts: HashMap::new(), panel: c.calls.iter().any(|c| matches!(c.with, With::Panel)), joins: c.calls.iter().any(|c| matches!(c.with, With::Go)) }.start() }
     fn start(mut self) -> Self { let t = self.texts.start(); self.say(t); self }
     fn say(&self, t: Vec<(usize, Vec<u8>)>) { for (at, b) in t { self.write(self.base + SLOTS + at, &b) } }
     /// What icons about this say when they're pointed at.
@@ -3497,6 +3536,14 @@ impl Table {
     pub fn show(&mut self, plugins: &[bool]) -> bool { let new = self.plugins != plugins; if new { self.plugins = plugins.into() } new }
     /// CallTimer: since when you're in a voice channel, if that's to be shown. Whether there's a place for it.
     pub fn joined(&self, since: Option<u64>) { if self.panel { self.write(self.base + CODE + 0xdc8, &since.unwrap_or(0).to_le_bytes()) } }
+    /// UserVoiceShow: the voice channel that's joined instead of opened when Discord is told to go there. Whether it can be.
+    pub fn join(&self, channel: u64) -> bool { if self.joins { self.write(self.base + CODE + 0xfe0, &channel.to_le_bytes()) } self.joins }
+    /// Not any more, if Discord never went there.
+    pub fn no_join(&self, channel: u64) {
+        let (at, mut id) = (self.base + CODE + 0xfe0, 0u64);
+        unsafe { windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(self.process, at as _, &mut id as *mut _ as _, 8, std::ptr::null_mut()); }
+        if self.joins && id == channel { self.write(at, &[0; 8]) }
+    }
     /// ViewIcons: whether pictures on profiles can be clicked.
     pub fn clickable(&self, on: bool) { self.write(self.base + CODE + 0xdc0, &[on as u8]) }
     /// Whether times have letters.
@@ -4359,6 +4406,23 @@ mod tests {
         assert_eq!(h.run(2, a).1.len(), 1);
     }
     #[test]
+    fn a_link_to_a_voice_channel_joins_it_if_wanted() {
+        let _one = ONE.lock().unwrap();
+        let id = 600_000_000_000_000_055;
+        let mut h = Here::new(&[(0xfe8, cave_test_2)], &[], &[(With::Go, cave_test_1, 0)]);
+        // What it is, .., the channel.
+        let link = |what: u64, id: u64| [what, 1, 77, 0, 0, id];
+        for (wanted, l, joins) in [(0, link(8, id), false), (0, link(8, 0), false), (id, link(9, id), false), (id, link(8, 5), false), (id, link(8, id), true), (0, link(8, id), false)] {
+            if wanted != 0 { h.put(0xfe0, &[wanted]) }
+            let args = [11, l.as_ptr() as u64, 0, 0, 15, 16, 17, 18];
+            let (_, c) = h.run(0, args);
+            assert_eq!(c.len(), 1);
+            if joins { assert_eq!(c[0][..4], [2, 11, id, 16]) } else { assert!(c[0][0] == 1 && c[0][1..5] == args[..4]) }
+            // Once.
+            assert_eq!(h.read(0xfe0), if joins { 0 } else { wanted });
+        }
+    }
+    #[test]
     fn channels_with_a_page_have_nothing_around_it() {
         let _one = ONE.lock().unwrap();
         let id = 600_000_000_000_000_044;
@@ -4436,6 +4500,8 @@ mod tests {
         c.chats(&pe).unwrap();
         let x = c.calls.last().unwrap();
         println!("chat button {:x} {:02x?}", x.at, x.old);
+        c.joining(&pe).unwrap();
+        println!("go {:x?} {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::Go)).map(|c| (c.at, c.to)).collect::<Vec<_>>(), c.functions.iter().find(|f| f.0 == 0xfe8));
         c.header(&pe).unwrap();
         c.bare(&pe).unwrap();
         println!("bare {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::No | With::Header)).map(|c| (c.at, c.to, c.place)).collect::<Vec<_>>());

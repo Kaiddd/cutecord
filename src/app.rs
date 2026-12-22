@@ -217,15 +217,24 @@ impl App {
     /// UserVoiceShow: a click on somebody's icon goes to the channel they're in, unless another one follows, which joins it.
     /// `double` is how far apart they can be. Returns what to say about it.
     pub fn clicked_voice(self: &Arc<Self>, user: u64, double: Duration) -> Option<&'static str> {
-        let (g, c, name, locked) = { let st = self.st(); let c = st.voice.get(&user.to_string())?; let g = st.channel_guild.get(c);
+        let (g, c, name, locked, there) = { let st = self.st(); let c = st.voice.get(&user.to_string())?; let g = st.channel_guild.get(c);
             let name = g.and_then(|g| st.guilds.get(g)?.channels.get(c)?.s("name")).or(st.channel_names.get(c).map(String::as_str)).unwrap_or_default();
-            (g.cloned().unwrap_or("@me".into()), c.clone(), name.to_string(), people::locked(c, &st)) };
+            (g.cloned().unwrap_or("@me".into()), c.clone(), name.to_string(), people::locked(c, &st), st.voice.get(&st.me) == Some(c)) };
         *self.joining.lock().unwrap() = None;
         let now = Instant::now();
         let mut last = self.clicked.lock().unwrap();
         if last.take().is_some_and(|(who, at)| who == user && now - at <= double) {
             if locked { return Some("You cannot join the user's Voice Channel") }
-            *self.joining.lock().unwrap() = Some((name, now));
+            if there { return None }
+            // Discord joins it itself, without going there. Calls in direct messages, and if that wasn't found, are opened first.
+            let id = c.parse().unwrap_or(0);
+            if g != "@me" && id != 0 && self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.join(id)) {
+                let app = self.clone();
+                self.rt.spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    if let Some(t) = &*app.icons.lock().unwrap_or_else(|e| e.into_inner()) { t.no_join(id) }
+                });
+            } else { *self.joining.lock().unwrap() = Some((name, now)) }
             self.go_to(&g, &c, Duration::ZERO);
             return None
         }
@@ -826,6 +835,12 @@ mod tests {
         // Somebody else's icon starts anew.
         assert!(app.clicked_voice(3, double).is_none() && app.clicked_voice(2, double).is_none() && joining().is_none());
         assert!(app.clicked_voice(2, double).is_none() && joining().as_deref() == Some("Room 7") && app.clicked.lock().unwrap().is_none());
+        // Already there.
+        app.st().note_voice(&json!({ "user_id": "5", "channel_id": "7" }));
+        app.st().me = "5".into();
+        assert!(app.clicked_voice(2, double).is_none() && app.clicked_voice(2, double).is_none() && joining().is_none());
+        app.st().note_voice(&json!({ "user_id": "5", "channel_id": null }));
+        app.st().me.clear();
         // A third click is a first one again, and one too late as well.
         assert!(app.clicked_voice(2, double).is_none() && joining().is_none());
         assert!(app.clicked_voice(2, Duration::ZERO).is_none() && joining().is_none());
