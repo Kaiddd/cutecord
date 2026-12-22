@@ -383,7 +383,7 @@ impl Locked {
         let (page, people) = {
             let (s, st) = (app.s(), app.st());
             let page = crate::plugins::channels::page(&self.channel, &s, &st, crate::server::long_day)?;
-            let people: Vec<_> = page.connected.iter().flatten().map(|i| crate::plugins::channels::member(i, &self.channel, &st, &app.cdn)).collect();
+            let people: Vec<_> = page.connected.iter().flatten().map(|i| { let (name, picture) = crate::plugins::channels::member(i, &self.channel, &st, &app.cdn); (name, picture, i.parse().unwrap_or(0)) }).collect();
             (page, people)
         };
         if !under_header(at, area, unsafe { GetDpiForWindow(hwnd) } as i32) { return None }

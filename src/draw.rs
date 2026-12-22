@@ -50,6 +50,8 @@ pub enum Act {
     Tool(crate::tools::Do), Press(usize),
     /// Tab n of a dialog; one of its pictures, larger.
     Tab(usize), View(usize),
+    /// Somebody's profile.
+    Profile(u64),
 }
 /// A text field.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -71,7 +73,8 @@ pub enum Shape { Text(Ink), Card, Warning, Chip, Line, Switch(bool), Button(bool
     /// A server without an icon: what its name starts with.
     Acronym,
     /// The line under an open tab; something to click without a look of its own.
-    Mark, Hit, /// The lock on a hidden channel's page. / A round picture's stand-in with the first letter of a name. / A tag with fully round ends.
+    Mark, Hit, /// The same, for a row that's lighter when it's pointed at.
+    Lit, /// The lock on a hidden channel's page. / A round picture's stand-in with the first letter of a name. / A tag with fully round ends.
     Lock, Initial, Tag,
     /// MemberCount's: a dot, a ring, a microphone, and text, each in its colour.
     Dot([f32; 3]), Ring([f32; 3]), Mic([f32; 3]), Tint([f32; 3]) }
@@ -380,6 +383,7 @@ impl Draw {
                         if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, 0.9)?) }
                     }
                     Shape::Mark => rt.FillRectangle(&rect(x, y, i.w, i.h), &brush(ink, 1.)?),
+                    Shape::Lit => if on { rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush(ink, 0.06)?) },
                     Shape::Hit => if on { rt.FillRectangle(&rect(x + 12., y + i.h - 2., i.w - 24., 2.), &brush(ink, 0.6)?) },
                     Shape::Dot(c) => rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + i.w / 2., Y: y + i.h / 2. }, radiusX: i.w / 3., radiusY: i.h / 3. }, &brush(c, 1.)?),
                     Shape::Ring(c) => rt.DrawEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + i.w / 2., Y: y + i.h / 2. }, radiusX: i.w / 3., radiusY: i.h / 3. }, &brush(c, 1.)?, i.w / 6., None),

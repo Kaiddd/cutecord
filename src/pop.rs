@@ -24,7 +24,7 @@ pub enum Block { /// The dialog's text field.
     /// Picture n across the dialog. / Name, value and a picture before it, three in a row. / Rows of people.
     Banner(usize), Info(Vec<(String, String, Option<usize>)>), Users(Vec<Person>) }
 #[derive(Clone)]
-pub struct Person { pub picture: Option<usize>, pub name: String, pub user: String, pub status: [f32; 3] }
+pub struct Person { pub picture: Option<usize>, pub name: String, pub user: String, pub status: [f32; 3], pub id: u64 }
 #[derive(Default, Clone)]
 pub struct Dialog {
     pub title: String, pub width: f32, pub blocks: Vec<Block>, pub buttons: Vec<(String, Press)>, pub pictures: Vec<Picture>,
@@ -55,7 +55,7 @@ pub enum Show { Menu(Menu), NoMenu, Dialog(Dialog), Toast(String), /// A toast a
     Lock(Lock), NoLock }
 #[derive(Clone, PartialEq)]
 pub struct Lock { pub at: RECT, pub page: crate::plugins::channels::Page, /// Who's connected: name and picture, and how many of those are loaded.
-    pub people: Vec<(String, String)>, pub faces: usize, pub holes: Vec<RECT>, pub bg: u32 }
+    pub people: Vec<(String, String, u64)>, pub faces: usize, pub holes: Vec<RECT>, pub bg: u32 }
 
 /// Shows something from any thread.
 pub fn send(app: &App, s: Show) {
@@ -386,7 +386,8 @@ fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], w: f32, h: f32) -> Re
     if p.connected.is_some() {
         let none = l.people.is_empty();
         card(&mut items, &mut y, &if none { "Connected".into() } else { format!("Connected - {}", l.people.len()) }, l.people.len().max(1), 0., &|items, i, cx, cy, one| {
-            let Some((name, _)) = l.people.get(i) else { let (l, tw, th) = d.text("Nobody is connected right now.", 14., 400, one, 0)?; items.push(item(Shape::Text(Ink::Muted), None, Some(l), cx, cy, tw, th)); return Ok(th) };
+            let Some((name, _, id)) = l.people.get(i) else { let (l, tw, th) = d.text("Nobody is connected right now.", 14., 400, one, 0)?; items.push(item(Shape::Text(Ink::Muted), None, Some(l), cx, cy, tw, th)); return Ok(th) };
+            items.push(item(Shape::Lit, Some(Act::Profile(*id)), None, cx, cy, one, 40.));
             // Until the picture is there, a letter.
             if let Some(n) = faces[i] { items.push(item(Shape::Image(n, 16.), None, None, cx + 8., cy + 4., 32., 32.)) } else {
                 let (l, ..) = d.text(&name.chars().take(1).collect::<String>().to_uppercase(), 14., 600, 32., 1)?;
@@ -516,8 +517,9 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
                     y += f.len().div_ceil(3) as f32 * 66. + 8.;
                 }
                 Block::Users(l) => {
-                    for (i, Person { picture, name, user, status }) in l.iter().enumerate() {
+                    for (i, Person { picture, name, user, status, id }) in l.iter().enumerate() {
                         let fy = y + i as f32 * 50.;
+                        it.push(item(Shape::Lit, Some(Act::Profile(*id)), None, x, fy, cw, 50.));
                         it.push(item(Shape::Image(picture.unwrap_or(usize::MAX), 16.), None, None, x + 8., fy + 9., 32., 32.));
                         // Dots are drawn at two thirds of their size.
                         for (c, s) in [(d.bg, 24.), (*status, 15.)] { it.push(item(Shape::Dot(c), None, None, x + 35. - s / 2., fy + 36. - s / 2., s, s)) }
@@ -711,6 +713,7 @@ impl Pop {
                 let whole = self.body.view + self.foot.view;
                 return Some(match self.hit(x, y) {
                     Some(Act::Tool(d)) => After::Run(d, self.target.clone()?),
+                    Some(Act::Profile(id)) => { self.app.open_profile(id); if self.kind == Kind::Lock { After::Handled } else { After::Close } }
                     Some(Act::Press(n)) => match self.press.get(n)? {
                         Press::Copy(t) => { crate::win::copy(t); send(&self.app, Show::Toast("Copied to clipboard!".into())); After::Handled }
                         Press::Open(u) => { crate::win::open(u); After::Handled }
@@ -856,7 +859,7 @@ mod tests {
             assert!(matches!(click(Act::View(0)), Some(After::View(u)) if u.ends_with("a.webp?size=512")));
             let Some(After::Again(d)) = click(Act::Tab(1)) else { panic!() };
             dialog(&app, owner, d).unwrap();
-            let who = |n: usize| Fill { serial, tab: 1, name: format!("Friends ({n})"), blocks: vec![Block::Users((0..n).map(|i| Person { picture: (i == 0).then_some(0), name: format!("Friend {i}"), user: format!("friend{i}"), status: GREEN }).collect())], pictures: vec![red()] };
+            let who = |n: usize| Fill { serial, tab: 1, name: format!("Friends ({n})"), blocks: vec![Block::Users((0..n).map(|i| Person { picture: (i == 0).then_some(0), name: format!("Friend {i}"), user: format!("friend{i}"), status: GREEN, id: i as u64 + 1 }).collect())], pictures: vec![red()] };
             fill(&app, owner, who(2)).unwrap();
             // One for another dialog changes nothing.
             fill(&app, owner, Fill { serial: serial + 1, ..who(5) }).unwrap();
@@ -962,7 +965,7 @@ mod tests {
         app.faces.lock().unwrap().insert("Bob".into(), Some(Picture::decode(&red, 64).unwrap()));
         for (name, w, h, page, people, holes) in [("lock", 830, 710, &text, vec![], vec![]), ("lock_voice", 830, 710, &voice, people, vec![RECT { left: -8990, top: 110, right: -8800, bottom: 300 }]), ("lock_small", 360, 300, &voice, vec![], vec![])] {
             let clear = !holes.is_empty();
-            lock(&app, owner, Lock { at: RECT { left: -9000, top: 100, right: -9000 + w, bottom: 100 + h }, page: page.clone(), faces: 0, people: people.into_iter().map(|n: String| (n.clone(), n)).collect(), holes, bg: 0x1e1a1a }).unwrap();
+            lock(&app, owner, Lock { at: RECT { left: -9000, top: 100, right: -9000 + w, bottom: 100 + h }, page: page.clone(), faces: 0, people: people.into_iter().map(|n: String| (n.clone(), n, 5)).collect(), holes, bg: 0x1e1a1a }).unwrap();
             POPS.with(|l| {
                 let mut l = l.borrow_mut();
                 let p = l.iter_mut().find(|p| p.kind == Kind::Lock).unwrap();

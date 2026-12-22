@@ -143,7 +143,7 @@ fn rows(app: &App, who: &HashSet<String>) -> (Vec<Person>, Vec<String>) {
     let mut l: Vec<_> = who.iter().filter_map(|i| Some((i, st.users.get(i)?))).map(|(i, u)| {
         let is = |s: &str| st.devices.get(i).and_then(|d| d.as_object()).is_some_and(|d| d.values().any(|v| v == s));
         let status = if is("online") { 0x45a366 } else if is("idle") { 0xffc04e } else if is("dnd") { 0xda3e44 } else { 0x84858d };
-        let p = Person { picture: None, name: u.name.clone().unwrap_or(u.username.clone()), user: u.username.clone(), status: [16, 8, 0].map(|s| (status >> s & 255) as f32 / 255.) };
+        let p = Person { picture: None, name: u.name.clone().unwrap_or(u.username.clone()), user: u.username.clone(), status: [16, 8, 0].map(|s| (status >> s & 255) as f32 / 255.), id: i.parse().unwrap_or(0) };
         (p, still(&avatar(&app.cdn, None, i, u.avatar.as_deref(), 64), 64), i)
     }).collect();
     l.sort_by_cached_key(|(p, _, i)| (p.name.to_lowercase(), i.to_string()));

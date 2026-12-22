@@ -214,6 +214,17 @@ impl App {
             if let Err(e) = crate::install::launcher(&root).and_then(|l| launch::plain(&root, &l, &link)) { eprintln!("opening a channel: {e:#}") }
         });
     }
+    /// Somebody's profile, as Discord opens it itself: its window is told to go where it is already, and opens that instead.
+    pub fn open_profile(self: &Arc<Self>, user: u64) {
+        if user == 0 || !self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.profile(user)) { return }
+        let (g, c) = { let st = self.st(); let c = st.open.clone(); (c.as_ref().and_then(|c| st.channel_guild.get(c)).cloned().unwrap_or("@me".into()), c.unwrap_or_default()) };
+        self.go_to(&g, &c, Duration::ZERO);
+        let app = self.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            if let Some(t) = &*app.icons.lock().unwrap_or_else(|e| e.into_inner()) { t.stay(user) }
+        });
+    }
     /// UserVoiceShow: a click on somebody's icon goes to the channel they're in, unless another one follows, which joins it.
     /// `double` is how far apart they can be. Returns what to say about it.
     pub fn clicked_voice(self: &Arc<Self>, user: u64, double: Duration) -> Option<&'static str> {
@@ -232,7 +243,7 @@ impl App {
                 let app = self.clone();
                 self.rt.spawn(async move {
                     tokio::time::sleep(Duration::from_secs(5)).await;
-                    if let Some(t) = &*app.icons.lock().unwrap_or_else(|e| e.into_inner()) { t.no_join(id) }
+                    if let Some(t) = &*app.icons.lock().unwrap_or_else(|e| e.into_inner()) { t.stay(id) }
                 });
             } else { *self.joining.lock().unwrap() = Some((name, now)) }
             self.go_to(&g, &c, Duration::ZERO);
