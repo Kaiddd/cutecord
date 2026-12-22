@@ -78,6 +78,7 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                 }
                 pop::SHOW if m.hwnd.is_invalid() => pop::receive(app, hwnd, m.lParam),
                 voice::CLICK if m.hwnd.is_invalid() => tools::save_shown(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
+                cave::CLICK if m.hwnd.is_invalid() && m.lParam.0 != 0 => tools::view(app, m.wParam.0 as u64, m.lParam.0 as u64),
                 cave::CLICK if m.hwnd.is_invalid() => if let Some(t) = app.clicked_voice(m.wParam.0 as u64, Duration::from_millis(GetDoubleClickTime() as u64)) { pop::send(app, Show::Sorry(t.into())) },
                 clicks::COPY if m.hwnd.is_invalid() => copyfile::pressed(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
                 clicks::RAW if m.hwnd.is_invalid() => rawbar::pressed(app, m.wParam.0 as u64, m.lParam.0 == 1),

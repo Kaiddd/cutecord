@@ -315,6 +315,24 @@ pub async fn picture(app: &App, url: &str, max: u32) -> Option<Picture> {
 /// The picture of somebody without one.
 fn plain(id: &str) -> String { ((id.parse::<u64>().unwrap_or(0) >> 22) % 6).to_string() }
 
+/// The picture somebody's profile shows: their avatar (1) or banner (2), with the kind of profile above that. Only the whole
+/// profile and a popout can be the one for a server.
+fn on_profile(st: &State, id: &str, what: u64) -> Option<(&'static str, String, String)> {
+    let own: Option<Value> = st.profiles.get(id).filter(|_| what >> 8 != 2).and_then(|p| serde_json::from_str(p).ok());
+    let guild = own.as_ref().and_then(|p| p.s("guild_id"));
+    if what & 0xff == 2 {
+        return guild.zip(own.as_ref().and_then(|p| p.s("banner"))).map(|(g, h)| ("guilds", format!("{g}/users/{id}/banners"), h.into())).or_else(|| Some(("banners", id.into(), st.banners.get(id)?.clone())))
+    }
+    let server = guild.and_then(|g| Some(("guilds", format!("{g}/users/{id}/avatars"), st.member_avatars.get(&(g.into(), id.into()))?.clone())));
+    server.or_else(|| Some(match &st.users.get(id)?.avatar { Some(h) => ("avatars", id.into(), h.clone()), None => ("embed", "avatars".into(), plain(id)) }))
+}
+/// ViewIcons: an avatar or a banner on a profile was clicked.
+pub fn view(app: &Arc<App>, id: u64, what: u64) {
+    let i = on_profile(&app.st(), &id.to_string(), what);
+    let app = app.clone();
+    app.rt.clone().spawn(async move { let r = image(&app, i).await; crate::pop::send(&app, r) });
+}
+
 /// (kind, owner, hash)
 async fn image(app: &App, i: Option<(&str, String, String)>) -> Show {
     let Some((kind, id, h)) = i else { return Show::Sorry("There is no image".into()) };
@@ -456,6 +474,20 @@ mod tests {
         let list = vec![n(Role::Row, "", "", 0, 0, 200, 30), n(Role::Text, "", "Bobby, Eve", 30, 5, 80, 20), n(Role::Row, "", "", 0, 30, 200, 30), n(Role::Text, "", "general", 30, 35, 80, 20)];
         assert_eq!([10, 40].map(|y| target(Of::Channel, &list, (50, y), &st)), ["70", "71"].map(|i| Some(Target::Channel(i.into()))));
         assert_eq!(name(Do::Avatar, &Target::Channel("70".into())), "View Icon");
+    }
+    #[test]
+    fn pictures_on_profiles() {
+        let mut st = state();
+        let user = json!({ "id": "2", "username": "bob", "avatar": "aa" });
+        st.note_user(&user);
+        st.banners.insert("2".into(), "bb".into());
+        let pic = |k: &'static str, o: &str, h: &str| Some((k, o.to_string(), h.to_string()));
+        assert_eq!([0x101, 0x202, 0x002].map(|w| on_profile(&st, "2", w)), [pic("avatars", "2", "aa"), pic("banners", "2", "bb"), pic("banners", "2", "bb")]);
+        // The profile for a server has that one's, but not in a direct message.
+        st.member_avatars.insert(("9".into(), "2".into()), "cc".into());
+        st.note_profile("2", &json!({ "user": user, "guild_member_profile": { "guild_id": "9", "banner": "dd" } }));
+        assert_eq!([0x101, 0x201, 0x102, 0x202].map(|w| on_profile(&st, "2", w)), [pic("guilds", "9/users/2/avatars", "cc"), pic("avatars", "2", "aa"), pic("guilds", "9/users/2/banners", "dd"), pic("banners", "2", "bb")]);
+        assert_eq!([1, 2].map(|w| on_profile(&st, "77", w)), [None, None]);
     }
     #[test]
     fn roles_and_profiles() {

@@ -56,7 +56,7 @@ plugins! {
     user_voice_show "UserVoiceShow" ["Voice", "Appearance", "Friends"] true "Shows an indicator when a user is in a Voice Channel";
     valid_reply "ValidReply" ["Chat", "Utility"] true "Fixes \"Message could not be loaded\" on a reply when the mouse rests on it";
     valid_user "ValidUser" ["Chat", "Utility"] true "Fix mentions for unknown users showing up as '@unknown-user' (rest the mouse on the message to fix it)";
-    view_icons "ViewIcons" ["Media", "Servers", "Appearance"] true "Adds View Avatar/Server Avatar/Banner/Avatar Decoration to the user context menu.";
+    view_icons "ViewIcons" ["Media", "Servers", "Appearance"] true "Makes avatars and banners in user profiles clickable, adds View Icon/Banner/Avatar Decoration entries in the user, server and group channel context menu.";
     view_raw "ViewRaw" ["Chat", "Developers"] true restart "Copy and view the raw content/data of any message, channel or guild";
     voice_download "VoiceDownload" ["Voice", "Media"] true restart "Adds a download to voice messages.";
     voice_messages "VoiceMessages" ["Voice"] true restart "Allows you to send voice messages like on mobile. To do so, click the plus button next to the message box and click Record Voice Message";
