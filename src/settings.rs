@@ -76,6 +76,10 @@ const fn opt(id: &'static str, plugin: &'static str, name: &'static str, kind: K
 
 pub const OPTIONS: &[Opt] = &[
     opt("timer_format", "call_timer", "Format", Kind::Choice(&[("stopwatch", "30d 23:00:42"), ("human", "30d 23h 00m 42s")]), "The timer format."),
+    opt("typing_in_current_channel", "typing_indicator", "Include Current Channel", Kind::Switch, "Whether to show the typing indicator for the currently selected channel"),
+    opt("typing_in_muted_channels", "typing_indicator", "Include Muted Channels", Kind::Switch, "Whether to show the typing indicator for muted channels."),
+    opt("typing_by_ignored_users", "typing_indicator", "Include Ignored Users", Kind::Switch, "Whether to show the typing indicator for ignored users."),
+    opt("typing_by_blocked_users", "typing_indicator", "Include Blocked Users", Kind::Switch, "Whether to show the typing indicator for blocked users."),
     opt("fake_nitro_emojis", "fake_nitro", "Enable Emoji Bypass", Kind::Switch, "Allows sending fake emojis"),
     opt("fake_nitro_emoji_size", "fake_nitro", "Emoji Size", Kind::Choice(&[("16", "16"), ("32", "32"), ("48", "48"), ("56", "56"), ("64", "64"), ("96", "96"), ("128", "128"), ("256", "256")]), "Size of the emojis when sending"),
     opt("fake_nitro_stickers", "fake_nitro", "Enable Sticker Bypass", Kind::Switch, "Allows sending fake stickers"),
@@ -108,6 +112,10 @@ pub struct Settings {
     /// `{nick}` and `{username}` are filled in.
     pub name_format: String,
     pub timer_format: String,
+    pub typing_in_current_channel: bool,
+    pub typing_in_muted_channels: bool,
+    pub typing_by_ignored_users: bool,
+    pub typing_by_blocked_users: bool,
     pub original_images_in_chat: bool,
     pub voice_activity: bool,
     pub log_deletes: bool,
@@ -139,6 +147,7 @@ impl Default for Settings {
             "drink some water, okay?", "finding the comfiest socks", "sending a cat to fetch your DMs", "stay cute, it's nearly done"];
         Self {
             plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, log_deletes: true, log_edits: true, logger_ignore_bots: false, logger_ignore_self: false,
+            typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, fake_nitro_emojis: true, fake_nitro_stickers: true,
             reply_ping_users: vec![], fake_nitro_emoji_size: 48, text_replace: vec![], loading_quotes: q.map(Into::into).into(), boosted_volumes: Default::default(),
