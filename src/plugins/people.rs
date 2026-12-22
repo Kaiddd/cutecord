@@ -67,9 +67,11 @@ pub fn presence(v: &Value, st: &mut State) {
     if id != st.me && st.devices.get(id) != Some(d) { st.devices.insert(id.into(), d.clone()); st.changed.insert(id.into()); }
 }
 
-/// Your own devices come as sessions.
+/// Your own devices come as sessions. Of several on one kind of device the most active one counts.
 pub fn sessions(list: &[Value], st: &mut State) {
     let mut d = json!({});
+    let mut list: Vec<&Value> = list.iter().collect();
+    list.sort_by_key(|x| match x.s("status") { Some("online") => 2, Some("idle") => 1, _ => 0 });
     for x in list { if let (Some(c), Some(s)) = (x["client_info"].s("client"), x.s("status").filter(|_| x.s("session_id") != Some("all"))) { d[c] = s.into() } }
     st.devices.insert(st.me.clone(), d);
     st.changed.insert(st.me.clone());
@@ -79,9 +81,11 @@ pub fn sessions(list: &[Value], st: &mut State) {
 pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
     let mut out = vec![];
     if s.plugins.platform_indicators && !st.users.get(id).is_some_and(|u| u.bot) {
-        for name in shapes::PLATFORMS.map(|p| p.0) {
+        // In the order Discord has them in.
+        for (name, status) in st.devices.get(id).and_then(|d| d.as_object()).into_iter().flatten() {
+            let Some(name) = shapes::PLATFORMS.iter().map(|p| p.0).find(|p| p == name) else { continue };
             let phone = name == "mobile";
-            let color = match st.devices.get(id).and_then(|d| d.s(name)) { Some("online") => 0x45a366, Some("idle") => 0xffc04e, Some("dnd") => 0xda3e44, _ => continue };
+            let color = match status.as_str() { Some("online") => 0x45a366, Some("idle") => 0xffc04e, Some("dnd") => 0xda3e44, Some("invisible") => 0x80848e, _ => continue };
             if s.platform_in_list { out.push(Icon { name, places: cave::MEMBERS | cave::DMS, size: if phone { 14 } else { 17 }, color }) }
             let places = if s.platform_in_messages { cave::MESSAGES } else { 0 } | if s.platform_as_badges { cave::BADGES } else { 0 };
             if places != 0 { out.push(Icon { name, places, size: if phone { 17 } else { 20 }, color }) }
@@ -210,6 +214,11 @@ mod tests {
         s.platform_in_messages = true;
         sessions(&[json!({ "session_id": "all", "status": "dnd", "client_info": { "client": "unknown" } }), json!({ "session_id": "a", "status": "online", "client_info": { "client": "web" } })], &mut st);
         assert_eq!(icons("1", &s, &st).iter().map(|i| i.name).collect::<Vec<_>>(), ["web"; 2]);
+        let one = |c: &str, s: &str| json!({ "session_id": "a", "status": s, "client_info": { "client": c } });
+        for (all, want) in [(vec![one("web", "online"), one("desktop", "idle"), one("web", "dnd")], vec![("web", 0x45a366, 20), ("desktop", 0xffc04e, 20)]), (vec![one("mobile", "invisible")], vec![("mobile", 0x80848e, 17)])] {
+            sessions(&all, &mut st);
+            assert_eq!(list("1", cave::BADGES, &Settings { platform_as_badges: true, ..Default::default() }, &st), want);
+        }
         st.users.entry("2".into()).or_default().bot = true;
         assert!(icons("2", &s, &st).is_empty());
         let voice = |mute: bool| json!({ "user_id": "2", "channel_id": "7", "self_mute": mute });
