@@ -51,7 +51,8 @@ pub struct Fill { pub serial: u64, pub tab: usize, pub name: String, pub blocks:
 pub struct Menu { pub at: RECT, pub icons: bool, pub target: Target, pub entries: Vec<Do> }
 pub enum Show { Menu(Menu), NoMenu, Dialog(Dialog), Toast(String), /// A toast about something that didn't work.
     Sorry(String), Nothing, Fill(Fill), /// A picture in full size, and its address, over the dialog that's open.
-    View(Picture, String), /// How long this account has been in the voice channel, next to its name (`at`: that line, up to the buttons).
+    View(Picture, String), /// Anything else over the dialog that's open.
+    Over(Dialog), /// How long this account has been in the voice channel, next to its name (`at`: that line, up to the buttons).
     Timer { at: RECT, name: String, since: u64 }, NoTimer,
     /// MemberCount's line on top of the member list: online, all, in voice (empty: not shown).
     Count { at: RECT, n: [String; 3] }, NoCount, /// A tooltip like Discord's, below the middle of `at`.
@@ -86,6 +87,8 @@ struct Pop {
     /// The hidden channel's page this is, if it's one, and whether somebody's small profile was opened next to something on it.
     lock: Option<Lock>, popout: bool, /// That was closed by the click that isn't over yet.
     pressed: bool,
+    /// The menu for somebody in ServerInfo's dialog, inside this window, and who that is.
+    menu: Option<(Layer, Target)>,
 }
 impl Drop for Pop { fn drop(&mut self) { unsafe { SelectObject(self.dc, self.old); let _ = DeleteObject(self.bmp.into()); let _ = DeleteDC(self.dc); } } }
 
@@ -106,6 +109,7 @@ pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
         Show::Nothing => Ok(()),
         Show::Fill(f) => fill(app, owner, f),
         Show::View(p, url) => match now_open() { Some(d) => dialog(app, owner, Dialog { back: Some(Box::new(d)), ..Dialog::picture(p, url) }), None => Ok(()) },
+        Show::Over(d) => match now_open() { Some(o) => dialog(app, owner, Dialog { back: Some(Box::new(o)), ..d }), None => Ok(()) },
         Show::Timer { at, name, since } => timer(app, owner, at, &name, since),
         Show::NoTimer => { close(Kind::Timer); Ok(()) }
         Show::Count { at, n } => count(app, owner, at, &n),
@@ -184,7 +188,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
         let rt = d.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: dpi, dpiY: dpi, ..Default::default() })?;
         let mut o = RECT::default();
         GetWindowRect(owner, &mut o)?;
-        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., back: None, hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0), tips: vec![], tip: None, lock: None, popout: false, pressed: false })
+        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., back: None, hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0), tips: vec![], tip: None, lock: None, popout: false, pressed: false, menu: None })
     }
 }
 /// Puts it on the screen, instead of any other of its kind.
@@ -740,6 +744,12 @@ impl Pop {
             }
             self.d.layer(rt, &self.body, self.hover, self.edit.as_ref())?;
             self.d.layer(rt, &self.foot, self.hover, None)?;
+            if let Some((l, _)) = &self.menu {
+                let r = round(l.x + 0.5, l.y + 0.5, l.w - 1., l.view - 1., 8.);
+                rt.FillRoundedRectangle(&r, &brush(bg, 1.)?);
+                rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
+                self.d.layer(rt, l, self.hover, None)?;
+            }
             // Clicks go through what's fully clear as well.
             if let Some(l) = &self.lock { for r in &l.holes {
                 let k = self.d.scale;
@@ -752,8 +762,30 @@ impl Pop {
             UpdateLayeredWindow(self.hwnd, None, None, Some(&size), Some(self.dc), Some(&zero), COLORREF(0), Some(&BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() }), ULW_ALPHA)
         }
     }
+    /// Discord's own menu for somebody opens under this window, so this is one with what works from here.
+    fn person(&self, id: u64, (x, y): (f32, f32)) -> Option<(Layer, Target)> {
+        let server = self.dialog.as_ref().map(|d| &d.server).filter(|s| !s.is_empty())?;
+        let t = Target::Member(server.clone(), id.to_string());
+        let list = tools::entries(&self.app, &t);
+        // Like Discord's, in parts: who it is, what there is about them, and their ID.
+        let part = |e: Do| match e { Do::Profile | Do::Message => 0, Do::CopyId => 2, _ => 1 };
+        let (mut items, w, mut h, row) = (vec![], 220., 8., row(false));
+        for (n, e) in list.iter().enumerate() {
+            if n > 0 && part(list[n - 1]) != part(*e) { items.push(item(Shape::Line, None, None, EDGE, h + 8., w - 2. * EDGE, 1.)); h += GAP }
+            items.push(item(Shape::Entry(false), Some(Act::Tool(*e)), None, EDGE, h, w - 2. * EDGE, row));
+            let (l, _, lh) = self.d.text(tools::name(*e, &t), 14., 500, w - 17. - EDGE, 1).ok()?;
+            items.push(item(Shape::Text(Ink::Text), None, Some(l), 17., h + (row - lh) / 2., w - 17. - EDGE, lh));
+            h += row;
+        }
+        h += 8.;
+        let (ww, wh) = (self.w as f32 / self.d.scale, self.h as f32 / self.d.scale);
+        // On the mouse's other side where there's no room.
+        let side = |at: f32, long: f32, end: f32| if at + long > end { (at - long).max(0.) } else { at };
+        Some((Layer { items, height: h, scroll: 0., x: side(x, w, ww), y: side(y, h, wh), w, view: h }, t))
+    }
     fn hit(&self, x: f32, y: f32) -> Option<Act> {
-        [&self.body, &self.foot].into_iter().filter(|l| x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.view)
+        let all = match &self.menu { Some((m, _)) => vec![m], None => vec![&self.body, &self.foot] };
+        all.into_iter().filter(|l| x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.view)
             .find_map(|l| l.items.iter().rev().filter(|i| i.act.is_some()).find(|i| i.has(x - l.x, y - l.y + l.scroll))?.act)
     }
     /// Where something on a hidden channel's page is in Discord's window, in its pixels.
@@ -790,6 +822,18 @@ impl Pop {
                 self.point_at(h);
             },
             WM_MOUSELEAVE => self.point_at(None),
+            WM_RBUTTONUP if self.kind == Kind::Dialog => {
+                self.menu = None;
+                self.menu = match self.hit(x, y) { Some(Act::Profile(id)) => self.person(id, (x, y)), _ => None };
+                self.point_at(None)
+            }
+            // Until it's closed, nothing else does anything. A click next to it only closes it.
+            WM_LBUTTONDOWN if self.menu.is_some() => {
+                if self.menu.as_ref().is_some_and(|(m, _)| x >= m.x && x < m.x + m.w && y >= m.y && y < m.y + m.view) { return Some(After::Handled) }
+                (self.menu, self.pressed) = (None, true);
+            }
+            WM_KEYDOWN if self.menu.is_some() => if VIRTUAL_KEY(wp.0 as u16) == VK_ESCAPE { self.menu = None },
+            WM_MOUSEWHEEL if self.menu.is_some() => {}
             WM_MOUSEWHEEL if matches!(self.hover, Some(Act::Edit(_))) => if let Some((.., view, _, h)) = self.field() {
                 let e = self.edit.as_mut().unwrap();
                 e.shift = (e.shift - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 60.).clamp(0., (h - view).max(0.));
@@ -815,6 +859,15 @@ impl Pop {
                 if self.drag.take().is_some() || std::mem::take(&mut self.pick) { unsafe { let _ = ReleaseCapture(); } return Some(After::Handled) }
                 let whole = self.body.view + self.foot.view;
                 return Some(match self.hit(x, y) {
+                    Some(Act::Tool(d)) if self.menu.is_some() => {
+                        let t = self.menu.take()?.1;
+                        let Target::Member(_, id) = &t else { return None };
+                        match d {
+                            Do::Profile => { self.app.open_profile(id.parse().unwrap_or(0)); After::Close }
+                            Do::Message => { let c = tools::dm(&self.app.st(), id); if let Some(c) = c { self.app.go_to("@me", &c, std::time::Duration::ZERO) } After::Close }
+                            _ => { self.hover = None; let _ = self.draw(); After::Run(d, t) }
+                        }
+                    }
                     Some(Act::Tool(d)) => After::Run(d, self.target.clone()?),
                     Some(Act::Profile(id)) if self.kind == Kind::Lock => { self.popout = true; self.app.open_profile_by(id, self.beside(Act::Profile(id))); After::Handled }
                     Some(Act::Profile(id)) => { self.app.open_profile(id); After::Close }
@@ -845,7 +898,7 @@ impl Pop {
                     Some(Act::View(n)) => After::View(self.dialog.as_ref()?.views.get(n)?.1.clone()),
                     Some(Act::Edit(_)) => After::Handled,
                     Some(_) => After::Close,
-                    None if self.kind == Kind::Dialog && (x < self.body.x || x > self.body.x + self.body.w || y < self.body.y || y > self.body.y + whole) => After::Close,
+                    None if self.menu.is_none() && self.kind == Kind::Dialog && (x < self.body.x || x > self.body.x + self.body.w || y < self.body.y || y > self.body.y + whole) => After::Close,
                     None => After::Handled,
                 });
             }
@@ -898,6 +951,7 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         Some((k, _, app, After::Write(t, text))) => { close(k); if let Target::Message { channel, id } = t { app.fake_message(&channel, &id, text) } }
         Some((_, owner, app, After::Page(l))) => if let Err(e) = lock(&app, owner, l) { eprintln!("showing something failed: {e}") },
         Some((_, owner, app, After::Again(d))) => if let Err(e) = dialog(&app, owner, d) { eprintln!("showing something failed: {e}") },
+        Some((Kind::Dialog, _, app, After::Run(d, t))) => tools::over(&app, d, t),
         Some((k, owner, app, After::Run(d, t))) => {
             close(k);
             // Closes Discord's half of the menu.
@@ -980,6 +1034,27 @@ mod tests {
             let now = now_open().unwrap();
             assert_eq!((now.tab, now.tabs[1].0.as_str(), now.pictures.len()), (1, "Friends (2)", own + 2));
             assert!(matches!(&now.tabs[1].1[0], Block::Users(l) if l[0].picture == Some(own + 1)));
+            // A right click on somebody opens a menu, next to which nothing can be clicked until it's closed.
+            let at = |a: Act, m: u32| POPS.with(|p| {
+                let mut p = p.borrow_mut();
+                let p = p.iter_mut().find(|p| p.kind == Kind::Dialog).unwrap();
+                let l = match &p.menu { Some((l, _)) if m != WM_RBUTTONUP => l, _ => &p.body };
+                let i = l.items.iter().find(|i| i.act == Some(a)).unwrap();
+                let (x, y) = ((l.x + i.x + i.w / 2.) * p.d.scale, (l.y + i.y + i.h / 2.) * p.d.scale);
+                let r = p.event(m, WPARAM(0), LPARAM((y as isize) << 16 | x as isize));
+                (r, p.menu.as_ref().map(|(l, _)| l.items.iter().filter_map(|i| i.act).collect::<Vec<_>>()))
+            });
+            app.st().with.insert("71".into(), "1".into());
+            assert!(at(Act::Profile(1), WM_RBUTTONUP).1.is_some_and(|l| l[..2] == [Act::Tool(Do::Profile), Act::Tool(Do::Message)] && l.last() == Some(&Act::Tool(Do::CopyId))));
+            at(Act::Tool(Do::Message), WM_MOUSEMOVE);
+            shot("server_menu");
+            let next = |m: u32, x: i32, y: i32, k: u16| POPS.with(|p| { let mut p = p.borrow_mut(); let p = p.iter_mut().find(|p| p.kind == Kind::Dialog).unwrap(); let r = p.event(m, WPARAM(k as usize), LPARAM((y as isize) << 16 | x as isize)); (matches!(r, Some(After::Handled)), p.menu.is_some()) });
+            assert_eq!([next(WM_LBUTTONDOWN, 2, 2, 0), next(WM_LBUTTONUP, 2, 2, 0)], [(true, false); 2]);
+            at(Act::Profile(1), WM_RBUTTONUP);
+            assert_eq!([next(WM_KEYDOWN, 0, 0, VK_RETURN.0), next(WM_KEYDOWN, 0, 0, VK_ESCAPE.0)], [(true, true), (true, false)]);
+            at(Act::Profile(1), WM_RBUTTONUP);
+            assert!(matches!(at(Act::Tool(Do::CopyId), WM_LBUTTONDOWN), (Some(After::Handled), Some(_))));
+            assert!(matches!(at(Act::Tool(Do::CopyId), WM_LBUTTONUP), (Some(After::Run(Do::CopyId, Target::Member(g, u))), None) if g == "9" && u == "1"));
             // Somebody is found while a picture is on top, which leads back.
             dialog(&app, owner, Dialog { back: Some(Box::new(now)), ..Dialog::picture(red(), "u".into()) }).unwrap();
             fill(&app, owner, who(3)).unwrap();
