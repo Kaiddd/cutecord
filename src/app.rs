@@ -265,9 +265,9 @@ impl App {
         if last.take().is_some_and(|(who, at)| who == user && now - at <= double) {
             if locked { return Some("You cannot join the user's Voice Channel") }
             if there { return None }
-            // Discord joins it itself, without going there. Calls in direct messages, and if that wasn't found, are opened first.
+            // Discord joins it itself, without going there. If how wasn't found, it's opened first.
             let id = c.parse().unwrap_or(0);
-            if g != "@me" && id != 0 && self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.join(id)) {
+            if id != 0 && self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.join(id, g == "@me")) {
                 let app = self.clone();
                 self.rt.spawn(async move {
                     tokio::time::sleep(Duration::from_secs(5)).await;
