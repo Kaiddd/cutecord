@@ -83,7 +83,8 @@ pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
             let phone = name == "mobile";
             let color = match st.devices.get(id).and_then(|d| d.s(name)) { Some("online") => 0x45a366, Some("idle") => 0xffc04e, Some("dnd") => 0xda3e44, _ => continue };
             if s.platform_in_list { out.push(Icon { name, places: cave::MEMBERS | cave::DMS, size: if phone { 14 } else { 17 }, color }) }
-            if s.platform_in_messages { out.push(Icon { name, places: cave::MESSAGES, size: if phone { 17 } else { 20 }, color }) }
+            let places = if s.platform_in_messages { cave::MESSAGES } else { 0 } | if s.platform_as_badges { cave::BADGES } else { 0 };
+            if places != 0 { out.push(Icon { name, places, size: if phone { 17 } else { 20 }, color }) }
         }
     }
     if s.plugins.user_voice_show {
@@ -199,9 +200,11 @@ mod tests {
         presence(&json!({ "user": { "id": "2" }, "client_status": { "desktop": "dnd", "mobile": "idle", "web": "offline" }, "activities": [] }), &mut st);
         assert!(st.changed.contains("2"));
         for place in [cave::MEMBERS, cave::DMS] { assert_eq!(list("2", place, &s, &st), [("desktop", 0xda3e44, 17), ("mobile", 0xffc04e, 14)]) }
-        assert_eq!(list("2", cave::MESSAGES, &s, &st), [("desktop", 0xda3e44, 20), ("mobile", 0xffc04e, 17)]);
+        for place in [cave::MESSAGES, cave::BADGES] { assert_eq!(list("2", place, &s, &st), [("desktop", 0xda3e44, 20), ("mobile", 0xffc04e, 17)]) }
         s.platform_in_messages = false;
-        assert!(list("2", cave::MESSAGES, &s, &st).is_empty() && list("2", cave::DMS, &s, &st).len() == 2);
+        assert!(list("2", cave::MESSAGES, &s, &st).is_empty() && [cave::DMS, cave::BADGES].iter().all(|p| list("2", *p, &s, &st).len() == 2));
+        s.platform_as_badges = false;
+        assert!(list("2", cave::BADGES, &s, &st).is_empty());
         s.platform_in_messages = true;
         sessions(&[json!({ "session_id": "all", "status": "dnd", "client_info": { "client": "unknown" } }), json!({ "session_id": "a", "status": "online", "client_info": { "client": "web" } })], &mut st);
         assert_eq!(icons("1", &s, &st).iter().map(|i| i.name).collect::<Vec<_>>(), ["web"; 2]);

@@ -57,6 +57,8 @@ pub const DMS: u8 = 32;
 pub const PROFILE: u8 = 64;
 /// On a server's tooltip.
 pub const SERVER: u8 = 128;
+/// Where somebody's badges start on their profile. The same as the one before: servers have rows of their own.
+pub const BADGES: u8 = SERVER;
 /// The colour of the text around the icon.
 pub const PLAIN: u32 = u32::MAX;
 
@@ -1326,6 +1328,90 @@ cute_cave_profile:
     pop rbx
     ret
 
+// What stands behind the username on a profile, at rdx: 1, the server's tag if there is one, .. and the badges.
+cute_cave_tagged:
+    xor eax, eax
+    cmp qword ptr [rdx + 8], 0
+    setne al
+    mov [rip + D + 0xb8], rax
+    jmp r11
+
+// Joins two lists of boxes at rdx for a profile, the second of which is made by the function above: start, now, room and end
+// of each. The icons go behind the tag there, which is before the badges. What the profile is made from is in rsi.
+cute_cave_badges:
+    mov rax, [rip + D + 0x988]
+    mov r10, [rsi + rax]
+    call cute_cave_find
+    mov eax, 128
+    call cute_cave_shown
+    test eax, eax
+    jnz 1f
+    jmp r11
+1:  push rbx
+    push rdi
+    push r12
+    push r13
+    sub rsp, 0x58
+    mov rbx, rcx
+    mov rdi, rdx
+    mov r12, r10
+    mov r13, r11
+    mov cl, 4
+    call [rip + D + 0x60]
+    movss [rsp + 0x48], xmm0
+    call [rip + D + 0x960]
+    mov rcx, rax
+    call [rip + D + 0x968]
+    mov rcx, rax
+    call [rip + D + 0x970]
+    mov rcx, rax
+    call [rip + D + 0x978]
+    mov rcx, rax
+    movss xmm1, [rsp + 0x48]
+    call [rip + D + 0x980]
+    mov [rsp + 0x48], rax
+    lea rcx, [rax + 0x10]
+    mov rdx, r12
+    mov r8d, 128
+    call cute_cave_icons
+    // The list as it was: room, start, length.
+    mov rcx, [rdi + 0x30]
+    mov rdx, [rdi + 0x20]
+    mov r12, [rdi + 0x38]
+    sub r12, rdx
+    shr r12, 3
+    mov [rsp + 0x30], rcx
+    mov [rsp + 0x38], rdx
+    mov [rsp + 0x40], r12
+    cmp r12, rcx
+    jne 2f
+    lea rcx, [rsp + 0x30]
+    call [rip + D + 0xf8]
+2:  mov rcx, [rsp + 0x30]
+    mov rdx, [rsp + 0x38]
+    mov [rdi + 0x30], rcx
+    mov [rdi + 0x20], rdx
+    mov [rdi + 0x28], rdx
+    lea rax, [rdx + r12 * 8 + 8]
+    mov [rdi + 0x38], rax
+3:  cmp r12, [rip + D + 0xb8]
+    jbe 4f
+    mov rax, [rdx + r12 * 8 - 8]
+    mov [rdx + r12 * 8], rax
+    dec r12
+    jmp 3b
+4:  mov rax, [rsp + 0x48]
+    mov [rdx + r12 * 8], rax
+    mov rcx, rbx
+    mov rdx, rdi
+    call r13
+    add rsp, 0x58
+    pop r13
+    pop r12
+    pop rdi
+    pop rbx
+    ret
+
 // The entry about who is typing in the channel r10, or 0. Changes only rax.
 cute_cave_typing:
     push rdx
@@ -1529,14 +1615,14 @@ cute_cave_look:
     ret
 cute_cave_end:
 "#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_end: u8;
+extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_end: u8;
     static cute_cave_click: u8; static cute_cave_draw: u8; static cute_cave_tree: u8; static cute_cave_nothing: u8; static cute_cave_gone: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
 fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
 
 /// Our code that runs instead of a function of Discord's.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card }
+enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges }
 /// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
@@ -1837,6 +1923,35 @@ impl Cave {
         self.calls.push(call(pe, at, add, With::Profile, 0)?);
         Ok(())
     }
+    /// What's before the badges on profiles.
+    pub fn badges(&mut self, pe: &Pe) -> Result<()> {
+        const LOOKS: &str = "icons next to names: badges on profiles look different";
+        // The name's function has whose profile it is.
+        let name = self.calls.iter().find(|c| matches!(c.with, With::Profile)).context("icons next to names: profiles not found")?.at;
+        let (card, end) = pe.function_range(name)?;
+        let d = pe.bytes(card, end - card).context("code")?;
+        let one = |re: &str, d: &[u8]| -> Result<usize> { let re = Regex::new(re)?; let mut m = re.find_iter(d).map(|m| m.end()); let (Some(at), None) = (m.next(), m.next()) else { bail!(LOOKS) }; Ok(at) };
+        // rdx is a list {room, start, length} or -1. Joined with the one before: [start, start, room, end] of both; lea rcx, [..]; call
+        let join = card + one(r"(?s-u)\x48\x8b\x02\x48\x83\xf8\xff\x0f\x94\x85....\x74.\x48\x8b\x4a\x08\x48\x8b\x52\x10\x4c\x8b\x85....\x4c\x8b\x8d....\x4c\x8b\x95....\x4f\x8d\x14\xd1\x4c\x8d\x1c\xd1\x48\x8d\x55.\x4c\x89\x0a\x4c\x89\x4a\x08\x4c\x89\x42\x10\x4c\x89\x52\x18\x48\x89\x4a\x20\x48\x89\x4a\x28\x48\x89\x42\x30\x4c\x89\x5a\x38\x48\x8d\x8d....\xe8", d)? - 1;
+        // Something is put into such a list: cmp r15, room; jne; lea rcx, [list]; call grow; nop; mov rax, start; mov [rax + r15 * 8], rdi; inc r15
+        let grow = Regex::new(r"(?s-u)\x4c\x3b\xbd....\x75\x0d\x48\x8d\x8d....(\xe8)....\x90\x48\x8b\x85....\x4a\x89\x3c\xf8\x49\xff\xc7")?;
+        let mut grow: Vec<usize> = grow.captures_iter(d).filter_map(|m| { let at = card + m.get(1)?.start(); Some(calls(pe, at, at + 5).first()?.1) }).collect();
+        grow.dedup();
+        let [grow] = grow[..] else { bail!(LOOKS) };
+        // The list: {1, tag or 0, .., .., .., badges or 0}, in what has the tag. What makes it from that calls what makes the badges.
+        let [tags] = pe.users_of(b"fp-card-tag")?[..] else { bail!(LOOKS) };
+        let (a, b) = pe.function_range(tags)?;
+        let made = a + one(r"(?s-u)\x48\xc7\x02\x01\x00\x00\x00\x48\x89\x42\x08\x4c\x89\x4a\x10\x48\x89\x4a\x18\x48\x89\x7a\x20\x4c\x89\x52\x28(?:\x44\x88\x85....|\x88\x9d....|\xc6\x85....[\x00\x01]){0,6}\x48\x8d\x4d.\xe8", pe.bytes(a, b - a).context("code")?)? - 1;
+        let to = |at: usize| Some(calls(pe, at, at + 5).first()?.1);
+        let (join_fn, made_fn) = (to(join).context(LOOKS)?, to(made).context(LOOKS)?);
+        let (a, b) = pe.function_range(made_fn)?;
+        let badges = pe.users_of(b"full-profile-badges")?;
+        if !calls(pe, a, b).iter().any(|c| badges.contains(&c.1)) { bail!(LOOKS) }
+        let two = [call(pe, made, made_fn, With::Tagged, 0)?, call(pe, join, join_fn, With::Badges, 0)?];
+        self.functions.push((0xf8, grow));
+        self.calls.extend(two);
+        Ok(())
+    }
     /// Texts for icons that are pointed at, and clicks on them.
     pub fn tips(&mut self, pe: &Pe) -> Result<()> {
         let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1);
@@ -2077,7 +2192,7 @@ impl Cave {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
             let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row,
-                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card };
+                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges };
             if matches!(c.with, With::Reason) { p.push(patch(c.at, &c.old, 0xe8, entry(with))?); continue }
             // lea r11, [to]; mov r10d, place; jmp with
             b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
@@ -2510,6 +2625,37 @@ mod tests {
     }
 
     #[test]
+    fn profiles_get_icons_before_the_badges() {
+        let _one = ONE.lock().unwrap();
+        let id = 600_000_000_000_000_012;
+        let from = [0u64, id];
+        // 5 makes the box, 2 makes room, 3 is what makes the list, 4 what joins two.
+        let mut h = Here::new(&[(0, cave_test_1), (SPACING, cave_test_6), (0xf8, cave_test_2), (0x960, cave_test_6), (0x968, cave_test_6), (0x970, cave_test_6), (0x978, cave_test_6), (0x980, cave_test_5)],
+            &[(0x988, 8)], &[(With::Tagged, cave_test_3, 0), (With::Badges, cave_test_4, 0)]);
+        let entry = h.entries[1];
+        h.with_rsi(entry, from.as_ptr() as u64);
+        for (icons, tag, had, want) in [(MESSAGES, 1, vec![7, 8], vec![7, 8]), (BADGES, 1, vec![7, 8], vec![7, 5 << 12, 8]), (BADGES, 0, vec![8], vec![5 << 12, 8]), (BADGES, 1, vec![7], vec![7, 5 << 12]), (BADGES, 0, vec![], vec![5 << 12])] {
+            for room in [had.len() as u64, 4] {
+                let shown = icons == BADGES;
+                h.icons(id, &[(290, icons, 20, 0x45a366ff), (291, PROFILE, 16, 0)]);
+                let given = [1u64, tag, 0, 0, 0, 0];
+                let (r, l) = h.run(0, [0x1111, given.as_ptr() as u64, 0, 0, 0, 0, 0, 0]);
+                assert!(r == 3 << 12 && l.len() == 1 && l[0][1..3] == [0x1111, given.as_ptr() as u64]);
+                let mut list = [0u64; 5];
+                list[..had.len()].copy_from_slice(&had);
+                let start = list.as_mut_ptr() as u64;
+                let mut both = [1u64, 1, 2, 9, start, start, room, start + had.len() as u64 * 8];
+                let (r, l) = h.run(2, [0x2222, both.as_mut_ptr() as u64, 0, 0, 0, 0, 0, 0]);
+                assert!(r == 4 << 12 && l.last().unwrap()[..3] == [4, 0x2222, both.as_ptr() as u64]);
+                assert_eq!(l.iter().filter(|c| c[0] == 2).count(), (shown && room == had.len() as u64) as usize);
+                assert_eq!(l.iter().filter(|c| c[0] == 1).map(|c| c[1]).collect::<Vec<_>>(), if shown { vec![(5 << 12) + 0x10] } else { vec![] });
+                assert_eq!(unsafe { std::slice::from_raw_parts(start as *const u64, want.len()) }, want);
+                assert_eq!(both, [1, 1, 2, 9, start, start, room, start + want.len() as u64 * 8]);
+            }
+        }
+    }
+
+    #[test]
     fn icons_say_what_they_are() {
         let _one = ONE.lock().unwrap();
         let (id, own) = (600_000_000_000_000_008, |p: *const u8| addr(p) - addr(&raw const cute_cave));
@@ -2772,6 +2918,7 @@ mod tests {
         c.messages(&pe).unwrap();
         c.dms(&pe).unwrap();
         c.profiles(&pe).unwrap();
+        c.badges(&pe).unwrap();
         c.tips(&pe).unwrap();
         c.avatars(&pe).unwrap();
         c.servers(&pe).unwrap();
