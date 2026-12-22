@@ -2,7 +2,7 @@
 use crate::{cave::{self, Icon, Room}, settings::Settings, shapes, state::{Json, State, VIEW_CHANNEL}};
 use serde_json::{json, Value};
 
-const CONNECT: u64 = 1 << 20;
+pub(super) const CONNECT: u64 = 1 << 20;
 
 fn plain(s: &str) -> String { s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() }
 

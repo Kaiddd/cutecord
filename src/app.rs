@@ -103,12 +103,15 @@ fn other(c: &Value) -> Option<(String, String)> {
     Some((c.s("id")?.into(), who.into()))
 }
 
-/// The channel to go back to after another account logged in: the one that was open, if this account has it too.
+/// The favorites, where links have a server.
+const FAVORITES: &str = "@favorites";
+/// The channel to go back to after another account logged in: the one that was open, if this account has it too. If it doesn't,
+/// the favorites can still be opened without one.
 fn kept(was: &str, d: &Value, st: &State) -> Option<(String, String)> {
     let ch = st.open.as_deref().filter(|_| !was.is_empty() && was != st.me)?;
-    if d.list("private_channels").iter().any(|c| c.s("id") == Some(ch)) { return Some(("@me".into(), ch.into())) }
-    let g = st.channel_guild.get(ch).filter(|_| !st.hidden.contains(ch))?;
-    Some((g.clone(), ch.into()))
+    let g = if d.list("private_channels").iter().any(|c| c.s("id") == Some(ch)) { Some("@me") } else { st.channel_guild.get(ch).filter(|_| !st.hidden.contains(ch)).map(|g| &**g) };
+    if st.favorite { return Some((FAVORITES.into(), g.map_or("", |_| ch).into())) }
+    Some((g?.into(), ch.into()))
 }
 
 impl App {
@@ -241,21 +244,26 @@ impl App {
     fn note_home(&self) {
         let mut st = self.st();
         if st.open.take().is_none() { return }
-        st.dm = false;
+        (st.dm, st.favorite) = (false, false);
         self.on_screen(None, &mut st);
         drop(st);
         if self.s().plugins.keep_current_channel { let _ = std::fs::write(crate::settings::dir().join("last-channel"), "@me"); }
     }
     /// KeepCurrentChannel: remembers which channel is open.
     pub fn note_open(&self, ch: &str) {
+        let favorite = self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.favorites());
+        self.note_open_in(ch, favorite)
+    }
+    fn note_open_in(&self, ch: &str, favorite: bool) {
         let mut st = self.st();
-        if st.open.as_deref() == Some(ch) { return }
-        st.open = Some(ch.into());
+        if st.open.as_deref() == Some(ch) && st.favorite == favorite { return }
+        (st.open, st.favorite) = (Some(ch.into()), favorite);
         st.dm = st.dms.contains(ch);
         let g = st.channel_guild.get(ch).cloned();
         self.on_screen(g.clone(), &mut st);
         drop(st);
-        if self.s().plugins.keep_current_channel { let _ = std::fs::write(crate::settings::dir().join("last-channel"), format!("{} {ch}", g.as_deref().unwrap_or("@me"))); }
+        let g = if favorite { FAVORITES } else { g.as_deref().unwrap_or("@me") };
+        if self.s().plugins.keep_current_channel { let _ = std::fs::write(crate::settings::dir().join("last-channel"), format!("{g} {ch}")); }
     }
 
     /// Opens a channel, like a link to it does.
@@ -267,9 +275,12 @@ impl App {
         });
     }
     /// Somebody's profile, as Discord opens it itself: its window is told to go where it is already, and opens that instead.
-    pub fn open_profile(self: &Arc<Self>, user: u64) {
-        if user == 0 || !self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.profile(user)) { return }
+    pub fn open_profile(self: &Arc<Self>, user: u64) { self.open_profile_by(user, None) }
+    /// The same, or the small one to the right of something, given where that is in Discord's window (x, y, width, height).
+    pub fn open_profile_by(self: &Arc<Self>, user: u64, by: Option<[f32; 4]>) {
         let (g, c) = { let st = self.st(); let c = st.open.clone(); (c.as_ref().and_then(|c| st.channel_guild.get(c)).cloned().unwrap_or("@me".into()), c.unwrap_or_default()) };
+        // The whole one if there's no small one.
+        if user == 0 || !self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| by.is_some_and(|b| t.popout(user, g.parse().unwrap_or(0), b)) || t.profile(user)) { return }
         self.go_to(&g, &c, Duration::ZERO);
         let app = self.clone();
         self.rt.spawn(async move {
@@ -698,7 +709,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let users = std::mem::take(&mut st.users);
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, raw_users: old.raw_users, banners: old.banners, profiles: old.profiles, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, greyed: old.greyed, texts: old.texts, fakes: old.fakes, new_fakes: old.new_fakes, lost: old.lost, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
+    *st = State { users, raw_users: old.raw_users, banners: old.banners, profiles: old.profiles, shown: old.shown, open: old.open, favorite: old.favorite, red: old.red, dimmed: old.dimmed, greyed: old.greyed, texts: old.texts, fakes: old.fakes, new_fakes: old.new_fakes, lost: old.lost, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
@@ -710,6 +721,11 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     st.with = d.list("private_channels").iter().filter_map(other).collect();
     st.dms = d.list("private_channels").iter().filter_map(|c| c.s("id").map(Into::into)).collect();
     st.groups = d.list("private_channels").iter().filter(|c| c["type"] == 3).filter_map(|c| Some((c.s("id")?.into(), c.clone()))).collect();
+    // Which servers this account has an avatar in.
+    for (g, m) in d.list("guilds").iter().zip(d.list("merged_members")) {
+        let (id, me) = (g.s("id"), m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))));
+        if let (Some(g), Some(m)) = (id, me) { let me = st.me.clone(); st.note_member(g, &me, m) }
+    }
     let mine: Vec<Vec<String>> = d.list("merged_members").iter().map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).map(role_ids).unwrap_or_default()).collect();
     if let Some(gs) = d.get_mut("guilds").and_then(Value::as_array_mut) {
         for (i, g) in gs.iter_mut().enumerate() {
@@ -885,6 +901,11 @@ mod tests {
         // The same account again, the first one, and channels it can't see.
         assert_eq!([at("2", Some("5")), at("", Some("5")), at("1", None), at("1", Some("6")), at("1", Some("8"))], [const { None }; 5]);
         assert_eq!((channel_link("9", "5")[2].to_str(), channel_link("@me", "")[2].to_str()), (Some("discord://-/channels/9/5"), Some("discord://-/channels/@me")));
+        // In the favorites it goes back to those, with the channel if there is one.
+        st.favorite = true;
+        let mut at = |was: &str, open: Option<&str>| { st.open = open.map(Into::into); kept(was, &d, &st).map(|(g, c)| channel_link(&g, &c)[2].to_str().unwrap().rsplit_once("channels/").unwrap().1.to_string()) };
+        assert_eq!(["5", "7", "6", "8"].map(|c| at("1", Some(c)).unwrap()), ["@favorites/5", "@favorites/7", "@favorites", "@favorites"]);
+        assert_eq!([at("2", Some("5")), at("", Some("5")), at("1", None)], [const { None }; 3]);
     }
     #[test]
     fn only_badge_events_pass() {
@@ -906,8 +927,10 @@ mod tests {
         assert_eq!(now(), is("5", "9", false));
         app.note_open("7");
         assert_eq!(now(), is("7", "", true));
+        // The same channel in the favorites, and in its server again.
+        for f in [true, false, true] { app.note_open_in("5", f); assert_eq!((now(), app.st().favorite), (is("5", "9", false), f)) }
         app.note_home();
-        assert_eq!(now(), is("", "", false));
+        assert_eq!((now(), app.st().favorite), (is("", "", false), false));
     }
     fn quiet() -> Settings { Settings { plugins: crate::settings::Plugins { keep_current_channel: false, ..Default::default() }, ..Default::default() } }
     /// The client loads messages, then the mouse rests on one. Notes what's asked in Discord's name.

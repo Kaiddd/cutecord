@@ -8,7 +8,9 @@ use serde_json::Value;
 use std::{sync::{atomic::Ordering, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Do { Raw, CopyFile, SaveVoice, Edit, Highlight, History, Forget, ForgetAll, CopyUrl, Avatar, ServerAvatar, Decoration, Banner, ServerInfo }
+pub enum Do { Raw, CopyFile, SaveVoice, Edit, Highlight, History, Forget, ForgetAll, CopyUrl, Avatar, ServerAvatar, Decoration, Banner, ServerInfo,
+    /// Only in cutecord's own menu for somebody.
+    Profile, Message, CopyId }
 
 impl Do {
     /// Icon and name. Only message menus have icons in Discord.
@@ -28,6 +30,9 @@ impl Do {
             Do::Decoration => ("\u{E91B}", "View Avatar Decoration"),
             Do::Banner => ("\u{E91B}", "View Banner"),
             Do::ServerInfo => ("\u{E946}", "Server Info"),
+            Do::Profile => ("\u{E77B}", "Profile"),
+            Do::Message => ("\u{E8BD}", "Message"),
+            Do::CopyId => ("\u{E8C8}", "Copy User ID"),
         }
     }
 }
@@ -38,11 +43,14 @@ pub enum Target { Message { channel: String, id: String }, User(String), Guild(S
     Log(String),
     Role { guild: String, id: String },
     /// Somebody's open profile.
-    Profile(String) }
+    Profile(String),
+    /// Somebody in ServerInfo's dialog: the server, and who.
+    Member(String, String) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Of { Message, User, Guild, Channel, Role, Profile, /// The menu under the open server's name.
-    Header }
+    Header, /// The one of the avatar in the editor of your own profile.
+    Editor }
 
 /// What a menu is for, by its entries' ids (`cm3-root-copy-link`), which don't depend on the language.
 pub fn menu_of<'a>(ids: impl IntoIterator<Item = &'a str>) -> Option<Of> {
@@ -57,6 +65,7 @@ pub fn menu_of<'a>(ids: impl IntoIterator<Item = &'a str>) -> Option<Of> {
         // What stays in the menu of a deleted picture.
         "copy-link" => { channel = channel.or(Some(Of::Message)); None }
         "copy-role-id" | "view-as-role" => Some(Of::Role),
+        "change-avatar" | "change-decoration" | "reset-avatar" | "remove-avatar" | "reset-decoration" | "remove-decoration" => Some(Of::Editor),
         // All there is when a role on a profile is clicked.
         i if i.starts_with(COPY_ID) => { channel = channel.or(Some(Of::Role)); None }
         _ => None,
@@ -148,6 +157,7 @@ pub fn target(of: Of, nodes: &[Node], (x, y): (i32, i32), st: &State) -> Option<
             let of = |n: &Node| match people(st, &n.name)[..] { [one] if n.name.contains(", ") => Some(one.to_string()), _ => None };
             nodes.iter().filter(|n| n.kind == Role::Other).filter_map(|n| Some((n.area(), of(n)?))).max_by_key(|n| n.0).map(|n| Target::Profile(n.1))
         }
+        (Of::Editor, _) => (!st.me.is_empty()).then(|| Target::User(st.me.clone())),
         (Of::Header, _) => match &st.open { Some(c) => st.channel_guild.get(c).cloned(), None => st.subscribed.clone() }.map(Target::Guild),
         (Of::Channel, _) => {
             let row = row()?;
@@ -205,9 +215,12 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
                 (p.view_raw && (s.raw_message_menu || !crate::rawbar::shown(app)), Do::Raw), (p.edit_messages && m["author"].s("id") != Some(&st.me) && !st.local.contains_key(id), Do::Edit),
                 (st.red && s.red_deletes() && st.deleted.contains_key(id), Do::Highlight), (st.edits.contains_key(id), Do::History), (st.has_history(id), Do::Forget)]
         }
-        Target::User(id) => {
+        Target::User(id) | Target::Member(_, id) => {
             let u = st.users.get(id);
-            vec![(p.view_icons && u.is_some(), Do::Avatar), (p.view_icons && st.server_avatar(id).is_some(), Do::ServerAvatar), (p.view_icons && u.is_some_and(|u| u.decoration.is_some()), Do::Decoration), (p.view_icons && st.banners.contains_key(id), Do::Banner), (p.copy_user_urls, Do::CopyUrl), (p.message_logger && chat(id, &st).is_some_and(|c| !st.log_of(c).is_empty()), Do::ForgetAll), (p.view_raw && st.raw_users.contains_key(id), Do::Raw)]
+            let (own, server) = match t { Target::Member(g, _) => (true, st.member_avatars.contains_key(&(g.clone(), id.clone()))), _ => (false, st.server_avatar(id).is_some()) };
+            // A conversation that's there already; starting one would be a request.
+            vec![(own, Do::Profile), (own && dm(&st, id).is_some(), Do::Message),
+                (p.view_icons && u.is_some(), Do::Avatar), (p.view_icons && server, Do::ServerAvatar), (p.view_icons && u.is_some_and(|u| u.decoration.is_some()), Do::Decoration), (p.view_icons && st.banners.contains_key(id), Do::Banner), (p.copy_user_urls, Do::CopyUrl), (!own && p.message_logger && chat(id, &st).is_some_and(|c| !st.log_of(c).is_empty()), Do::ForgetAll), (p.view_raw && st.raw_users.contains_key(id), Do::Raw), (own, Do::CopyId)]
         }
         Target::Channel(id) => vec![(p.view_icons && st.groups.contains_key(id), Do::Avatar), (p.message_logger && !st.log_of(id).is_empty(), Do::ForgetAll), (p.view_raw && channel(&st, id).is_some(), Do::Raw)],
         Target::Log(_) => vec![(p.message_logger, Do::ForgetAll)],
@@ -226,6 +239,19 @@ fn chat<'a>(who: &str, st: &'a State) -> Option<&'a String> {
     let with = || st.with.iter().find(|(_, u)| *u == who).map(|w| w.0);
     match &st.open { Some(c) if st.channel_guild.contains_key(c) => Some(c), Some(c) if st.groups.contains_key(c) => with().is_none().then_some(c), Some(c) => with().or(Some(c)), None => with() }
 }
+/// Those that Vencord adds to a menu, of all for what it's for.
+pub fn only<'a>(list: &mut Vec<Do>, of: Of, ids: impl IntoIterator<Item = &'a str>, st: &State) {
+    match of {
+        Of::Header => list.retain(|e| *e == Do::ServerInfo),
+        Of::Editor => {
+            // Only a profile for a server with an avatar of its own can be reset to the usual one. The menu doesn't say which server
+            // that's for, so it has to be the only one with an avatar.
+            let server = ids.into_iter().any(|i| i.ends_with("-root-reset-avatar")) && st.member_avatars.keys().filter(|k| k.1 == st.me).count() == 1;
+            list.retain(|e| matches!(e, Do::Avatar | Do::Decoration) || *e == Do::ServerAvatar && server)
+        }
+        _ => {}
+    }
+}
 /// Whether it's red in the menu, like in Vencord.
 pub fn danger(d: Do) -> bool { matches!(d, Do::Forget | Do::ForgetAll) }
 /// A channel, thread or group as Discord described it.
@@ -233,6 +259,8 @@ fn channel<'a>(st: &'a State, id: &str) -> Option<&'a Value> {
     if let Some(g) = st.groups.get(id) { return Some(g) }
     st.threads.get(id).or_else(|| st.guilds.get(st.channel_guild.get(id)?)?.channels.get(id))
 }
+/// The direct messages with somebody.
+pub fn dm(st: &State, who: &str) -> Option<String> { st.with.iter().find(|w| w.1 == who).map(|w| w.0.clone()) }
 /// Servers and groups have an icon, not an avatar.
 pub fn name(d: Do, t: &Target) -> &'static str { if d == Do::Avatar && matches!(t, Target::Guild(_) | Target::Channel(_)) { "View Icon" } else { d.label().1 } }
 
@@ -241,9 +269,19 @@ pub fn start(app: &Arc<App>, d: Do, t: Target) {
     app.rt.clone().spawn(async move { let r = run(&app, d, &t).await; crate::pop::send(&app, r) });
 }
 
+/// The same from a dialog, which stays open under what this shows.
+pub fn over(app: &Arc<App>, d: Do, t: Target) {
+    let app = app.clone();
+    app.rt.clone().spawn(async move { let r = match run(&app, d, &t).await { Show::Dialog(d) => Show::Over(d), r => r }; crate::pop::send(&app, r) });
+}
+
 pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
     let say = |t: &str| Show::Sorry(t.into());
-    match (d, t) {
+    // Only the avatar depends on the server.
+    let user = match t { Target::Member(_, id) if d != Do::ServerAvatar => Some(Target::User(id.clone())), _ => None };
+    match (d, user.as_ref().unwrap_or(t)) {
+        (Do::CopyId, Target::User(id)) => { crate::win::copy(id); Show::Toast("Copied to clipboard!".into()) }
+        (Do::ServerAvatar, Target::Member(g, id)) => { let h = app.st().member_avatars.get(&(g.clone(), id.clone())).cloned(); image(app, h.map(|h| ("guilds", format!("{g}/users/{id}/avatars"), h))).await }
         (Do::Raw, Target::Message { id, .. }) => match app.st().messages.get(id).map(|c| c.msg.clone()) { Some(m) => raw(m.clone(), "Message", m.s("content"), &app.s()), None => say("This message isn't loaded anymore") },
         (Do::Raw, Target::User(id)) => match app.st().raw_users.get(id).and_then(|u| serde_json::from_str(u).ok()) { Some(u) => raw(u, "User", None, &app.s()), None => say("This user isn't loaded") },
         (Do::Raw, Target::Guild(id)) => match app.st().guilds.get(id).map(|g| g.raw.clone()) { Some(g) => raw(g, "Guild", None, &app.s()), None => say("This server isn't loaded") },
@@ -459,6 +497,8 @@ mod tests {
         assert_eq!(menu_of(["cm3-root-something", "rail-home"]), None);
         assert_eq!(menu_of(["cm3-root-devmode-copy-id-1", "cm3-root-user-profile"]), Some(Of::User));
         for l in [&["cm3-root-duplicate-role", "cm3-root-view-as-role"][..], &["cm3-root-devmode-copy-id-1"]] { assert_eq!(menu_of(l.iter().copied()), Some(Of::Role)) }
+        for i in ["cm3-root-change-avatar", "cm3-root-reset-decoration"] { assert_eq!(menu_of([i]), Some(Of::Editor)) }
+        assert_eq!(menu_of(["cm3-root-change-banner", "change-avatar"]), None);
         for i in ["user-profile-overflow-copy-info-1", "cm1-root-user-profile-overflow-block"] { assert_eq!(menu_of([i]), Some(Of::Profile)) }
         assert_eq!(menu_of(["user-profile-overflow-menu"]), None);
     }
@@ -516,6 +556,38 @@ mod tests {
         let list = vec![n(Role::Row, "", "", 0, 0, 200, 30), n(Role::Text, "", "Bobby, Eve", 30, 5, 80, 20), n(Role::Row, "", "", 0, 30, 200, 30), n(Role::Text, "", "general", 30, 35, 80, 20)];
         assert_eq!([10, 40].map(|y| target(Of::Channel, &list, (50, y), &st)), ["70", "71"].map(|i| Some(Target::Channel(i.into()))));
         assert_eq!(name(Do::Avatar, &Target::Channel("70".into())), "View Icon");
+    }
+    #[tokio::test]
+    async fn people_in_a_dialog_have_a_menu() {
+        let app = App::new(Settings::default()).unwrap();
+        let list = |g: &str, id: &str| entries(&app, &Target::Member(g.into(), id.into()));
+        { let mut st = app.st(); st.note_user(&json!({ "id": "2", "username": "bob", "avatar": "aa" })); st.member_avatars.insert(("9".into(), "2".into()), "cc".into()); st.with.insert("71".into(), "2".into()); st.screen = "8".into() }
+        // The avatar for the dialog's server, whichever is on the screen.
+        let l = list("9", "2");
+        assert!(l[..2] == [Do::Profile, Do::Message] && l.last() == Some(&Do::CopyId) && l.contains(&Do::Avatar) && l.contains(&Do::ServerAvatar));
+        assert!(!list("8", "2").contains(&Do::ServerAvatar));
+        // No conversation yet, and nothing known: only what still works.
+        let l = list("9", "3");
+        assert!(l[0] == Do::Profile && !l.contains(&Do::Message) && !l.contains(&Do::Avatar) && l.last() == Some(&Do::CopyId));
+        // Discord's own menu has these itself.
+        assert!(!entries(&app, &Target::User("2".into())).iter().any(|d| matches!(d, Do::Profile | Do::Message | Do::CopyId)));
+    }
+    #[test]
+    fn the_editors_avatar_can_be_viewed() {
+        let mut st = state();
+        st.me.clear();
+        assert_eq!(target(Of::Editor, &[], (0, 0), &st), None);
+        st.me = "2".into();
+        assert_eq!(target(Of::Editor, &[], (0, 0), &st), Some(Target::User("2".into())));
+        let left = |of: Of, id: &str, st: &State| { let mut l = vec![Do::Avatar, Do::ServerAvatar, Do::Decoration, Do::Banner, Do::CopyUrl, Do::Raw, Do::ServerInfo]; only(&mut l, of, ["cm3-root-change-avatar", id], st); l };
+        let (usual, all) = (vec![Do::Avatar, Do::Decoration], vec![Do::Avatar, Do::ServerAvatar, Do::Decoration]);
+        assert_eq!(left(Of::Editor, "cm3-root-reset-avatar", &st), usual);
+        // Somebody else's doesn't matter.
+        for (g, who) in [("9", "2"), ("8", "4")] { st.member_avatars.insert((g.into(), who.into()), "cc".into()); }
+        assert_eq!([left(Of::Editor, "cm3-root-reset-avatar", &st), left(Of::Editor, "cm3-root-remove-avatar", &st)], [all, usual.clone()]);
+        st.member_avatars.insert(("8".into(), "2".into()), "dd".into());
+        assert_eq!(left(Of::Editor, "cm3-root-reset-avatar", &st), usual);
+        assert_eq!((left(Of::Header, "", &st), left(Of::User, "", &st).len()), (vec![Do::ServerInfo], 7));
     }
     #[test]
     fn a_log_from_somebodys_menu() {

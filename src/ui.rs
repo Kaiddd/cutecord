@@ -286,8 +286,7 @@ impl Menus {
             let of = tools::menu_of(open.iter().map(|n| n.id.as_str()))?;
             let target = { let st = app.st(); tools::exact(open.iter().map(|n| n.id.as_str()), of, &st).or_else(|| tools::target(of, &self.before, self.at, &st))? };
             let mut entries = tools::entries(app, &target);
-            // Vencord adds only this one here.
-            if of == tools::Of::Header { entries.retain(|e| *e == tools::Do::ServerInfo) }
+            tools::only(&mut entries, of, open.iter().map(|n| n.id.as_str()), &app.st());
             (!entries.is_empty()).then(|| pop::Menu { at: now.unwrap_or_default(), icons: matches!(of, tools::Of::Message | tools::Of::Header), target, entries })
         };
         match now.and_then(|_| more()) { Some(m) => pop::send(app, Show::Menu(m)), None => if was.is_some() { pop::send(app, Show::NoMenu) } }

@@ -21,7 +21,7 @@ const CODE: usize = 0x4000;
 const TABLE: usize = CODE + 0x2000;
 /// The channels where somebody is typing: how many, then their ids.
 const TYPING: usize = CODE + 0x100;
-const MOST: usize = 247;
+const MOST: usize = 239;
 /// For each of them, which text says who (`Table::people`), and what to show.
 const PEOPLE: usize = CODE + 0xb00;
 pub const TYPING_DOTS: u16 = 0x1000;
@@ -128,14 +128,17 @@ pub const BARE_PAGE: Icon = Icon { name: "Lock", places: 0, size: 0, color: 1 };
 // +dd8 where the row says from rbp that there's no button to open the chat.
 // For joining a voice channel: +fe0 the one to join when it's opened next, +fe8 joins or opens(workspace, channel, context). With the highest bit
 // it's a call in a direct message: +8 joins that(anything, channel, window, context).
-// What's open: +900 the channel of the header that was made last, 1 for the list of friends.
+// What's open: +900 the channel of the header that was made last, 1 for the list of friends, +8a8 (one byte) whether that's in the favorites.
 // For profiles: +ff8 whose is to be opened when Discord goes somewhere next, +908 opens(workspace, user, whether there's a server, which, window, context).
+// For the small ones: +890 whether that's the one to open, +894 what it's next to (x, y, width, height), +888 the server it's for, +880 opens(workspace, user,
+// whether there's a server, which, whether there's a channel, which, what it's next to, x, y, window, context).
 std::arch::global_asm!(r#"
 .globl cute_cave
 .globl cute_cave_end
 .globl cute_cave_draw
 .globl cute_cave_click
 .globl cute_cave_home
+.globl cute_cave_favorites
 .globl cute_cave_reactors
 .globl cute_cave_inside
 .globl cute_cave_who
@@ -2881,6 +2884,14 @@ cute_cave_home:
     mov qword ptr [rip + D + 0x900], 1
     jmp r11
 
+// Asks the function in r11 whether the favorites are open, and notes what it says.
+cute_cave_favorites:
+    sub rsp, 0x28
+    call r11
+    mov [rip + D + 0x8a8], al
+    add rsp, 0x28
+    ret
+
 // Goes somewhere (rdx) in the workspace (rcx) with the function in r11, or joins the voice channel there or opens a profile
 // instead if that's wanted. The window and the context are where that one wants them too.
 cute_cave_go:
@@ -2889,6 +2900,8 @@ cute_cave_go:
     jz 2f
     mov qword ptr [rip + D + 0xff8], 0
     mov rdx, r10
+    cmp dword ptr [rip + D + 0x890], 1
+    je 4f
     // The server is that of the open channel.
     xor r8d, r8d
     xor r9d, r9d
@@ -2913,16 +2926,55 @@ cute_cave_go:
     mov r8, [rsp + 0x28]
     jmp [rip + D + 8]
 1:  jmp r11
+    // The small one takes more, so it's called.
+4:  mov dword ptr [rip + D + 0x890], 0
+    mov rax, [rsp + 0x28]
+    mov r10, [rsp + 0x30]
+    sub rsp, 0x78
+    movups xmm0, [rip + D + 0x894]
+    mov dword ptr [rsp + 0x58], 1
+    movups [rsp + 0x5c], xmm0
+    lea r11, [rsp + 0x58]
+    mov [rsp + 0x30], r11
+    xor r8d, r8d
+    mov r9, [rip + D + 0x888]
+    test r9, r9
+    setnz r8b
+    // No channel, and no point: it's next to something.
+    mov qword ptr [rsp + 0x20], 0
+    mov qword ptr [rsp + 0x28], 0
+    mov qword ptr [rsp + 0x38], 0
+    mov qword ptr [rsp + 0x40], 0
+    mov [rsp + 0x48], rax
+    mov [rsp + 0x50], r10
+    call [rip + D + 0x880]
+    add rsp, 0x78
+    ret
 cute_cave_end:
 "#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_open_picture: u8; static cute_cave_reactors: u8; static cute_cave_inside: u8; static cute_cave_who: u8; static cute_cave_panel: u8; static cute_cave_friend: u8; static cute_cave_kind: u8; static cute_cave_chat: u8; static cute_cave_no: u8; static cute_cave_header: u8; static cute_cave_home: u8; static cute_cave_go: u8; static cute_cave_end: u8;
+extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_open_picture: u8; static cute_cave_reactors: u8; static cute_cave_inside: u8; static cute_cave_who: u8; static cute_cave_panel: u8; static cute_cave_friend: u8; static cute_cave_kind: u8; static cute_cave_chat: u8; static cute_cave_no: u8; static cute_cave_header: u8; static cute_cave_home: u8; static cute_cave_favorites: u8; static cute_cave_go: u8; static cute_cave_end: u8;
     static cute_cave_click: u8; static cute_cave_view: u8; static cute_cave_draw: u8; static cute_cave_tree: u8; static cute_cave_nothing: u8; static cute_cave_gone: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
 fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
 
+/// What makes the right of the header, and where that's called.
+fn toolbar(pe: &Pe) -> Result<(usize, usize)> {
+    // It makes these buttons, each with a function of its own.
+    let makers = |id: &[u8]| -> Result<Vec<usize>> {
+        let mut v = vec![];
+        for f in pe.users_of(id)? { for c in pe.callers(f)? { v.push(pe.function_start(c)?) } }
+        Ok(v)
+    };
+    let members = makers(b"tb-members-host")?;
+    let mut all: Vec<usize> = makers(b"tb-pins-host")?.into_iter().filter(|f| members.contains(f)).collect();
+    all.sort_unstable(); all.dedup();
+    let [make] = all[..] else { bail!("{WHAT}: found {} toolbars", all.len()) };
+    let [at] = pe.callers(make)?[..] else { bail!("{WHAT}: the toolbar looks different") };
+    Ok((make, at))
+}
 /// Our code that runs instead of a function of Discord's.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed, Picture, OpenPicture, Panel, Friend, Kind, Chat, No, Header, Home, Go, Inside }
+enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed, Picture, OpenPicture, Panel, Friend, Kind, Chat, No, Header, Home, Favorites, Go, Inside }
 /// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
@@ -3659,6 +3711,23 @@ impl Cave {
         self.functions.push((0x908, open));
         Ok(())
     }
+    /// The same for the small one next to something.
+    pub fn profile_popouts(&mut self, pe: &Pe) -> Result<()> {
+        const LOOKS: &str = "how to open small profiles looks different";
+        if !self.functions.iter().any(|f| f.0 == 0x908) { bail!("{WHAT}: how to open profiles not found") }
+        // Takes (workspace, user, a server or none, a channel or none, what it's next to or none, x, y, window, context). sub rsp, frame; mov r14, r9; mov r12, r8;
+        // mov rsi, rdx; mov rdi, rcx; mov r15, [rsp + context]; mov r8, [rsp + window]; mov r13, [rsp + next to]; mov rax, [rsp + channel]; mov rbx, [rsp + is there one];
+        // cmp dword [r13], 1; jne; add r13, 4; lea rcx, [zoom]; call; mulss xmm0, [8.]; lea rbp, [rsp + ..]; mov rcx, rbp; mov rdx, r13; mov r8b, 3 (to the right); movaps xmm3, xmm0; call
+        let re = Regex::new(r"(?s-u)\x48\x81\xec(....)\x4d\x89\xce\x4d\x89\xc4\x48\x89\xd6\x48\x89\xcf\x4c\x8b\xbc\x24(....)\x4c\x8b\x84\x24(....)\x4c\x8b\xac\x24(....)\x48\x8b\x84\x24(....)\x48\x8b\x9c\x24(....)\x41\x83\x7d\x00\x01\x0f\x85....\x49\x83\xc5\x04\x48\x8d\x0d....\xe8....\xf3\x0f\x59\x05....\x48\x8d\x6c\x24.\x48\x89\xe9\x4c\x89\xea\x41\xb0\x03\x0f\x28\xd8\xe8")?;
+        let [at] = pe.code_matches(&re)?[..] else { bail!("{WHAT}: {LOOKS}") };
+        let open = pe.function_start(at)?;
+        let m = re.captures(pe.bytes(at, 200).context("code")?).context("code")?;
+        // Eight registers are kept first (12 bytes), then there's the frame: that says which arguments those are.
+        let args = int(&m[1]) + 0x40;
+        if at - open != 12 || (2..7).any(|i| int(&m[i]) - args != [0x58, 0x50, 0x38, 0x30, 0x28][i - 2]) || !pe.users_of_file("nav\\profile_popout.rs")?.contains(&open) { bail!("{WHAT}: {LOOKS}") }
+        self.functions.push((0x880, open));
+        Ok(())
+    }
     /// ShowHiddenChannels: no button to open the chat on the rows of voice channels that can't be joined.
     pub fn chats(&mut self, pe: &Pe) -> Result<()> {
         let row = channel_row(pe)?.2;
@@ -3674,22 +3743,12 @@ impl Cave {
     }
     /// ShowHiddenChannels: nothing on the right of the header of channels with a page of ours.
     pub fn header(&mut self, pe: &Pe) -> Result<()> {
-        // What makes that makes these buttons, each with a function of its own.
-        let makers = |id: &[u8]| -> Result<Vec<usize>> {
-            let mut v = vec![];
-            for f in pe.users_of(id)? { for c in pe.callers(f)? { v.push(pe.function_start(c)?) } }
-            Ok(v)
-        };
-        let members = makers(b"tb-members-host")?;
-        let mut all: Vec<usize> = makers(b"tb-pins-host")?.into_iter().filter(|f| members.contains(f)).collect();
-        all.sort_unstable(); all.dedup();
-        let [make] = all[..] else { bail!("{WHAT}: found {} toolbars", all.len()) };
+        let (make, at) = toolbar(pe)?;
         // It starts with whether there's a channel (r8) and which (r9), and leaves everything out if there's none:
         // test r8b, 1; je; mov [..], r9
         let (a, b) = pe.function_range(make)?;
         let none = Regex::new(r"(?s-u)\x41\xf6\xc0\x01\x0f\x84....\x4c\x89")?;
         if none.find_iter(pe.bytes(a, (b - a).min(0x140)).context("code")?).count() != 1 { bail!("{WHAT}: the toolbar looks different") }
-        let [at] = pe.callers(make)?[..] else { bail!("{WHAT}: the toolbar looks different") };
         self.calls.push(call(pe, at, make, With::Header, 0)?);
         Ok(())
     }
@@ -3698,6 +3757,19 @@ impl Cave {
         let [make] = pe.users_of(b"friends-page")?[..] else { bail!("{WHAT}: the page of friends not found") };
         let [at] = pe.callers(make)?[..] else { bail!("{WHAT}: the page of friends looks different") };
         self.calls.push(call(pe, at, make, With::Home, 0)?);
+        Ok(())
+    }
+    /// KeepCurrentChannel: whether it's the favorites that are open. What makes the header asks that before, so there's nothing to ask ourselves.
+    pub fn favorites(&mut self, pe: &Pe) -> Result<()> {
+        // It takes the workspace (rcx) and the app (rdx), finds what's open and returns a byte of it:
+        // lea rax, [rdx+28h]; mov edx, [rcx+..]; mov r8d, [rcx+..]; mov rcx, rax; call; test rax, rax; je; ..; mov al, [rsi+..]
+        let re = Regex::new(r"(?s-u)\x56\x57\x48\x83\xec\x48\x48\x8d\x42\x28\x8b\x91....\x44\x8b\x81....\x48\x89\xc1\xe8....\x48\x85\xc0\x74.\x48\x89\xc6\x48\x8b\x42\x18\x48\x8d\x7c\x24\x30\x48\x89\xf9\x48\x89\xf2\xff\x15....\x66\x0f\x6f\x07\x66\x0f\x74\x05....\x66\x0f\xd7\xc0\x3d\xff\xff\x00\x00\x75.\x8a\x86....\x48\x83\xc4\x48\x5f\x5e\xc3")?;
+        let [f] = pe.code_matches(&re)?[..] else { bail!("{WHAT}: what tells the favorites not found") };
+        if pe.function_start(f)? != f { bail!("{WHAT}: what tells the favorites looks different") }
+        let (a, b) = pe.function_range(toolbar(pe)?.1)?;
+        let at: Vec<usize> = pe.callers(f)?.into_iter().filter(|c| (a..b).contains(c)).collect();
+        if at.is_empty() { bail!("{WHAT}: the header doesn't ask about the favorites") }
+        for c in at { self.calls.push(call(pe, c, f, With::Favorites, 0)?) }
         Ok(())
     }
     /// ShowHiddenChannels: no list of members and no button to follow for channels with a page of ours, and forums with one aren't shown as forums.
@@ -4077,7 +4149,7 @@ impl Cave {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
             let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row,
-                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed, With::Picture => &raw const cute_cave_picture, With::OpenPicture => &raw const cute_cave_open_picture, With::Panel => &raw const cute_cave_panel, With::Friend => &raw const cute_cave_friend, With::Kind => &raw const cute_cave_kind, With::Chat => &raw const cute_cave_chat, With::No => &raw const cute_cave_no, With::Header => &raw const cute_cave_header, With::Home => &raw const cute_cave_home, With::Go => &raw const cute_cave_go, With::Inside => &raw const cute_cave_inside };
+                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed, With::Picture => &raw const cute_cave_picture, With::OpenPicture => &raw const cute_cave_open_picture, With::Panel => &raw const cute_cave_panel, With::Friend => &raw const cute_cave_friend, With::Kind => &raw const cute_cave_kind, With::Chat => &raw const cute_cave_chat, With::No => &raw const cute_cave_no, With::Header => &raw const cute_cave_header, With::Home => &raw const cute_cave_home, With::Favorites => &raw const cute_cave_favorites, With::Go => &raw const cute_cave_go, With::Inside => &raw const cute_cave_inside };
             if matches!(c.with, With::Reason) { p.push(patch(c.at, &c.old, 0xe8, entry(with))?); continue }
             // lea r11, [to]; mov r10d, place; jmp with
             b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
@@ -4135,7 +4207,7 @@ fn several<'a>(t: impl IntoIterator<Item = &'a String>) -> Vec<u8> { t.into_iter
 pub struct Table { process: *mut c_void, base: usize, at: usize, numbers: HashMap<String, u16>, rows: HashMap<u64, usize>, used: Vec<u64>, plugins: Vec<bool>, texts: Texts, counts: HashMap<u64, Option<(Option<u64>, u64)>>, /// Whether channels can look like mentions.
     mentions: bool, /// How many friend requests have had a date, if there's a place for them.
     dates: Option<usize>, /// Whether the voice panel has a timer of its own.
-    pub panel: bool, joins: bool, calls: bool, profiles: bool, covers: bool }
+    pub panel: bool, joins: bool, calls: bool, profiles: bool, popouts: bool, covers: bool }
 /// The texts in Discord's memory, by what they are about: their places and what they say; and where the next one goes.
 #[derive(Default)]
 struct Texts { all: HashMap<u64, (usize, Vec<u8>)>, half: usize, used: usize }
@@ -4166,7 +4238,7 @@ impl Texts {
 }
 unsafe impl Send for Table {}
 impl Table {
-    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![], texts: Texts::default(), counts: HashMap::new(), mentions: c.values.iter().any(|v| v.0 == 0xcf0), dates: c.values.iter().any(|v| v.0 == 0x1000).then_some(0), panel: c.calls.iter().any(|c| matches!(c.with, With::Panel)), joins: c.calls.iter().any(|c| matches!(c.with, With::Go)), calls: c.functions.iter().any(|f| f.0 == 8), profiles: c.functions.iter().any(|f| f.0 == 0x908), covers: c.calls.iter().any(|c| matches!(c.with, With::Picture)) }.start() }
+    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![], texts: Texts::default(), counts: HashMap::new(), mentions: c.values.iter().any(|v| v.0 == 0xcf0), dates: c.values.iter().any(|v| v.0 == 0x1000).then_some(0), panel: c.calls.iter().any(|c| matches!(c.with, With::Panel)), joins: c.calls.iter().any(|c| matches!(c.with, With::Go)), calls: c.functions.iter().any(|f| f.0 == 8), profiles: c.functions.iter().any(|f| f.0 == 0x908), popouts: c.functions.iter().any(|f| f.0 == 0x880), covers: c.calls.iter().any(|c| matches!(c.with, With::Picture)) }.start() }
     fn start(mut self) -> Self { let t = self.texts.start(); self.say(t); self }
     fn say(&self, t: Vec<(usize, Vec<u8>)>) { for (at, b) in t { self.write(self.base + SLOTS + at, &b) } }
     /// What icons about a voice channel say when they're pointed at.
@@ -4249,6 +4321,12 @@ impl Table {
         unsafe { windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(self.process, (self.base + CODE + 0x900) as _, &mut id as *mut _ as _, 8, std::ptr::null_mut()); }
         (id != 0).then_some(id)
     }
+    /// Whether that's in the favorites.
+    pub fn favorites(&self) -> bool {
+        let mut is = 0u8;
+        unsafe { windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(self.process, (self.base + CODE + 0x8a8) as _, &mut is as *mut _ as _, 1, std::ptr::null_mut()); }
+        is == 1
+    }
     /// Notes which plugins want icons; whether that changed.
     pub fn show(&mut self, plugins: &[bool]) -> bool { let new = self.plugins != plugins; if new { self.plugins = plugins.into() } new }
     /// CallTimer: since when you're in a voice channel, if that's to be shown. Whether there's a place for it.
@@ -4260,7 +4338,15 @@ impl Table {
         can
     }
     /// Whose profile is opened when Discord is told to go anywhere. Whether it can be.
-    pub fn profile(&self, user: u64) -> bool { if self.profiles { self.write(self.base + CODE + 0xff8, &user.to_le_bytes()) } self.profiles }
+    pub fn profile(&self, user: u64) -> bool { if self.profiles { self.write(self.base + CODE + 0x890, &[0; 4]); self.write(self.base + CODE + 0xff8, &user.to_le_bytes()) } self.profiles }
+    /// The same for the small one, to the right of something: where that is in Discord's window (x, y, width, height).
+    pub fn popout(&self, user: u64, guild: u64, by: [f32; 4]) -> bool {
+        if self.popouts {
+            self.write(self.base + CODE + 0x888, &guild.to_le_bytes().into_iter().chain(1u32.to_le_bytes()).chain(by.into_iter().flat_map(f32::to_le_bytes)).collect::<Vec<_>>());
+            self.write(self.base + CODE + 0xff8, &user.to_le_bytes());
+        }
+        self.popouts
+    }
     /// Neither of them any more, if Discord never went there.
     pub fn stay(&self, id: u64) {
         for (on, o) in [(self.joins, 0xfe0), (self.profiles, 0xff8)] {
@@ -4421,6 +4507,19 @@ mod tests {
         add rsp, 0x20
         pop rax
         ret
+    // Keeps the arguments from the fifth on, and the 14h bytes the seventh points to.
+    cave_test_popout:
+        .irp i, 0, 8, 16, 24, 32, 40, 48
+        mov rax, [rsp + 0x28 + \i]
+        mov [rip + cave_test_kept + \i], rax
+        .endr
+        mov r11, [rsp + 0x38]
+        movups xmm0, [r11]
+        movups [rip + cave_test_kept + 64], xmm0
+        mov eax, [r11 + 16]
+        mov [rip + cave_test_kept + 80], rax
+        mov eax, 13
+        jmp cave_test_any
     // Keeps the 98h bytes at rdx.
     cave_test_stack:
         push rcx
@@ -4462,7 +4561,7 @@ mod tests {
     "#);
     extern "C" {
         fn cave_test_call(f: usize, args: *const u64, out: *mut u64) -> u32;
-        fn cave_test_row(); fn cave_test_1(); fn cave_test_2(); fn cave_test_3(); fn cave_test_4(); fn cave_test_5(); fn cave_test_6(); fn cave_test_7(); fn cave_test_8(); fn cave_test_9(); fn cave_test_room(); fn cave_test_seconds(); fn cave_test_more(); fn cave_test_picture(); fn cave_test_stack();
+        fn cave_test_row(); fn cave_test_1(); fn cave_test_2(); fn cave_test_3(); fn cave_test_4(); fn cave_test_5(); fn cave_test_6(); fn cave_test_7(); fn cave_test_8(); fn cave_test_9(); fn cave_test_room(); fn cave_test_seconds(); fn cave_test_more(); fn cave_test_picture(); fn cave_test_stack(); fn cave_test_popout();
         static mut cave_test_bytes: [u64; 32]; static mut cave_test_kept: [u64; 19]; static mut cave_test_log: *mut u64; static mut cave_test_line: usize;
     }
     /// Our code in this process, with stand-ins for Discord's functions.
@@ -5367,6 +5466,31 @@ mod tests {
         }
     }
     #[test]
+    fn a_small_profile_opens_next_to_something() {
+        let _one = ONE.lock().unwrap();
+        let (id, guild) = (600_000_000_000_000_056, 77);
+        let mut h = Here::new(&[(0xfe8, cave_test_2), (0x908, cave_test_3), (0x880, cave_test_popout)], &[], &[(With::Go, cave_test_1, 0)]);
+        let l = [8u64, 1, 77, 0, 0, 5];
+        let args = [11, l.as_ptr() as u64, 1, 1, 15, 16, 17, 18];
+        // As `Table::popout` writes it.
+        let by = [100.5f32, 20., 240., 40.].map(|x| x.to_bits() as u64);
+        for guild in [guild, 0] {
+            h.put(0x888, &[guild, 1 | by[0] << 32, by[1] | by[2] << 32, by[3]]);
+            h.put(0xff8, &[id]);
+            let (_, c) = h.run(0, args);
+            assert_eq!(c.len(), 1);
+            assert_eq!(c[0][..5], [13, 11, id, (guild != 0) as u64, guild]);
+            let kept = unsafe { *(&raw const cave_test_kept) };
+            assert!(kept[..2] == [0, 0] && kept[3..7] == [0, 0, 15, 16], "{kept:x?}");
+            assert_eq!(kept[8..11], [1 | by[0] << 32, by[1] | by[2] << 32, by[3]]);
+            // Once: then it's the whole one again, or where Discord goes.
+            assert_eq!((h.read(0xff8), h.read(0x890) as u32), (0, 0));
+            h.put(0xff8, &[id]);
+            assert_eq!(h.run(0, args).1[0][..5], [3, 11, id, 0, 0]);
+            assert_eq!(h.run(0, args).1[0][..5], [1, 11, args[1], 1, 1]);
+        }
+    }
+    #[test]
     fn channels_with_a_page_have_nothing_around_it() {
         let _one = ONE.lock().unwrap();
         let id = 600_000_000_000_000_044;
@@ -5389,6 +5513,18 @@ mod tests {
             }
             let (_, l) = h.run(3, [1, 2, 3, 4, 5, 6, 7, 8]);
             assert!(l.len() == 1 && l[0][..5] == [4, 1, 2, 3, 4] && h.read(0x900) == 1);
+        }
+    }
+    #[test]
+    fn the_favorites_are_noted_when_discord_asks() {
+        let _one = ONE.lock().unwrap();
+        // One that says no (only the lowest byte counts), and one that says yes.
+        let mut h = Here::new(&[], &[], &[(With::Favorites, cave_test_1, 0), (With::Favorites, cave_test_seconds, 0)]);
+        assert_eq!(h.read(0x8a8), 0);
+        for (entry, who, says) in [(1, 5, 1), (0, 1, 0x1000), (1, 5, 1), (1, 5, 1), (0, 1, 0x1000)] {
+            let (r, l) = h.run(entry, [1, 2, 3, 4, 5, 6, 7, 8]);
+            assert_eq!((r, l.len(), &l[0][..5]), (says, 1, &[who, 1, 2, 3, 4][..]));
+            assert_eq!(h.read(0x8a8), says & 0xff);
         }
     }
     #[test]
@@ -5462,9 +5598,13 @@ mod tests {
         println!("calls {:x?}", c.functions.last());
         c.profile_links(&pe).unwrap();
         println!("profile {:x?}", c.functions.last());
+        c.profile_popouts(&pe).unwrap();
+        println!("small profile {:x?}", c.functions.last());
         println!("go {:x?} {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::Go)).map(|c| (c.at, c.to)).collect::<Vec<_>>(), c.functions.iter().find(|f| f.0 == 0xfe8));
         c.header(&pe).unwrap();
         c.home(&pe).unwrap();
+        c.favorites(&pe).unwrap();
+        println!("favorites {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::Favorites)).map(|c| (c.at, c.to)).collect::<Vec<_>>());
         c.bare(&pe).unwrap();
         println!("bare {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::No | With::Header)).map(|c| (c.at, c.to, c.place)).collect::<Vec<_>>());
         println!("openings {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::Kind)).map(|c| (c.at, c.to)).collect::<Vec<_>>());

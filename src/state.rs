@@ -162,6 +162,8 @@ pub struct State {
     pub since: HashMap<String, u64>,
     /// The channel on screen, as far as known.
     pub open: Option<String>,
+    /// Whether it's open in the favorites.
+    pub favorite: bool,
     /// The server whose member list the client asked for last.
     pub subscribed: Option<String>,
     /// ServerInfo: what somebody is doing, as it's said under their name.

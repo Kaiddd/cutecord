@@ -229,6 +229,8 @@ pub fn page(channel: &str, s: &Settings, st: &State, day: impl Fn(u64) -> String
     let flag = |c: &Value, f: u64| c["flags"].as_u64().unwrap_or(0) & f != 0;
     let (kind, secret) = (n("type"), obfuscated(c));
     let (forum, voice) = (matches!(kind, 15 | 16), matches!(kind, 2 | 13));
+    // Like Vencord, one that's withheld goes by its permissions: they may still say that it can be seen, but not joined.
+    let hidden = hidden && !(secret && voice && { let p = g.permissions(st.channel_guild.get(channel)?, &st.me, c); p & VIEW_CHANNEL != 0 && p & super::people::CONNECT == 0 });
     let name = match kind { 0 => "text", 2 => "voice", 5 => "announcement", 13 => "stage", 15 => "forum", 16 => "media", _ => "unknown" };
     let connected = voice.then(|| { let mut u: Vec<String> = st.voice.iter().filter(|v| v.1 == channel).map(|v| v.0.clone()).collect(); u.sort_unstable(); u });
     let mut f = vec![("Category", match c.s("parent_id") { None => "None".into(), Some(p) => g.channels.get(p).filter(|p| !obfuscated(p)).and_then(|p| p.s("name")).unwrap_or("Hidden Category Name").into() }),
@@ -249,9 +251,9 @@ pub fn page(channel: &str, s: &Settings, st: &State, day: impl Fn(u64) -> String
         tags = [("Age-restricted", c["nsfw"] == true), ("Spoiler", flag(c, 1 << 21)), ("Posts require a tag", flag(c, 1 << 4))].into_iter().filter(|t| t.1).map(|t| t.0).collect();
     }
     Some(Page {
-        title: if secret { format!("Hidden {name} channel") } else { c.s("name").unwrap_or("").into() },
+        title: if secret { format!("{} {name} channel", if hidden { "Hidden" } else { "Locked" }) } else { c.s("name").unwrap_or("").into() },
         topic: c.s("topic").filter(|t| !secret && !t.is_empty()).map(|t| t.chars().take(1024).collect()),
-        about: if secret { "You don't have access, so Discord hides its name and contents.".into() } else { format!("You don't have {} this {name} channel.", if hidden { "access to" } else { "permission to connect to" }) },
+        about: if secret { if hidden { "You don't have access, so Discord hides its name and contents." } else { "You don't have permission to connect to this channel." }.into() } else { format!("You don't have {} this {name} channel.", if hidden { "access to" } else { "permission to connect to" }) },
         tags, connected, details: f, created: snowflake_secs(channel),
     })
 }
@@ -426,6 +428,15 @@ mod tests {
         assert!(st.changed.contains(v));
         with(&mut st, 0, 1 << 20);
         assert_eq!(about(&s, &st), None);
+        // Discord keeps its name to itself, whatever its permissions say.
+        for (deny, title, says) in [(1u64 << 20, "Locked voice channel", "You don't have permission to connect to this channel."), (1 << 10, "Hidden voice channel", "You don't have access, so Discord hides its name and contents.")] {
+            with(&mut st, 2, deny);
+            st.guilds.get_mut(G).unwrap().channels.get_mut(v).unwrap()["flags"] = OBFUSCATED.into();
+            st.hidden.insert(v.into());
+            let p = page(v, &s, &st, |_| String::new()).unwrap();
+            assert_eq!((&*p.title, &*p.about), (title, says));
+        }
+        st.hidden.remove(v);
         with(&mut st, 2, 1 << 20);
         s.plugins.show_hidden_channels = false;
         assert!(about(&s, &st).is_none() && icons(v, &s, &st).is_empty());
