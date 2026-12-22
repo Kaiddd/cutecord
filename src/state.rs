@@ -133,6 +133,8 @@ pub struct State {
     pub silent: HashMap<String, bool>,
     /// When this account joined the voice channel it's in, in seconds.
     pub joined: Option<u64>,
+    /// The same for everyone, as far as that's known.
+    pub since: HashMap<String, u64>,
     /// The channel on screen, as far as known.
     pub open: Option<String>,
     /// The server whose member list the client asked for last.
@@ -315,13 +317,18 @@ impl State {
             }
         }
         for x in g.list("stickers") { self.note_sticker(x, id) }
-        for v in g.list("voice_states") { self.note_voice(v) }
+        for v in g.list("voice_states") { self.voice(v, false) }
     }
 
-    pub fn note_voice(&mut self, v: &Value) {
+    pub fn note_voice(&mut self, v: &Value) { self.voice(v, true) }
+    /// `now`: it just happened.
+    pub fn voice(&mut self, v: &Value, now: bool) {
         let Some(u) = v.s("user_id") else { return };
-        if u == self.me && v.s("channel_id") != self.voice.get(u).map(String::as_str) {
-            let at = v.get("connected_at").and_then(Value::as_u64).map(|t| if t > 100_000_000_000 { t / 1000 } else { t });
+        let at = v.get("connected_at").and_then(Value::as_u64).map(|t| if t > 100_000_000_000 { t / 1000 } else { t });
+        let moved = v.s("channel_id") != self.voice.get(u).map(String::as_str);
+        if v.s("channel_id").is_none() || moved { self.since.remove(u); }
+        if let Some(t) = at.or((now && moved).then(now_secs)).filter(|_| v.s("channel_id").is_some()) { self.since.insert(u.into(), t); }
+        if u == self.me && moved {
             self.joined = v.s("channel_id").map(|_| at.unwrap_or_else(now_secs));
         }
         self.changed.insert(u.into());

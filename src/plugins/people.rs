@@ -137,6 +137,24 @@ mod tests {
     fn st() -> State { State { me: "1".into(), ..Default::default() } }
 
     #[test]
+    fn it_is_known_since_when_people_are_in_voice() {
+        let mut st = State::default();
+        let at = |c: Value, t: Value| json!({ "user_id": "2", "channel_id": c, "connected_at": t });
+        // Somebody who already was there, without when that began; then with, in milliseconds or seconds.
+        st.voice(&at(json!("7"), Value::Null), false);
+        assert!(st.since.is_empty());
+        st.note_voice(&at(json!("7"), Value::Null));
+        assert!(st.since.is_empty());
+        for t in [1_700_000_000_000u64, 1_700_000_000] { st.voice(&at(json!("7"), json!(t)), false); assert_eq!(st.since["2"], 1_700_000_000) }
+        // Muting doesn't begin it anew, but another channel does.
+        st.note_voice(&at(json!("7"), Value::Null));
+        assert_eq!(st.since["2"], 1_700_000_000);
+        st.note_voice(&at(json!("8"), Value::Null));
+        assert!(crate::state::now_secs() - st.since["2"] < 5);
+        st.note_voice(&at(Value::Null, Value::Null));
+        assert!(st.since.is_empty());
+    }
+    #[test]
     fn names_everywhere_exactly_once() {
         let (s, mut st) = (Settings { name_mode: "nick-user".into(), ..Default::default() }, State { names_everywhere: true, ..st() });
         let mut v = json!({ "id": "50", "channel_id": "5", "content": "hi", "author": { "id": "2", "username": "bob", "global_name": "Bobby" },

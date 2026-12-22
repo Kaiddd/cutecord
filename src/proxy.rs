@@ -117,10 +117,11 @@ impl App {
         let mut t = self.icons.lock().unwrap_or_else(|e| e.into_inner());
         let Some(t) = t.as_mut() else { return };
         let mut st = self.st();
+        let times = s.plugins.call_timer && s.timer_in_card;
         // Switching a plugin changes everyone's.
-        if t.show(&[s.plugins.platform_indicators, s.platform_in_list, s.platform_in_messages, s.plugins.user_voice_show, s.voice_in_profile, s.voice_in_member_list, s.voice_in_messages, s.show_mode == "eye"]) { let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).chain(&st.listed).cloned().collect(); st.changed.extend(all); let all: Vec<String> = st.voice.values().cloned().collect(); st.rooms.extend(all); }
+        if t.show(&[s.plugins.platform_indicators, s.platform_in_list, s.platform_in_messages, s.plugins.user_voice_show, s.voice_in_profile, s.voice_in_member_list, s.voice_in_messages, s.show_mode == "eye", times, s.timer_format == "human"]) { t.letters(s.timer_format == "human"); let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).chain(&st.listed).cloned().collect(); st.changed.extend(all); let all: Vec<String> = st.voice.values().cloned().collect(); st.rooms.extend(all); }
         if s.plugins.user_voice_show { for c in std::mem::take(&mut st.rooms) { if let Ok(n) = c.parse() { t.text(n, &people::about_voice(&c, &st)) } } }
-        for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { t.set(n, &if st.channel_guild.contains_key(&id) { channels::icons(&id, s, &st) } else { people::icons(&id, s, &st) }, st.voice.get(&id).and_then(|c| c.parse().ok())) } }
+        for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { t.set(n, &if st.channel_guild.contains_key(&id) { channels::icons(&id, s, &st) } else { people::icons(&id, s, &st) }, st.voice.get(&id).and_then(|c| c.parse().ok()), st.since.get(&id).filter(|_| times).map_or(0, |t| *t as u32)) } }
         let on = s.plugins.member_count && s.count_in_tooltip;
         for (id, g) in &st.guilds { if let Ok(n) = id.parse() { t.count(n, (on && g.members > 0).then(|| (g.listed.or(Some(g.online).filter(|n| *n > 0)), g.members))) } }
         if let Some((who, e)) = channels::typing(s, &mut st, &self.cdn) { t.typing(&who); events.extend(e) }
@@ -653,7 +654,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 if s.plugins.keep_current_channel { if let Some((g, ch)) = kept(&was, d, st) { app.go_to(&g, &ch, Duration::from_millis(1500)) } }
                 if s.plugins.role_color_everywhere { colors::merged(d, st) }
             }
-            "READY_SUPPLEMENTAL" => { for g in d.list("guilds") { for x in g.list("voice_states") { st.note_voice(x) } } if s.plugins.role_color_everywhere { colors::merged(d, st) } }
+            "READY_SUPPLEMENTAL" => { for g in d.list("guilds") { for x in g.list("voice_states") { st.voice(x, false) } } if s.plugins.role_color_everywhere { colors::merged(d, st) } }
             "USER_SETTINGS_PROTO_UPDATE" if s.plugins.volume_booster => volume::incoming(&mut d["settings"]["proto"], &s.boosted_volumes),
             "GUILD_CREATE" => { st.note_guild(d); channels::guild(d, s, st) }
             "GUILD_UPDATE" => st.note_guild(d),

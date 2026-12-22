@@ -230,7 +230,7 @@ fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
 }
 
 /// As Vencord writes it: "1d 02:03:04", or "1d 2h 3m 4s".
-fn duration(s: u64, human: bool) -> String {
+pub fn duration(s: u64, human: bool) -> String {
     let (d, h, m, s) = (s / 86400, s / 3600 % 24, s / 60 % 60, s % 60);
     let day = if d > 0 { format!("{d}d ") } else { String::new() };
     let hours = d > 0 || h > 0;
