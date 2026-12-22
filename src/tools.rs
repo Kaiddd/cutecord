@@ -150,7 +150,7 @@ async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
         (Do::Raw, Target::Message { id, .. }) => match app.st().messages.get(id).map(|c| c.msg.clone()) { Some(m) => raw(&m, m.s("content")), None => say("This message isn't loaded anymore") },
         (Do::Raw, Target::User(id)) => match profile(app, id).await { Some(p) => raw(&p, None), None => say("Discord didn't return this user") },
         (Do::Raw, Target::Guild(id)) => match app.lookup_json(&format!("/guilds/{id}?with_counts=true")).await { Some(g) => raw(&g, None), None => say("Discord didn't return this server") },
-        (Do::CopyUrl, Target::User(id)) => { crate::win::copy(&format!("https://discord.com/users/{id}")); Show::Toast("Copied user URL to clipboard!".into()) }
+        (Do::CopyUrl, Target::User(id)) => { crate::win::copy(&format!("<https://discord.com/users/{id}>")); Show::Toast("Copied user URL to clipboard!".into()) }
         (Do::Avatar, Target::User(id)) => { let h = app.st().users.get(id).and_then(|u| u.avatar.clone()); image(app, h.map(|h| ("avatars", id.clone(), h))).await }
         (Do::Decoration, Target::User(id)) => { let h = app.st().users.get(id).and_then(|u| u.decoration.clone()); image(app, h.map(|h| ("avatar-decoration-presets", String::new(), h))).await }
         (Do::Banner, Target::User(id)) => match profile(app, id).await.as_ref().map(|p| p.get("user").and_then(|u| u.s("banner"))) {
