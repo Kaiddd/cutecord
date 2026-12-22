@@ -83,8 +83,9 @@ struct Pop {
     probe: (i32, i32),
     /// What parts of it say when they're pointed at, and the one that is.
     tips: Vec<(RECT, String)>, tip: Option<usize>,
-    /// The hidden channel's page this is, if it's one.
-    lock: Option<Lock>,
+    /// The hidden channel's page this is, if it's one, and whether somebody's small profile was opened next to something on it.
+    lock: Option<Lock>, popout: bool, /// That was closed by the click that isn't over yet.
+    pressed: bool,
 }
 impl Drop for Pop { fn drop(&mut self) { unsafe { SelectObject(self.dc, self.old); let _ = DeleteObject(self.bmp.into()); let _ = DeleteDC(self.dc); } } }
 
@@ -183,7 +184,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
         let rt = d.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: dpi, dpiY: dpi, ..Default::default() })?;
         let mut o = RECT::default();
         GetWindowRect(owner, &mut o)?;
-        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., back: None, hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0), tips: vec![], tip: None, lock: None })
+        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., back: None, hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0), tips: vec![], tip: None, lock: None, popout: false, pressed: false })
     }
 }
 /// Puts it on the screen, instead of any other of its kind.
@@ -348,10 +349,10 @@ fn lock(app: &Arc<App>, owner: HWND, l: Lock) -> Result<()> {
     d.set_pictures(all);
     let mut links = vec![];
     let (items, height) = lock_items(&d, &l, &places, &signs, &mut links, w, h)?;
-    let scroll = POPS.with(|p| p.borrow().iter().find(|p| p.kind == Kind::Lock && p.lock.as_ref().is_some_and(|o| o.page.title == l.page.title && o.page.details == l.page.details)).map_or(0., |p| p.body.scroll));
+    let (scroll, popout) = POPS.with(|p| p.borrow().iter().find(|p| p.kind == Kind::Lock && p.lock.as_ref().is_some_and(|o| o.page.title == l.page.title && o.page.details == l.page.details)).map_or((0., false), |p| (p.body.scroll, p.popout)));
     let mut p = open(app, owner, Kind::Lock, l.at, d)?;
     p.body = Layer { items, height, scroll: scroll.min((height - h).max(0.)), x: 0., y: 0., w, view: h };
-    (p.lock, p.press) = (Some(l), links);
+    (p.lock, p.press, p.popout) = (Some(l), links, popout);
     present(p)
 }
 fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], signs: &[Option<(usize, u32, u32)>], links: &mut Vec<Press>, w: f32, h: f32) -> Result<(Vec<Item>, f32)> {
@@ -755,6 +756,11 @@ impl Pop {
         [&self.body, &self.foot].into_iter().filter(|l| x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.view)
             .find_map(|l| l.items.iter().rev().filter(|i| i.act.is_some()).find(|i| i.has(x - l.x, y - l.y + l.scroll))?.act)
     }
+    /// Where something on a hidden channel's page is in Discord's window, in its pixels.
+    fn beside(&self, a: Act) -> Option<[f32; 4]> {
+        let (l, i, k, o) = (self.lock.as_ref()?, self.body.items.iter().find(|i| i.act == Some(a))?, self.d.scale, area(self.owner));
+        Some([(l.at.left - o.left) as f32 / k + self.body.x + i.x, (l.at.top - o.top) as f32 / k + self.body.y + i.y - self.body.scroll, i.w, i.h])
+    }
     /// Something else is pointed at. The date on a hidden channel's page says more then.
     fn point_at(&mut self, h: Option<Act>) {
         let was = std::mem::replace(&mut self.hover, h);
@@ -790,6 +796,9 @@ impl Pop {
             },
             WM_CHAR => { let c = wp.0 as u16; let e = self.edit.as_mut()?; if c >= 32 && c != 127 { e.put(&[c]); self.reveal() } }
             WM_MOUSEWHEEL => { l.scroll = (l.scroll - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 100.).clamp(0., l.end()); self.point_at(None) }
+            // Like in Vencord, a click next to the small profile only closes it.
+            WM_LBUTTONDOWN if self.popout && self.lock.as_ref().is_some_and(|l| !l.holes.is_empty()) => { self.popout = false; self.pressed = true; escape(self.owner); return Some(After::Handled) }
+            WM_LBUTTONUP if std::mem::take(&mut self.pressed) => return Some(After::Handled),
             WM_LBUTTONDOWN => {
                 if l.thumb().is_some() && x > l.x + l.w - 16. && x <= l.x + l.w && y >= l.y && y <= l.y + l.view { self.drag = Some((y, l.scroll)); unsafe { SetCapture(self.hwnd); } }
                 else if self.edit.is_some() {
@@ -807,7 +816,8 @@ impl Pop {
                 let whole = self.body.view + self.foot.view;
                 return Some(match self.hit(x, y) {
                     Some(Act::Tool(d)) => After::Run(d, self.target.clone()?),
-                    Some(Act::Profile(id)) => { self.app.open_profile(id); if self.kind == Kind::Lock { After::Handled } else { After::Close } }
+                    Some(Act::Profile(id)) if self.kind == Kind::Lock => { self.popout = true; self.app.open_profile_by(id, self.beside(Act::Profile(id))); After::Handled }
+                    Some(Act::Profile(id)) => { self.app.open_profile(id); After::Close }
                     Some(Act::Press(n)) => match self.press.get(n)? {
                         Press::Copy(t) => { crate::win::copy(t); send(&self.app, Show::Toast("Copied to clipboard!".into())); After::Handled }
                         Press::Open(u) => { crate::win::open(u); After::Handled }
@@ -862,6 +872,9 @@ impl Pop {
     }
 }
 
+/// Closes what Discord has on top.
+fn escape(owner: HWND) { unsafe { for (m, l) in [(WM_KEYDOWN, 0x0001_0001), (WM_KEYUP, 0xc001_0001u32 as i32 as isize)] { let _ = PostMessageW(Some(owner), m, WPARAM(VK_ESCAPE.0 as usize), LPARAM(l)); } } }
+
 extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         // Discord keeps the keyboard while its menu is open.
@@ -888,7 +901,7 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         Some((k, owner, app, After::Run(d, t))) => {
             close(k);
             // Closes Discord's half of the menu.
-            unsafe { for (m, l) in [(WM_KEYDOWN, 0x0001_0001), (WM_KEYUP, 0xc001_0001u32 as i32 as isize)] { let _ = PostMessageW(Some(owner), m, WPARAM(VK_ESCAPE.0 as usize), LPARAM(l)); } }
+            escape(owner);
             tools::start(&app, d, t);
         }
     }
@@ -1130,6 +1143,19 @@ mod tests {
                 if h > 300 { assert!(p.hit(x, y) == Some(Act::When)) }
                 assert!(of(Act::Reveal(0)).is_some() == (name == "lock") && p.press.len() == (name == "lock") as usize);
                 if let Some((x, y)) = of(Act::Reveal(0)) { assert!(matches!(p.event(WM_LBUTTONUP, WPARAM(0), LPARAM(((y * p.d.scale) as isize) << 16 | (x * p.d.scale) as isize)), Some(After::Page(l)) if l.seen == [0])) }
+                // Somebody's row, for the small profile next to it, and the click after that, which only closes it.
+                if name == "lock_voice" {
+                    let (row, b) = (p.body.items.iter().find(|i| i.act == Some(Act::Profile(5))).unwrap(), p.beside(Act::Profile(5)).unwrap());
+                    assert_eq!(b, [row.x, row.y, row.w, 40.]);
+                    let at = |x: f32, y: f32| LPARAM(((y * p.d.scale) as isize) << 16 | (x * p.d.scale) as isize);
+                    let on = at(b[0] + 5., b[1] + 5.);
+                    p.event(WM_LBUTTONDOWN, WPARAM(0), on);
+                    assert!(matches!(p.event(WM_LBUTTONUP, WPARAM(0), on), Some(After::Handled)) && p.popout);
+                    p.event(WM_LBUTTONDOWN, WPARAM(0), on);
+                    assert!(!p.popout && p.pressed);
+                    p.event(WM_LBUTTONUP, WPARAM(0), on);
+                    assert!(!p.popout && !p.pressed);
+                }
                 // Only the small one has something to scroll to.
                 p.event(WM_MOUSEWHEEL, WPARAM((-120i32 << 16) as u32 as usize), LPARAM(0));
                 assert_eq!(p.body.scroll > 0., h == 300);

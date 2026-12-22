@@ -243,9 +243,12 @@ impl App {
         });
     }
     /// Somebody's profile, as Discord opens it itself: its window is told to go where it is already, and opens that instead.
-    pub fn open_profile(self: &Arc<Self>, user: u64) {
-        if user == 0 || !self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.profile(user)) { return }
+    pub fn open_profile(self: &Arc<Self>, user: u64) { self.open_profile_by(user, None) }
+    /// The same, or the small one to the right of something, given where that is in Discord's window (x, y, width, height).
+    pub fn open_profile_by(self: &Arc<Self>, user: u64, by: Option<[f32; 4]>) {
         let (g, c) = { let st = self.st(); let c = st.open.clone(); (c.as_ref().and_then(|c| st.channel_guild.get(c)).cloned().unwrap_or("@me".into()), c.unwrap_or_default()) };
+        // The whole one if there's no small one.
+        if user == 0 || !self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| by.is_some_and(|b| t.popout(user, g.parse().unwrap_or(0), b)) || t.profile(user)) { return }
         self.go_to(&g, &c, Duration::ZERO);
         let app = self.clone();
         self.rt.spawn(async move {
