@@ -371,14 +371,6 @@ impl App {
         out
     }
 
-    /// Finds out about the stickers in a message that no server list had: Discord's own, usually.
-    async fn note_stickers(&self, b: &Value) {
-        for id in b.list("sticker_ids").iter().filter_map(Value::as_str) {
-            if self.st().stickers.contains_key(id) || !id.bytes().all(|c| c.is_ascii_digit()) { continue }
-            if let Some(x) = self.lookup_json(&format!("/stickers/{id}")).await { let g = x.s("guild_id").unwrap_or("").to_string(); self.st().note_sticker(&x, &g) }
-        }
-    }
-
     /// ValidUser and ValidReply: the mouse came to rest on a message. Like in Vencord, that's the only time what's
     /// missing in one is looked up, never by itself when a channel opens or a message arrives.
     pub fn rest_on(self: &Arc<Self>, ch: &str, id: &str) {
@@ -506,7 +498,6 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
             if let ("PATCH", Some(id)) = (method, segs.get(3)) { messages::without_lost(&mut b, id, &app.st()) }
             let mut fake = outgoing::message(&mut b, ch, method == "PATCH", &s, &app.st());
             if s.plugins.fake_nitro && s.fake_nitro_stickers && method == "POST" {
-                app.note_stickers(&b).await;
                 fake |= outgoing::stickers(&mut b, ch, &s, &app.st());
             }
             let ask = fake && !s.fake_nitro_no_embed_check && !app.st().can(ch, EMBED_LINKS);

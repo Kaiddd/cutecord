@@ -39,11 +39,12 @@ pub fn recheck_hidden(s: &Settings, st: &mut State) -> Vec<Value> {
 
 /// How a hidden channel's row looks: Vencord's two ways. A voice channel's gets its lock from Discord itself.
 pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
-    let closed = (s.plugins.show_hidden_channels && closed(id, st)).then_some(cave::CLOSED_VOICE);
+    let forum = || st.listed.contains(id) && matches!(st.channel_guild.get(id).and_then(|g| st.guilds.get(g)?.channels.get(id)?["type"].as_u64()), Some(14..=16));
+    let closed = (s.plugins.show_hidden_channels && (closed(id, st) || forum())).then_some(cave::OPENS_PAGE);
     if !st.listed.contains(id) { return closed.into_iter().collect() }
     let icon = if s.show_mode == "eye" { Icon { name: "EyeSlash", places: cave::END | cave::MUTED, size: 20, color: cave::PLAIN } }
         else { Icon { name: "Lock", places: cave::CHANNEL, size: 20, color: cave::PLAIN } };
-    std::iter::once(icon).chain(closed).collect()
+    [icon, closed.unwrap_or(cave::BARE_PAGE)].into()
 }
 
 /// Whether it's a voice channel that shows a page instead of being joined: a hidden one, or one that can be seen but not joined, unless this account is in it.
@@ -355,7 +356,13 @@ mod tests {
         let (s, mut st, mut g) = setup();
         guild(&mut g, &s, &mut st);
         let c = g["channels"].as_array().unwrap();
-        assert_eq!(icons("175928847299117200", &s, &st).iter().map(|i| i.name).collect::<Vec<_>>(), ["Lock"]);
+        let look = |st: &State| { let i = icons("175928847299117200", &s, st); assert!(i.len() == 2 && i[0].places == cave::CHANNEL && i[0].name == "Lock"); i[1] };
+        assert_eq!(look(&st), cave::BARE_PAGE);
+        for (kind, page) in [(5, cave::BARE_PAGE), (15, cave::OPENS_PAGE), (2, cave::OPENS_PAGE)] {
+            st.guilds.get_mut(G).unwrap().channels.get_mut("175928847299117200").unwrap()["type"] = kind.into();
+            assert_eq!(look(&st), page);
+        }
+        st.guilds.get_mut(G).unwrap().channels.get_mut("175928847299117200").unwrap()["type"] = 0.into();
         assert!(icons("175928847299117100", &s, &st).is_empty());
         assert_eq!(c.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["open", "staff", "cat"]);
         // What the client computes from the result: visible, but read-only.
@@ -400,7 +407,7 @@ mod tests {
         assert_eq!(about(&s, &st), None);
         with(&mut st, 2, 1 << 20);
         assert_eq!(about(&s, &st).unwrap(), "You don't have permission to connect to this voice channel.");
-        assert_eq!(icons(v, &s, &st), [cave::CLOSED_VOICE]);
+        assert_eq!(icons(v, &s, &st), [cave::OPENS_PAGE]);
         // Discord isn't asked for messages it wouldn't give.
         assert!(local_history(v, &s, &mut st).unwrap()[0]["embeds"][0]["description"].as_str().unwrap().starts_with("You don't have permission to connect"));
         with(&mut st, 13, 1 << 20);
