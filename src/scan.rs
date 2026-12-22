@@ -221,6 +221,22 @@ impl Pe {
         Ok(out)
     }
 
+    /// NoF1: Discord's list of shortcuts opens the Help Center with Ctrl+Shift+H and F1. There are a few
+    /// copies of that list; F1 comes last in it, so each is made one shorter.
+    pub fn f1_patch(&self) -> Result<Vec<Patch>> {
+        let mut out = vec![];
+        for a in self.find_rdata(b"TOGGLE_HELP")? {
+            let name = [((self.base + a) as u64).to_le_bytes(), 11u64.to_le_bytes()].concat();
+            // The name, maybe a function, then the keys: address and count.
+            for u in self.find_rdata(&name)? { for at in [u + 16, u + 24] {
+                let (Some(keys), Some(n @ 2..=8)) = (self.u64_at(at).and_then(|k| k.checked_sub(self.base)), self.u64_at(at + 8)) else { continue };
+                if self.text_at(keys + (n - 1) * 16) == Some(b"f1") { out.push(Patch { what: "F1".into(), rva: at + 8, old: vec![n as u8], new: vec![n as u8 - 1] }); break }
+            } }
+        }
+        if !(1..=8).contains(&out.len()) { bail!("F1: found {} shortcut lists", out.len()) }
+        Ok(out)
+    }
+
     /// DisableHardwareAcceleration: Direct3D's names for "decode H.264/H.265/AV1/VP9 on the GPU".
     /// With names no driver knows, the engine finds no hardware decoder and uses its software ones.
     pub fn video_decoder_patches(&self) -> Result<Vec<Patch>> {

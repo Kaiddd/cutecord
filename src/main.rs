@@ -55,6 +55,7 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     add("volume_booster", &|| pe.volume_patches());
     add("disable_call_idle", &|| pe.call_idle_patch());
     add("no_unblock_to_jump", &|| pe.unblock_to_jump_patch());
+    add("no_f1", &|| pe.f1_patch());
     add("permission_free_will", &|| pe.permission_patches());
     add("color_sighted", &|| pe.status_patches());
     add("no_onboarding_delay", &|| pe.onboarding_patch());
