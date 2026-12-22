@@ -69,7 +69,7 @@ pub fn decorate(m: &mut Value, s: &Settings, st: &State) {
     if let Some(at) = st.deleted.get(id) {
         if !st.red || !s.red_deletes() { text += &format!("\n-# deleted <t:{at}:R>") }
         // Discord only draws a message in red (see logged.rs) once something about it is different; this can't be seen.
-        else if !text.is_empty() { text.push(' ') }
+        else if !text.is_empty() && !st.plain.contains(id) { text.push(' ') }
     }
     m["content"] = text.trim_start_matches('\n').into();
 }
@@ -93,6 +93,7 @@ pub fn deleted(d: &Value, s: &Settings, st: &mut State) -> (Vec<Value>, Vec<Stri
 pub fn dismiss(id: &str, st: &mut State) -> bool {
     if st.deleted.remove(id).is_none() { return false }
     st.edits.remove(id);
+    st.plain.remove(id);
     if let Some(m) = st.messages.remove(id) { if let Some(l) = m.msg.s("channel_id").and_then(|c| st.deleted_by_channel.get_mut(c)) { l.retain(|x| x != id) } }
     true
 }
@@ -241,6 +242,12 @@ mod tests {
         assert!(shown(&red, &st));
         st.red = true;
         assert!(!shown(&red, &st) && shown(&s, &st));
+        // Discord only draws a message again if it's different, also when its highlight goes.
+        let text = |st: &State| { let mut m = msg(100, "original", false); decorate(&mut m, &red, st); m["content"].as_str().unwrap().to_string() };
+        assert_eq!(text(&st), "original ");
+        st.plain.insert("100".into());
+        assert_eq!(text(&st), "original");
+        assert!(dismiss("100", &mut st) && st.plain.is_empty());
     }
     #[test]
     fn replies_that_were_not_loaded_are_asked_for_once() {

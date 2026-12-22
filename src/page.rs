@@ -184,6 +184,7 @@ impl Page {
         crate::reacted::refresh(&self.app);
         self.app.logged.lock().unwrap().style(&self.app.s());
         self.app.colors.lock().unwrap().style(&self.app.s());
+        self.app.author.lock().unwrap().style(&self.app.s());
     }
     fn act(&mut self, a: Act, x: f32) {
         if a != Act::CopyReport { if let Act::Edit(k) = a { return self.focus(k, x) } }
@@ -612,7 +613,7 @@ mod tests {
             create(app, owner).unwrap();
             type Step = fn(&mut Page);
             let steps: &[(&str, usize, Step)] = &[("main", 0, |_| {}), ("plugins", 1, |_| {}), ("backup", 2, |_| NOTE.lock().unwrap().clear()), ("patches", 3, |_| {}),
-                ("dialog", 1, |p| p.act(Act::Details("message_logger"), 0.)), ("choice", 1, |p| { p.act(Act::Details("show_me_your_name"), 0.); p.act(Act::Choose("name_format"), 0.) }),
+                ("dialog", 1, |p| p.act(Act::Details("message_logger"), 0.)), ("choice", 1, |p| { p.act(Act::Details("show_me_your_name"), 0.); p.act(Act::Choose("name_mode"), 0.) }),
                 ("text", 1, |p| { p.act(Act::Close, 0.); p.act(Act::Details("fake_nitro"), 0.) }),
                 ("rules", 1, |p| { p.act(Act::Close, 0.); p.act(Act::Details("text_replace"), 0.); p.app.settings.write().unwrap().text_replace = vec![Rule { find: "teh".into(), replace: "the".into(), ..Default::default() }]; p.build().unwrap(); }),
                 ("restart", 1, |p| { p.act(Act::Close, 0.); p.app.settings.write().unwrap().plugins.volume_booster = false; p.build().unwrap(); }),

@@ -52,7 +52,7 @@ pub fn iso_from_secs(s: u64) -> String {
 }
 
 #[derive(Default, Clone)]
-pub struct User { pub bot: bool, pub username: String, pub name: Option<String>, pub avatar: Option<String>, pub decoration: Option<String> }
+pub struct User { pub bot: bool, pub username: String, pub name: Option<String>, pub avatar: Option<String>, pub decoration: Option<String>, pub webhook: bool }
 
 #[derive(Default)]
 pub struct Guild {
@@ -143,6 +143,15 @@ pub struct State {
     pub recolor: HashSet<(String, String)>,
     /// The server on screen, as far as known. Empty: none.
     pub screen: String,
+    /// ShowMeYourName: whether names are changed in Discord's data, since they can't be where Discord draws authors.
+    pub names_everywhere: bool,
+    /// Whose names may have changed.
+    pub renamed: HashSet<String>,
+    /// What this account calls its friends.
+    pub nicknames: HashMap<String, String>,
+    /// The private channels, and whether one is on screen.
+    pub dms: HashSet<String>,
+    pub dm: bool,
     /// EditMessages: message id -> what it says instead, only here
     pub faked: HashMap<String, String>,
     /// Whether Discord can draw deleted messages in red.
@@ -151,6 +160,8 @@ pub struct State {
     pub order: VecDeque<String>,
     /// message id -> when it was deleted
     pub deleted: HashMap<String, u64>,
+    /// The deleted messages that aren't highlighted anymore.
+    pub plain: HashSet<String>,
     pub deleted_by_channel: HashMap<String, Vec<String>>,
     pub edits: HashMap<String, Vec<String>>,
     /// Who is typing where, and until when.
@@ -183,7 +194,9 @@ impl State {
     pub fn note_user(&mut self, u: &Value) {
         if let (Some(id), Some(name)) = (u.s("id"), u.s("username")) {
             let e = self.users.entry(id.into()).or_default();
+            if e.username != name || u.get("global_name").is_some_and(|n| n.as_str() != e.name.as_deref()) { self.renamed.insert(id.into()); }
             e.username = name.into();
+            e.webhook = u["discriminator"] == "0000";
             // Partial users leave things out; that isn't the same as not having them.
             if let Some(b) = u.get("bot") { e.bot = *b == true }
             if let Some(v) = u.get("global_name") { e.name = v.as_str().map(Into::into) }
@@ -202,7 +215,15 @@ impl State {
         let e = self.relations.entry(id.into()).or_default();
         if let Some(t) = r["type"].as_u64() { e.0 = t }
         if let Some(i) = r["user_ignored"].as_bool() { e.1 = i }
+        if let Some(n) = r.get("nickname") { self.call(id, n.as_str()) }
         if let Some(u) = r.get("user") { self.note_user(u) }
+    }
+    /// What this account calls a friend from now on.
+    pub fn call(&mut self, id: &str, nick: Option<&str>) {
+        let new = nick.filter(|n| !n.is_empty()).map(str::to_string);
+        if self.nicknames.get(id) == new.as_ref() { return }
+        self.renamed.insert(id.into());
+        match new { Some(n) => { self.nicknames.insert(id.into(), n); } None => { self.nicknames.remove(id); } }
     }
     /// Keeps a cached message's reactions current. `by` is 1 or -1; 0 removes the emoji, or all of them without one.
     pub fn react(&mut self, d: &Value, by: i64) {

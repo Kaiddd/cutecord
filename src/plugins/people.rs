@@ -10,18 +10,20 @@ pub fn with_username(nick: &str, username: &str, s: &Settings) -> String {
     let (a, b) = (plain(nick), plain(username));
     // "Kaede" / "kaede_" is the same name twice; an all-symbol nick still needs its username.
     if a == b && !a.is_empty() || username.is_empty() { return nick.into() }
-    s.name_format.replace("{nick}", nick).replace("{username}", username)
+    format(s).replace("{nick}", nick).replace("{username}", username)
 }
+fn format(s: &Settings) -> &str { match &*s.name_mode { "nick-user" => "{nick} ({username})", "user" => "{username}", "nick" => "{nick}", _ => "{username} ({nick})" } }
 
 /// Undoes `with_username`, for text the user edits and sends back (nicknames).
 pub fn without_username(name: &str, username: &str, s: &Settings) -> String {
-    let (pre, post) = s.name_format.split_once("{nick}").unwrap_or(("", ""));
+    let (pre, post) = format(s).split_once("{nick}").unwrap_or(("", ""));
     let (pre, post) = (pre.replace("{username}", username), post.replace("{username}", username));
     name.strip_prefix(&pre).and_then(|n| n.strip_suffix(&post)).unwrap_or(name).into()
 }
 
+/// Without our code where Discord draws authors, names are different everywhere.
 pub fn names(v: &mut Value, s: &Settings, st: &State) {
-    if !s.plugins.show_me_your_name { return }
+    if !s.plugins.show_me_your_name || !st.names_everywhere { return }
     let me = st.me.as_str();
     fn nick(m: &mut Value, key: &str, username: &str, s: &Settings) {
         if let Some(n) = m.s(key).filter(|n| !n.is_empty()) { let n = with_username(n, username, s); m[key] = n.into() }
@@ -111,7 +113,7 @@ mod tests {
 
     #[test]
     fn names_everywhere_exactly_once() {
-        let (s, mut st) = (Settings::default(), st());
+        let (s, mut st) = (Settings { name_mode: "nick-user".into(), ..Default::default() }, State { names_everywhere: true, ..st() });
         let mut v = json!({ "id": "50", "channel_id": "5", "content": "hi", "author": { "id": "2", "username": "bob", "global_name": "Bobby" },
             "member": { "nick": "Boss" }, "mentions": [{ "id": "3", "username": "eve", "global_name": null, "member": { "nick": "E" } }] });
         rewrite(&mut v, &s, &mut st, None);
@@ -131,12 +133,19 @@ mod tests {
         let mut me = json!({ "id": "1", "username": "me", "global_name": "Myself" });
         rewrite(&mut me, &s, &mut st, None);
         assert_eq!(me["global_name"], "Myself");
+        // Discord's own names when it can draw the others itself.
+        st.names_everywhere = false;
+        let mut v = json!({ "id": "3", "username": "eve", "global_name": "Eve" });
+        rewrite(&mut v, &s, &mut st, None);
+        assert_eq!(v["global_name"], "Eve");
+        assert_eq!(st.shown["Eve"], ["3"]);
     }
     #[test]
     fn same_name_is_not_repeated_and_nicks_round_trip() {
         let s = Settings::default();
         assert_eq!(with_username("Kaede", "kaede_", &s), "Kaede");
-        assert_eq!(with_username("★", "star", &s), "★ (star)");
+        assert_eq!(with_username("★", "star", &s), "star (★)");
+        for (mode, want) in [("nick-user", "Boss (bob)"), ("user", "bob"), ("nick", "Boss")] { assert_eq!(with_username("Boss", "bob", &Settings { name_mode: mode.into(), ..Default::default() }), want) }
         assert_eq!(without_username(&with_username("Boss", "bob", &s), "bob", &s), "Boss");
         assert_eq!(without_username("Other", "bob", &s), "Other");
     }
