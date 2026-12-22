@@ -21,10 +21,11 @@ const PAGES: usize = FIRST + ENTRIES.len();
 const RECORD: usize = 64;
 const WHAT: &str = "settings section";
 
+#[derive(serde::Serialize, serde::Deserialize)]
 enum To { Image(usize), Blob(usize) }
 
 /// Data to put near Discord's code, and the places that should use it. Final once both addresses are known.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Extension { blob: Vec<u8>, pointers: Vec<(usize, To)>, offsets: Vec<(usize, usize, usize)>, leas: Vec<(usize, Vec<u8>, usize)>, patches: Vec<Patch> }
 
 impl Extension {
@@ -39,7 +40,7 @@ impl Extension {
         for (o, to) in &self.pointers { let p = match to { To::Image(r) => base + r, To::Blob(o) => at + o }; b[*o..o + 8].copy_from_slice(&(p as u64).to_le_bytes()) }
         for (o, target, from) in &self.offsets { b[*o..o + 4].copy_from_slice(&i32::try_from((base + target) as i64 - (at + from) as i64)?.to_le_bytes()) }
         let mut p = self.patches.clone();
-        for (rva, old, o) in &self.leas { p.push(Patch { what: WHAT, rva: *rva, old: old.clone(), new: i32::try_from((at + o) as i64 - (base + rva + 4) as i64)?.to_le_bytes().into() }) }
+        for (rva, old, o) in &self.leas { p.push(Patch { what: WHAT.into(), rva: *rva, old: old.clone(), new: i32::try_from((at + o) as i64 - (base + rva + 4) as i64)?.to_le_bytes().into() }) }
         Ok((b, p))
     }
 }
@@ -108,14 +109,14 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         for m in ends.find_iter(pe.bytes(a, b - a).context("code")?) {
             any = true;
             let at = a + m.start() + 3;
-            x.patches.push(Patch { what: WHAT, rva: at, old: ((n * RECORD) as u32).to_le_bytes().into(), new: (((n + 1) * RECORD) as u32).to_le_bytes().into() });
+            x.patches.push(Patch { what: WHAT.into(), rva: at, old: ((n * RECORD) as u32).to_le_bytes().into(), new: (((n + 1) * RECORD) as u32).to_le_bytes().into() });
             if *f == sidebar {
                 // After the loop, the number of the last section shown decides on a divider above "Log Out".
                 let to = pe.bytes(at + 4, 2).filter(|b| b == b"\x0f\x84").and_then(|_| i32_at(pe, at + 6)).context("settings section: end of the loop")? + at as i64 + 10;
                 let d = pe.bytes(to as usize, 0x100).context("code")?;
                 let last: Vec<usize> = (0..d.len() - 6).filter(|i| d[*i] & 0xfe == 0x48 && d[i + 1] == 0x83 && d[i + 2] & 0xf8 == 0xf8 && d[i + 3] as usize == n - 1 && (d[i + 4] == 0x74 || d[i + 4] == 0x0f && d[i + 5] == 0x84)).collect();
                 if last.len() != 1 { bail!("{WHAT}: found {} checks for the last section", last.len()) }
-                x.patches.push(Patch { what: WHAT, rva: to as usize + last[0] + 3, old: vec![n as u8 - 1], new: vec![n as u8] });
+                x.patches.push(Patch { what: WHAT.into(), rva: to as usize + last[0] + 3, old: vec![n as u8 - 1], new: vec![n as u8] });
             }
         }
         if !any { bail!("{WHAT}: a loop over the sections has no end") }

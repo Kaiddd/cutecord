@@ -1,8 +1,8 @@
-//! Starts Discord suspended, applies the verified patches in memory, and resumes it.
-//! Files on disk are never modified, so Discord's updater and code signature are unaffected.
-use crate::{scan::Patch, sidebar::Extension};
+//! Has Discord's launcher start the client suspended, applies the verified patches in memory, and resumes it.
+//! The client's files are never modified, so Discord's updater and code signature are unaffected.
+use crate::{scan::{Patch, Pe}, sidebar::Extension, win};
 use anyhow::{bail, Context, Result};
-use std::{ffi::c_void, os::windows::process::CommandExt, os::windows::io::AsRawHandle, path::Path, process::{Child, Command}};
+use std::{collections::HashSet, ffi::{c_void, OsString}, os::windows::{io::AsRawHandle, process::CommandExt}, path::{Path, PathBuf}, process::Command, time::{Duration, Instant}};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
     System::{
@@ -10,7 +10,7 @@ use windows_sys::Win32::{
             ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32}},
         Memory::{VirtualAllocEx, VirtualProtectEx, MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READWRITE},
         ProcessStatus::{K32EnumProcessModulesEx, K32GetModuleBaseNameW, LIST_MODULES_64BIT},
-        Threading::{GetExitCodeProcess, OpenProcess, OpenThread, ResumeThread, CREATE_SUSPENDED, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE, THREAD_SUSPEND_RESUME},
+        Threading::{GetExitCodeProcess, OpenProcess, OpenThread, ResumeThread, TerminateProcess, WaitForSingleObject, CREATE_SUSPENDED, PROCESS_ALL_ACCESS, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE, THREAD_SUSPEND_RESUME},
     },
 };
 
@@ -44,12 +44,16 @@ fn apply(h: *mut c_void, base: usize, p: &Patch) -> Result<()> {
     }
 }
 
+/// Memory that code at `base` can reach (2 GB in each direction; Discord itself is well below that).
+fn near(h: *mut c_void, base: usize, len: usize) -> Option<*mut c_void> {
+    (1..0x6000).map(|i| unsafe { VirtualAllocEx(h, (base + i * 0x10000) as _, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) }).find(|p| !p.is_null())
+}
+
 /// Puts cutecord's settings section next to Discord's code. Everything is checked before anything
 /// changes, so when this fails Discord is as it was.
 fn extend(h: *mut c_void, base: usize, x: &Extension) -> Result<()> {
     unsafe {
-        // Discord's code reaches 2 GB in each direction; the image itself is well below that.
-        let at = (1..0x6000).map(|i| VirtualAllocEx(h, (base + i * 0x10000) as _, x.len(), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)).find(|p| !p.is_null()).context("settings section: no free memory near Discord's code")?;
+        let at = near(h, base, x.len()).context("settings section: no free memory near Discord's code")?;
         let (blob, patches) = x.place(base, at as usize)?;
         for p in &patches {
             let mut cur = vec![0u8; p.old.len()];
@@ -114,16 +118,94 @@ fn resume(pid: u32) -> Result<()> {
     }
 }
 
-pub fn start(exe: &Path, args: &[String], env: &[(String, String)], patches: &[Patch], section: Option<&Extension>) -> Result<Child> {
-    // Discord writes its own logs; its output stays out of cutecord's, except in tests.
-    let out = || if std::env::var_os("CUTECORD_SANDBOX").is_some() { std::process::Stdio::inherit() } else { std::process::Stdio::null() };
-    let mut child = Command::new(exe).stdout(out()).stderr(out()).args(args).envs(env.iter().cloned()).current_dir(exe.parent().context("exe has no folder")?)
-        .creation_flags(CREATE_SUSPENDED).spawn().context("starting Discord")?;
-    let h = child.as_raw_handle() as *mut c_void;
-    let r = image_base(h).and_then(|b| {
-        patches.iter().try_for_each(|p| apply(h, b, p))?;
-        match section.map(|x| extend(h, b, x)) { Some(Err(e)) if e.is::<Half>() => Err(e), Some(Err(e)) => { eprintln!("skipped: {e:#}"); Ok(()) } _ => Ok(()) }
-    }).and_then(|_| resume(child.id()));
-    if let Err(e) = r { let _ = child.kill(); return Err(e) }
-    Ok(child)
+/// A running process.
+pub struct Proc { h: *mut c_void, pub pid: u32 }
+impl Proc {
+    fn open(pid: u32) -> Result<Self> {
+        let h = unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, pid) };
+        if h.is_null() { bail!("opening process {pid} failed") }
+        Ok(Self { h, pid })
+    }
+    /// The exit code once it has ended.
+    pub fn ended(&self) -> Option<u32> { unsafe { let mut c = 0; (WaitForSingleObject(self.h, 0) == 0 && GetExitCodeProcess(self.h, &mut c) != 0).then_some(c) } }
+    pub fn kill(&self) { unsafe { TerminateProcess(self.h, 0); WaitForSingleObject(self.h, 5000); } }
+}
+impl Drop for Proc { fn drop(&mut self) { unsafe { CloseHandle(self.h); } } }
+
+pub enum Launched {
+    /// The native client, not running any code yet.
+    Client(Proc, PathBuf),
+    /// The launcher picked something cutecord isn't for (the old client), or nothing.
+    Other,
+}
+
+/// Lets Discord's own launcher pick and start the client, and catches the client before it runs. That
+/// way updates and version choice stay Discord's business.
+pub fn via_launcher(root: &Path, launcher: &Path, args: &[OsString], env: &[(String, String)]) -> Result<Launched> {
+    let mut l = Command::new(launcher).args(args).envs(env.iter().cloned()).current_dir(root).stdout(out()).stderr(out()).creation_flags(CREATE_SUSPENDED).spawn().context("starting Discord's launcher")?;
+    if let Err(e) = hold_children(l.as_raw_handle() as _, launcher).and_then(|_| resume(l.id())) { let _ = l.kill(); return Err(e) }
+    let (mut seen, t) = (HashSet::new(), Instant::now());
+    loop {
+        let done = l.try_wait()?.is_some();
+        for (pid, parent, _) in win::processes() {
+            if parent != l.id() || !seen.insert(pid) { continue }
+            let Some(exe) = win::image(pid) else { continue };
+            if win::is_client(root, &exe) { win::claim(pid); return Ok(Launched::Client(Proc::open(pid)?, exe)) }
+            if exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Discord.exe")) {
+                // The old client must not get cutecord's connection settings.
+                win::kill(pid);
+                let _ = l.kill();
+                plain(root, launcher, args)?;
+                return Ok(Launched::Other);
+            }
+            resume(pid)?;
+        }
+        if done { return Ok(Launched::Other) }
+        std::thread::sleep(Duration::from_millis(if t.elapsed().as_secs() < 5 { 5 } else { 100 }));
+    }
+}
+
+/// Discord without cutecord.
+pub fn plain(root: &Path, launcher: &Path, args: &[OsString]) -> Result<()> { Command::new(launcher).args(args).current_dir(root).spawn().context("starting Discord")?; Ok(()) }
+
+/// Makes a suspended launcher start its programs suspended: its one import for that goes through a few
+/// bytes that add CREATE_SUSPENDED to the flags.
+fn hold_children(h: *mut c_void, launcher: &Path) -> Result<()> {
+    let pe = Pe::open(launcher)?;
+    let slot = pe.import("CreateProcessW").context("the launcher doesn't import CreateProcessW")?;
+    let calls = pe.calls_through(slot)?;
+    if calls.is_empty() { bail!("the launcher never calls CreateProcessW") }
+    let base = image_base(h)?;
+    unsafe {
+        let at = near(h, base, 64).context("no free memory near the launcher")?;
+        // or dword ptr [rsp+30h], 4 / jmp [rip -> the launcher's own import]
+        let mut b = ((at as usize + 8) as u64).to_le_bytes().to_vec();
+        b.extend([0x83, 0x4c, 0x24, 0x30, 4, 0xff, 0x25]);
+        b.extend(i32::try_from((base + slot) as i64 - (at as usize + b.len() + 4) as i64)?.to_le_bytes());
+        let mut prot = 0;
+        if WriteProcessMemory(h, at, b.as_ptr() as _, b.len(), std::ptr::null_mut()) == 0 || VirtualProtectEx(h, at, b.len(), PAGE_EXECUTE_READ, &mut prot) == 0 { bail!("writing to the launcher failed") }
+        for c in calls {
+            let new = i32::try_from(at as i64 - (base + c + 4) as i64)?;
+            apply(h, base, &Patch { what: "launcher".into(), rva: c, old: pe.bytes(c, 4).context("no code")?.into(), new: new.to_le_bytes().into() })?;
+        }
+    }
+    Ok(())
+}
+
+/// Discord writes its own logs; its output stays out of cutecord's, except in tests.
+fn out() -> std::process::Stdio { if std::env::var_os("CUTECORD_SANDBOX").is_some() { std::process::Stdio::inherit() } else { std::process::Stdio::null() } }
+
+/// Without the launcher, if it changed too much.
+pub fn direct(exe: &Path, args: &[OsString], env: &[(String, String)]) -> Result<Proc> {
+    let c = Command::new(exe).stdout(out()).stderr(out()).args(args).envs(env.iter().cloned()).current_dir(exe.parent().context("exe has no folder")?).creation_flags(CREATE_SUSPENDED).spawn().context("starting Discord")?;
+    win::claim(c.id());
+    Proc::open(c.id())
+}
+
+/// Patches a client that hasn't started running, and lets it run.
+pub fn begin(p: &Proc, patches: &[Patch], section: Option<&Extension>) -> Result<()> {
+    let b = image_base(p.h)?;
+    patches.iter().try_for_each(|x| apply(p.h, b, x))?;
+    match section.map(|x| extend(p.h, b, x)) { Some(Err(e)) if e.is::<Half>() => return Err(e), Some(Err(e)) => eprintln!("skipped: {e:#}"), _ => {} }
+    resume(p.pid)
 }

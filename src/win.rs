@@ -45,10 +45,11 @@ pub fn attach_console() {
         if AttachConsole(ATTACH_PARENT_PROCESS) != 0 || !h.is_null() && h != INVALID_HANDLE_VALUE { return }
         let d = crate::settings::dir();
         let _ = std::fs::create_dir_all(&d);
-        if let Ok(f) = std::fs::File::create(d.join("cutecord.log")) { SetStdHandle(STD_ERROR_HANDLE, f.into_raw_handle()); }
+        let p = d.join("cutecord.log");
+        if std::fs::metadata(&p).is_ok_and(|m| m.len() > 512 << 10) { let _ = std::fs::remove_file(&p); }
+        if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) { SetStdHandle(STD_ERROR_HANDLE, f.into_raw_handle()); }
     }
 }
-pub fn ask(t: &str) -> bool { unsafe { MessageBoxW(std::ptr::null_mut(), wide(t).as_ptr(), wide("cutecord").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES } }
 pub fn error(t: &str) { unsafe { MessageBoxW(std::ptr::null_mut(), wide(t).as_ptr(), wide("cutecord").as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND); } }
 
 pub fn kill(pid: u32) {
@@ -58,9 +59,24 @@ pub fn kill(pid: u32) {
     }
 }
 
-/// Running native clients (`<root>\phoenix-*\Discord.exe`) of this install.
-pub fn processes_under(root: &Path) -> Vec<u32> {
-    let prefix = format!("{}\\phoenix-", root.display()).to_lowercase().replace('/', "\\");
+/// Marks a Discord process as started by cutecord, so another cutecord leaves it alone. Lasts as long as this process.
+pub fn claim(pid: u32) { unsafe { CreateEventW(std::ptr::null(), 1, 0, wide(&format!("Local\\cutecord-{pid}")).as_ptr()); } }
+pub fn claimed(pid: u32) -> bool { unsafe { let h = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(&format!("Local\\cutecord-{pid}")).as_ptr()); if h.is_null() { false } else { CloseHandle(h); true } } }
+
+/// The program a process runs.
+pub fn image(pid: u32) -> Option<std::path::PathBuf> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() { return None }
+        let (mut b, mut len) = ([0u16; 1024], 1024);
+        let ok = QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(h);
+        ok.then(|| String::from_utf16_lossy(&b[..len as usize]).into())
+    }
+}
+
+/// Every process: its id, its parent's, and its file name.
+pub fn processes() -> Vec<(u32, u32, String)> {
     let mut out = vec![];
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -70,17 +86,21 @@ pub fn processes_under(root: &Path) -> Vec<u32> {
         let mut more = Process32FirstW(snap, &mut e) != 0;
         while more {
             let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
-            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("Discord.exe") {
-                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID);
-                if !h.is_null() {
-                    let (mut b, mut len) = ([0u16; 1024], 1024);
-                    if QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut len) != 0 && String::from_utf16_lossy(&b[..len as usize]).to_lowercase().starts_with(&prefix) { out.push(e.th32ProcessID) }
-                    CloseHandle(h);
-                }
-            }
+            out.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..n])));
             more = Process32NextW(snap, &mut e) != 0;
         }
         CloseHandle(snap);
     }
     out
+}
+
+/// Whether this is a native client (`<root>\phoenix-*\Discord.exe`) of this install.
+pub fn is_client(root: &Path, exe: &Path) -> bool {
+    exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Discord.exe"))
+        && exe.display().to_string().to_lowercase().starts_with(&format!("{}\\phoenix-", root.display()).to_lowercase().replace('/', "\\"))
+}
+
+/// Running native clients (`<root>\phoenix-*\Discord.exe`) of this install.
+pub fn processes_under(root: &Path) -> Vec<u32> {
+    processes().into_iter().filter(|p| p.2.eq_ignore_ascii_case("Discord.exe") && image(p.0).is_some_and(|e| is_client(root, &e))).map(|p| p.0).collect()
 }

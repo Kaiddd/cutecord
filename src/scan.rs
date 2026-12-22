@@ -13,8 +13,8 @@ pub struct Pe { map: memmap2::Mmap, pub sections: Vec<Section>, /// The address 
 fn u16_at(d: &[u8], o: usize) -> Option<usize> { Some(u16::from_le_bytes(d.get(o..o + 2)?.try_into().ok()?) as usize) }
 fn u32_at(d: &[u8], o: usize) -> Option<usize> { Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?) as usize) }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Patch { pub what: &'static str, pub rva: usize, pub old: Vec<u8>, pub new: Vec<u8> }
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+pub struct Patch { pub what: std::borrow::Cow<'static, str>, pub rva: usize, pub old: Vec<u8>, pub new: Vec<u8> }
 
 impl Pe {
     pub fn open(path: &Path) -> Result<Self> {
@@ -43,6 +43,29 @@ impl Pe {
         let s = self.sections.iter().find(|s| s.name == name).with_context(|| format!("no {name} section"))?;
         let d = self.map.get(s.raw..s.raw + s.raw_size.min(s.vsize)).context("truncated section")?;
         Ok((s, d))
+    }
+
+    /// Where the address of an imported function is kept.
+    pub fn import(&self, name: &str) -> Option<usize> {
+        let u = |rva: usize| Some(u32::from_le_bytes(self.bytes(rva, 4)?.try_into().ok()?) as usize);
+        let pe = u32_at(&self.map, 0x3c)?;
+        let mut dll = u32_at(&self.map, pe + 24 + 120)?;
+        loop {
+            let (names, slots) = (u(dll)?, u(dll + 16)?);
+            if slots == 0 { return None }
+            for i in 0.. {
+                let e = u64::from_le_bytes(self.bytes(if names != 0 { names } else { slots } + i * 8, 8)?.try_into().ok()?);
+                if e == 0 { break }
+                if e >> 63 == 0 && self.bytes(e as usize + 2, name.len() + 1).is_some_and(|b| b[..name.len()] == *name.as_bytes() && b[name.len()] == 0) { return Some(slots + i * 8) }
+            }
+            dll += 20;
+        }
+    }
+
+    /// The displacements of every `call [rip+x]` through `slot`.
+    pub fn calls_through(&self, slot: usize) -> Result<Vec<usize>> {
+        let (s, d) = self.section(".text")?;
+        Ok(memchr::memmem::find_iter(d, &[0xff, 0x15]).filter(|&i| i + 6 <= d.len() && (s.rva + i + 6) as i64 + i32::from_le_bytes(d[i + 2..i + 6].try_into().unwrap()) as i64 == slot as i64).map(|i| s.rva + i + 2).collect())
     }
 
     pub fn find_rdata(&self, needle: &[u8]) -> Result<Vec<usize>> {
@@ -139,7 +162,7 @@ impl Pe {
     pub fn volume_patches(&self) -> Result<Vec<Patch>> {
         let new = self.find_rdata(&crate::volume::MAX.to_le_bytes())?.into_iter().find(|a| a % 4 == 0).context("volume: no constant to use")?;
         let loads = self.float_loads(crate::volume::NORMAL_MAX)?;
-        let patch = |at: usize| Patch { what: "volume limit", rva: at, old: self.bytes(at, 4).unwrap().into(), new: ((new as i64 - at as i64 - 4) as i32).to_le_bytes().into() };
+        let patch = |at: usize| Patch { what: "volume limit".into(), rva: at, old: self.bytes(at, 4).unwrap().into(), new: ((new as i64 - at as i64 - 4) as i32).to_le_bytes().into() };
         // The setters: min(200), and shortly after that a division by 100.0 (the loudness curve).
         let clamps: Vec<Patch> = loads.iter().filter(|l| self.bytes(l.1 + 4, 3).is_some_and(|b| b[..2] == [0xf3, 0x0f] && b[2] == 0x5d)
             && self.bytes(l.1 + 4, 64).is_some_and(|b| b.windows(4).enumerate().any(|(i, w)| w == [0xf2, 0x0f, 0x5e, 0x05] && {
@@ -169,7 +192,7 @@ impl Pe {
             let d = self.bytes(f, r - f).unwrap_or_default();
             // call; (nop); cmp rax, 1; jne
             for i in memchr::memmem::find_iter(d, &[0x48, 0x83, 0xf8, 0x01, 0x0f, 0x85]) {
-                if i >= 6 && (d[i - 5] == 0xe8 || d[i - 6] == 0xe8) { out.push(Patch { what: "call idle", rva: f + i + 4, old: vec![0x0f, 0x85], new: vec![0x90, 0xe9] }) }
+                if i >= 6 && (d[i - 5] == 0xe8 || d[i - 6] == 0xe8) { out.push(Patch { what: "call idle".into(), rva: f + i + 4, old: vec![0x0f, 0x85], new: vec![0x90, 0xe9] }) }
             }
         } }
         if out.len() != 1 { bail!("call idle: found {} checks", out.len()) }
@@ -183,7 +206,7 @@ impl Pe {
         let ids = [id(0x1b81be68, 0xa0c7, 0x11d3, [0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5]), id(0x5b11d51b, 0x2f4c, 0x4452, [0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0]),
             id(0xb8be4ccb, 0xcf53, 0x46ba, [0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a]), id(0x463707f8, 0xa1d0, 0x4585, [0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e])];
         let mut out = vec![];
-        for i in ids { for rva in self.find_rdata(&i)? { let mut new = i.clone(); new[8..].fill(0xcc); out.push(Patch { what: "video decoders", rva, old: i.clone(), new }) } }
+        for i in ids { for rva in self.find_rdata(&i)? { let mut new = i.clone(); new[8..].fill(0xcc); out.push(Patch { what: "video decoders".into(), rva, old: i.clone(), new }) } }
         if out.is_empty() { bail!("no video decoder ids") }
         Ok(out)
     }
@@ -204,7 +227,7 @@ impl Pe {
                     // xor r8d,r8d right before the call == `false`
                     let old = [0x45u8, 0x31, 0xc0];
                     if self.bytes(c - 3, 3) == Some(&old) {
-                        let p = Patch { what: "endpoint overrides", rva: c - 3, old: old.into(), new: vec![0x41, 0xb0, 0x01] };
+                        let p = Patch { what: "endpoint overrides".into(), rva: c - 3, old: old.into(), new: vec![0x41, 0xb0, 0x01] };
                         if !hits.contains(&p) { hits.push(p) }
                     }
                 }
@@ -225,7 +248,7 @@ impl Pe {
             let mut new = vec![b'x'; m.len()];
             let end = m.len() - b".invalid".len();
             new[end..].copy_from_slice(b".invalid");
-            Patch { what: "crash reports", rva: s.rva + m.start(), old: m.as_bytes().into(), new }
+            Patch { what: "crash reports".into(), rva: s.rva + m.start(), old: m.as_bytes().into(), new }
         }).collect();
         if out.is_empty() { bail!("no crash report address found") }
         Ok(out)
@@ -250,7 +273,7 @@ impl Pe {
             let Some(q) = fits.get(out.len() % fits.len().max(1)) else { continue };
             let mut new = q.as_bytes().to_vec();
             new.resize(text.len(), b' ');
-            out.push(Patch { what: "loading line", rva: s.rva + a, old: text.into(), new });
+            out.push(Patch { what: "loading line".into(), rva: s.rva + a, old: text.into(), new });
         }
         if out.is_empty() { bail!("no loading lines found") }
         Ok(out)
@@ -276,7 +299,7 @@ impl Pe {
         for (what, from, to) in [("test local folder", LOCAL, LOCAL_LOW), ("test roaming folder", ROAMING, INET_CACHE)] {
             let hits = self.find_rdata(&from)?;
             if hits.is_empty() { bail!("{what}: id not found") }
-            out.extend(hits.into_iter().map(|rva| Patch { what, rva, old: from.into(), new: to.into() }));
+            out.extend(hits.into_iter().map(|rva| Patch { what: what.into(), rva, old: from.into(), new: to.into() }));
         }
         Ok(out)
     }

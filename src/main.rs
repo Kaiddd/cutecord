@@ -15,7 +15,7 @@ mod win;
 
 use anyhow::{bail, Context, Result};
 use std::sync::atomic::Ordering;
-use std::{path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
+use std::{ffi::OsString, path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
 
 /// The Discord folder and the version folder it will start next.
 fn find_client(root: &Path) -> Result<PathBuf> {
@@ -64,16 +64,26 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
     bail!("DisableHardwareAcceleration: no video module found")
 }
 
-fn run(root: PathBuf, args: Vec<String>) -> Result<()> {
+/// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, report: Report, rollout: Vec<String>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
+
+fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
+    let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
+    let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {:?}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)), s.plugins, s.loading_quotes);
+    let file = settings::dir().join("found.json");
+    if let Some(f) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Found>(&b).ok()) { if f.key == key { return Ok(f) } }
+    let (patches, section, mut report) = patches(exe, s, sandbox)?;
+    let video = s.plugins.disable_hardware_acceleration.then(|| video_module(exe).map_err(|e| format!("{e:#}")));
+    if let Some(v) = &video { report.push(("DisableHardwareAcceleration".into(), v.as_ref().map(|v| v.1.len()).map_err(Clone::clone))) }
+    let rollout = scan::Pe::open(exe)?.rollout_experiments().unwrap_or_default();
+    let f = Found { key, patches, section, report, rollout, video };
+    if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
+    Ok(f)
+}
+
+fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
     let sandbox = std::env::var_os("CUTECORD_SANDBOX").is_some();
-    if !sandbox {
-        let running = win::processes_under(&root);
-        if !running.is_empty() {
-            if !win::ask("Discord is already running without cutecord. Restart it now?\n\nThis ends any call you're in.") { return Ok(()) }
-            running.iter().for_each(|p| win::kill(*p));
-            std::thread::sleep(Duration::from_millis(800));
-        }
-    }
     let rt = tokio::runtime::Runtime::new()?;
     let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
     let _rt = rt.enter();
@@ -82,51 +92,58 @@ fn run(root: PathBuf, args: Vec<String>) -> Result<()> {
     let router = proxy::router(Arc::clone(&app));
     rt.spawn(async move { axum::serve(listener, router).await });
     let env = vec![("LIBDISCORD_API_BASE".to_string(), format!("http://{base}/api/v9")), ("LIBDISCORD_GATEWAY_URL".into(), format!("ws://{base}/gw"))];
+    install::keep(root.clone());
 
-    let mut args = args;
     loop {
-        let exe = find_client(&root)?;
-        let s = app.settings.read().unwrap().clone();
+        let before = win::processes_under(&root);
+        let (p, exe) = match launch::via_launcher(&root, &install::launcher(&root)?, &args, &env) {
+            Ok(launch::Launched::Client(p, exe)) => (p, exe),
+            Ok(launch::Launched::Other) => return Ok(()),
+            Err(e) => { eprintln!("launcher: {e:#}"); let exe = find_client(&root)?; (launch::direct(&exe, &args, &env)?, exe) }
+        };
         let t = Instant::now();
-        if let Ok(n) = scan::Pe::open(&exe).and_then(|p| p.rollout_experiments()) { *app.rollout.write().unwrap() = n }
-        let (p, section, mut report) = patches(&exe, &s, sandbox)?;
-        eprintln!("{} patches found in {:?}", p.len(), t.elapsed());
-        let video = s.plugins.disable_hardware_acceleration.then(|| video_module(&exe));
-        if let Some(v) = &video { report.push(("DisableHardwareAcceleration".into(), match v { Ok(v) => Ok(v.1.len()), Err(e) => Err(format!("{e:#}")) })) }
-        *app.report.write().unwrap() = (exe.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().replace("phoenix-", "")).unwrap_or_default(), report);
-        let mut child = launch::start(&exe, &args, &env, &p, section.as_ref())?;
-        eprintln!("Discord started (pid {})", child.id());
-        app.pid.store(child.id(), Ordering::Relaxed);
-        match video { Some(Ok((dll, p))) => launch::patch_module(child.id(), dll, p), Some(Err(e)) => eprintln!("skipped: {e:#}"), None => {} }
-        ui::start(app.clone(), child.id());
+        let s = app.settings.read().unwrap().clone();
+        let f = match found(&exe, &s, sandbox).and_then(|f| { launch::begin(&p, &f.patches, f.section.as_ref())?; Ok(f) }) { Ok(f) => f, Err(e) => { p.kill(); return Err(e) } };
+        eprintln!("Discord started (pid {}), {} patches in {:?}", p.pid, f.patches.len(), t.elapsed());
+        app.pid.store(p.pid, Ordering::Relaxed);
+        if !f.rollout.is_empty() { *app.rollout.write().unwrap() = f.rollout }
+        *app.report.write().unwrap() = (exe.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().replace("phoenix-", "")).unwrap_or_default(), f.report);
+        match f.video { Some(Ok((dll, x))) => launch::patch_module(p.pid, dll, x), Some(Err(e)) => eprintln!("skipped: {e}"), None => {} }
+        ui::start(app.clone(), p.pid);
+        let mut again = false;
         let code = loop {
-            if let Some(c) = child.try_wait()? { break c }
-            if app.restart.swap(false, Ordering::Relaxed) { let _ = child.kill(); break child.wait()? }
+            if let Some(c) = p.ended() { break c }
+            if app.restart.swap(false, Ordering::Relaxed) { p.kill(); again = true; break 0 }
             std::thread::sleep(Duration::from_millis(200));
         };
         app.pid.store(0, Ordering::Relaxed);
         eprintln!("Discord exited: {code}");
-        // After an update (or "restart Discord") the client starts itself again, without cutecord.
-        // Catch that instance and start it properly.
+        args.clear();
+        if again { continue }
+        // Discord was already open, and this one only told it what to do.
+        if sandbox || !before.is_empty() { return Ok(()) }
+        // After an update (or "restart Discord") the client starts itself again. If that wasn't through
+        // cutecord, start it properly.
         let end = Instant::now() + Duration::from_secs(15);
-        let again = loop {
-            if let Some(p) = win::processes_under(&root).first().copied() { break Some(p) }
-            if Instant::now() > end || sandbox { break None }
+        let other = loop {
+            if let Some(p) = win::processes_under(&root).first().copied() { break p }
+            if Instant::now() > end { return Ok(()) }
             std::thread::sleep(Duration::from_millis(250));
         };
-        let Some(pid) = again else { return Ok(()) };
-        win::kill(pid);
+        std::thread::sleep(Duration::from_millis(500));
+        if win::claimed(other) { return Ok(()) }
+        win::kill(other);
         std::thread::sleep(Duration::from_millis(800));
-        args.clear();
     }
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    if install::stand_in() { return }
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let root = std::env::var_os("CUTECORD_DISCORD").map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Discord"));
     win::attach_console();
-    let r = match args.first().map(String::as_str) {
+    let r = match args.first().and_then(|a| a.to_str()) {
         Some("check") => find_client(&root).and_then(|e| {
             let s = settings::Settings { plugins: settings::Plugins { no_track: true, loading_quotes: true, experiments: true, ..Default::default() }, ..Default::default() };
             let (p, _, report) = patches(&e, &s, false)?;
@@ -137,8 +154,13 @@ fn main() {
             if p.len() < 3 || report.iter().any(|r| r.1.is_err()) { bail!("some patches are missing") }
             Ok(())
         }),
-        Some("install") => install::install(),
-        Some("uninstall") => install::uninstall(),
+        Some("install") => install::install(&root),
+        Some("uninstall") => install::uninstall(&root),
+        // From the stand-in. Whatever goes wrong here, the user gets Discord.
+        Some("launch") if args.len() > 1 => {
+            let (root, args) = (PathBuf::from(&args[1]), args[2..].to_vec());
+            run(root.clone(), args.clone()).or_else(|e| { eprintln!("starting Discord without cutecord: {e:#}"); launch::plain(&root, &install::launcher(&root)?, &args) })
+        }
         _ => run(root, args),
     };
     if let Err(e) = r {
