@@ -1,5 +1,5 @@
 //! ShowMeYourName, PlatformIndicators, UserVoiceShow, SortFriendRequests.
-use crate::{cave::{self, Icon}, settings::Settings, shapes, state::{Json, State, VIEW_CHANNEL}};
+use crate::{cave::{self, Icon, Room}, settings::Settings, shapes, state::{Json, State, VIEW_CHANNEL}};
 use serde_json::{json, Value};
 
 const CONNECT: u64 = 1 << 20;
@@ -114,17 +114,22 @@ pub fn locked(c: &str, st: &State) -> bool {
 }
 
 /// UserVoiceShow: what the icon of somebody in a voice channel says about it. Empty when nobody is there anymore.
-pub fn about_voice(c: &str, st: &State) -> String {
-    let mut who: Vec<_> = st.voice.iter().filter(|v| v.1 == c).map(|v| st.users.get(v.0).map_or("Unknown User", |u| u.name.as_deref().unwrap_or(&u.username))).collect();
-    if who.is_empty() { return String::new() }
-    who.sort_by_key(|n| n.to_lowercase());
-    let more = if who.len() > 13 { format!(" +{}", who.len() - 12) } else { String::new() };
-    if who.len() > 13 { who.truncate(12) }
-    let g = st.channel_guild.get(c).and_then(|g| st.guilds.get(g));
-    let raw = g.and_then(|g| g.channels.get(c));
+pub fn about_voice(c: &str, st: &State, cdn: &str) -> Room {
+    let mut who: Vec<_> = st.voice.iter().filter(|v| v.1 == c).map(|v| (st.users.get(v.0).map_or("Unknown User", |u| u.name.as_deref().unwrap_or(&u.username)), v.0)).collect();
+    if who.is_empty() { return Room::default() }
+    who.sort_by_key(|n| (n.0.to_lowercase(), n.1));
+    // Up to 13; with more, the last place says how many.
+    let all = who.len();
+    if all > 13 { who.truncate(12) }
+    let more = all - who.len();
+    let g = st.channel_guild.get(c).and_then(|g| Some((g, st.guilds.get(g)?)));
+    let raw = g.and_then(|g| g.1.channels.get(c));
     let title = if hidden(c, st) { format!("In a hidden {} channel", if raw.is_some_and(|c| c["type"] == 13) { "stage" } else { "voice" }) } else { "In Voice Chat".into() };
-    let place = raw.and_then(|r| r.s("name")).or(st.channel_names.get(c).map(String::as_str)).map(|n| match g { Some(g) => format!("\n{n} ({})", g.name), None => format!("\n{n}") });
-    format!("{title}{}\n{}{more}", place.unwrap_or_default(), who.join(", "))
+    let name = raw.and_then(|r| r.s("name")).or(st.channel_names.get(c).map(String::as_str)).map_or(String::new(), |n| match g { Some((_, g)) => format!("{n} ({})", g.name), None => n.into() });
+    let (names, rest) = (who.iter().map(|w| w.0).collect::<Vec<_>>().join(", "), if more > 0 { format!(" +{more}") } else { String::new() });
+    let text = [&title, &name, &(names + &rest)].into_iter().filter(|t| !t.is_empty()).map(String::as_str).collect::<Vec<_>>().join("\n");
+    let avatars = who.iter().map(|(_, id)| { let g = g.map_or("", |g| g.0); super::channels::small(id, g, st.member_avatars.get(&(g.to_string(), id.to_string())), st, cdn) }).collect();
+    Room { text, title, name, locked: locked(c, st), avatars, more }
 }
 
 pub fn sort_requests(d: &mut Value, s: &Settings) {
@@ -245,9 +250,13 @@ mod tests {
             st.note_voice(&json!({ "user_id": i, "channel_id": "7" }));
         }
         st.users.get_mut("2").unwrap().name = Some("Bobby".into());
-        assert_eq!(about_voice("7", &st), "In Voice Chat\nGeneral (Server)\nAlice, Bobby");
+        let about_voice = |c: &str, st: &State| about_voice(c, st, "https://cdn");
+        let room = about_voice("7", &st);
+        assert_eq!((&*room.text, &*room.title, &*room.name, room.locked, room.more), ("In Voice Chat\nGeneral (Server)\nAlice, Bobby", "In Voice Chat", "General (Server)", false, 0));
+        assert_eq!(room.avatars, ["https://cdn/embed/avatars/0.png"; 2]);
         for i in 10..22 { st.note_voice(&json!({ "user_id": i.to_string(), "channel_id": "7" })) }
-        assert!(about_voice("7", &st).ends_with("Alice, Bobby, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User +2"));
+        assert!(about_voice("7", &st).avatars.len() == 12 && about_voice("7", &st).more == 2);
+        assert!(about_voice("7", &st).text.ends_with("Alice, Bobby, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User +2"));
         for i in 10..22 { st.note_voice(&json!({ "user_id": i.to_string(), "channel_id": null })) }
         // One you can't see is only told with ShowHiddenChannels.
         st.guilds.get_mut("9").unwrap().roles.insert("9".into(), json!({ "permissions": "0" }));
@@ -255,13 +264,14 @@ mod tests {
         assert!(icons("2", &s, &st).is_empty());
         s.plugins.show_hidden_channels = true;
         assert!(!icons("2", &s, &st).is_empty() && locked("7", &st) && !locked("8", &st));
-        assert_eq!(about_voice("7", &st), "In a hidden voice channel\nGeneral (Server)\nAlice, Bobby");
+        assert!(about_voice("7", &st).locked);
+        assert_eq!(about_voice("7", &st).text, "In a hidden voice channel\nGeneral (Server)\nAlice, Bobby");
         // Somebody who moves changes both channels.
         st.rooms.clear();
         st.note_voice(&json!({ "user_id": "2", "channel_id": "8" }));
-        assert!(st.rooms.len() == 2 && about_voice("8", &st) == "In Voice Chat\nBobby");
+        assert!(st.rooms.len() == 2 && about_voice("8", &st).text == "In Voice Chat\nBobby");
         st.note_voice(&json!({ "user_id": "2", "channel_id": null }));
-        assert_eq!(about_voice("8", &st), "");
+        assert_eq!(about_voice("8", &st), Room::default());
     }
     #[test]
     fn newest_requests_first_without_moving_friends() {

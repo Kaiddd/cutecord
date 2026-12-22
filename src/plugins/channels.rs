@@ -160,11 +160,7 @@ pub fn typing(s: &Settings, st: &mut State, cdn: &str) -> Option<(Vec<Typing>, V
         // Like Discord's lists of avatars: with more than there's room for, the last place says how many.
         let few = if who.len() > 3 { 2 } else { who.len() };
         let g = st.channel_guild.get(c)?;
-        let avatars = who.iter().take(few).map(|t| match (&t.avatar, st.users.get(&t.id).and_then(|u| u.avatar.as_ref())) {
-            (Some(h), _) => format!("{cdn}/guilds/{g}/users/{}/avatars/{h}.webp?size=32", t.id),
-            (_, Some(h)) => format!("{cdn}/avatars/{}/{h}.webp?size=32", t.id),
-            _ => format!("{cdn}/embed/avatars/{}.png", (t.id.parse::<u64>().unwrap_or(0) >> 22) % 6),
-        }).collect();
+        let avatars = who.iter().take(few).map(|t| small(&t.id, g, t.avatar.as_ref(), st, cdn)).collect();
         (few > 0).then(|| Some((c.clone(), Typing { channel: c.parse().ok()?, text: who_types(&who, st), avatars, more: who.len() - few, show })))?
     }).collect();
     if dots == st.dots { return None }
@@ -257,6 +253,15 @@ pub fn page(channel: &str, s: &Settings, st: &State, day: impl Fn(u64) -> String
         about: if secret { "You don't have access, so Discord hides its name and contents.".into() } else { format!("You don't have {} this {name} channel.", if hidden { "access to" } else { "permission to connect to" }) },
         tags, connected, details: f,
     })
+}
+
+/// The address of somebody's picture where it's small. `own` is that for the server.
+pub fn small(id: &str, guild: &str, own: Option<&String>, st: &State, cdn: &str) -> String {
+    match (own, st.users.get(id).and_then(|u| u.avatar.as_ref())) {
+        (Some(h), _) => format!("{cdn}/guilds/{guild}/users/{id}/avatars/{h}.webp?size=32"),
+        (_, Some(h)) => format!("{cdn}/avatars/{id}/{h}.webp?size=32"),
+        _ => format!("{cdn}/embed/avatars/{}.png", (id.parse::<u64>().unwrap_or(0) >> 22) % 6),
+    }
 }
 
 /// What somebody in a voice channel is called there, and the address of their picture.
