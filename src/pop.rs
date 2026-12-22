@@ -19,8 +19,7 @@ pub enum Answer { No, Yes, Always }
 pub type Asker = Arc<Mutex<Option<tokio::sync::oneshot::Sender<Answer>>>>;
 #[derive(Clone)]
 pub enum Block { /// The dialog's text field.
-    Input, Heading(String), Text(String), Code(String), /// Picture and name.
-    People(Vec<(Option<usize>, String)>),
+    Input, Heading(String), Text(String), Code(String),
     /// Picture n across the dialog. / Name, value and a picture before it, three in a row. / Rows of picture, name and username.
     Banner(usize), Info(Vec<(String, String, Option<usize>)>), Users(Vec<(Option<usize>, String, String)>) }
 #[derive(Default, Clone)]
@@ -39,7 +38,8 @@ pub enum Show { Menu(Menu), NoMenu, Dialog(Dialog), Toast(String), /// A toast a
     Sorry(String), Nothing, /// How long this account has been in the voice channel, next to its name (`at`: that line, up to the buttons).
     Timer { at: RECT, name: String, since: u64 }, NoTimer,
     /// MemberCount's line on top of the member list: online, all, in voice (empty: not shown).
-    Count { at: RECT, n: [String; 3] }, NoCount }
+    Count { at: RECT, n: [String; 3] }, NoCount, /// A tooltip like Discord's, below the middle of `at`.
+    Tip { at: RECT, text: String }, NoTip }
 
 /// Shows something from any thread.
 pub fn send(app: &App, s: Show) {
@@ -48,7 +48,7 @@ pub fn send(app: &App, s: Show) {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Menu, Dialog, Toast, Timer, Count }
+enum Kind { Menu, Dialog, Toast, Timer, Count, Tip }
 struct Pop {
     app: Arc<App>, kind: Kind, hwnd: HWND, owner: HWND, d: Draw, rt: ID2D1DCRenderTarget, dc: HDC, bmp: HBITMAP, old: HGDIOBJ, w: i32, h: i32, offset: (i32, i32),
     body: Layer, foot: Layer, plain: bool, /// The menu grows upwards.
@@ -58,6 +58,8 @@ struct Pop {
     edit: Option<Edit>, pick: bool,
     /// Where Discord's menu shows its colour.
     probe: (i32, i32),
+    /// What parts of it say when they're pointed at, and the one that is.
+    tips: Vec<(RECT, String)>, tip: Option<usize>,
 }
 impl Drop for Pop { fn drop(&mut self) { unsafe { SelectObject(self.dc, self.old); let _ = DeleteObject(self.bmp.into()); let _ = DeleteDC(self.dc); } } }
 
@@ -79,7 +81,9 @@ pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
         Show::Timer { at, name, since } => timer(app, owner, at, &name, since),
         Show::NoTimer => { close(Kind::Timer); Ok(()) }
         Show::Count { at, n } => count(app, owner, at, &n),
-        Show::NoCount => { close(Kind::Count); Ok(()) }
+        Show::NoCount => { close(Kind::Count); close(Kind::Tip); Ok(()) }
+        Show::Tip { at, text } => tip(app, owner, at, &text),
+        Show::NoTip => { close(Kind::Tip); Ok(()) }
     };
     if let Err(e) = r { eprintln!("showing something failed: {e}") }
 }
@@ -89,7 +93,7 @@ fn close(k: Kind) {
     let gone: Vec<Pop> = POPS.with(|p| { let mut p = p.borrow_mut(); let (a, b) = std::mem::take(&mut *p).into_iter().partition(|x| x.kind == k); *p = b; a });
     for p in gone { unsafe { if GetForegroundWindow() == p.hwnd { let _ = SetForegroundWindow(p.owner); } let _ = DestroyWindow(p.hwnd); } }
 }
-pub fn close_all() { for k in [Kind::Menu, Kind::Dialog, Kind::Toast, Kind::Timer, Kind::Count] { close(k) } }
+pub fn close_all() { for k in [Kind::Menu, Kind::Dialog, Kind::Toast, Kind::Timer, Kind::Count, Kind::Tip] { close(k) } }
 /// Discord's window moved: a menu goes away like Discord's, the rest moves along.
 pub fn follow() {
     close(Kind::Menu);
@@ -139,7 +143,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
         let inst = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: w!("cutecord-pop"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
         let (w, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
-        let style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | if matches!(kind, Kind::Toast | Kind::Timer | Kind::Count) { WS_EX_TRANSPARENT } else { Default::default() };
+        let style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | if matches!(kind, Kind::Toast | Kind::Timer | Kind::Count | Kind::Tip) { WS_EX_TRANSPARENT } else { Default::default() };
         let hwnd = CreateWindowExW(style, w!("cutecord-pop"), w!("cutecord"), WS_POPUP, r.left, r.top, w, h, Some(owner), None, Some(inst.into()), None)?;
         let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
         let mut bits = std::ptr::null_mut();
@@ -150,7 +154,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
         let rt = d.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: dpi, dpiY: dpi, ..Default::default() })?;
         let mut o = RECT::default();
         GetWindowRect(owner, &mut o)?;
-        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0) })
+        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0), tips: vec![], tip: None })
     }
 }
 /// Puts it on the screen, instead of any other of its kind.
@@ -160,6 +164,7 @@ fn present(p: Pop) -> Result<()> {
     unsafe {
         let _ = ShowWindow(p.hwnd, SW_SHOWNOACTIVATE);
         if p.kind == Kind::Timer { SetTimer(Some(p.hwnd), 1, 250, None); }
+        if p.kind == Kind::Count { SetTimer(Some(p.hwnd), 1, 80, None); }
         // Discord's menu fades in; its colour is only right once that's over.
         if p.kind == Kind::Menu { SetTimer(Some(p.hwnd), 1, 180, None); }
         if p.kind == Kind::Toast { SetTimer(Some(p.hwnd), 1, 3000, None); }
@@ -255,17 +260,43 @@ fn count(app: &Arc<App>, owner: HWND, at: RECT, n: &[String; 3]) -> Result<()> {
     let (w, h) = ((at.right - at.left) as f32 / d.scale, (at.bottom - at.top) as f32 / d.scale);
     let mut items = vec![];
     let mut x = 0.;
+    let mut tips = vec![];
     for (t, shape, size, tint) in [(&n[0], Shape::Dot(GREEN), 18., GREEN), (&n[1], Shape::Ring(GREY), 15., GREY), (&n[2], Shape::Mic(GREY), 15., GREY)] {
         if t.is_empty() { continue }
         if x > 0. { x += 13.6 }
         items.push(item(shape, None, None, x, (h - size) / 2., size, size));
         let (l, tw, th) = d.text(t, 16., 500, 200., 1)?;
         items.push(item(Shape::Tint(tint), None, Some(l), x + size + 8., (h - th) / 2., tw, th));
+        let from = x;
         x += size + 8. + tw;
+        tips.push((from, x, match tips.len() { 0 => format!("{t} online in this channel"), 1 => format!("{t} total server members"), _ => format!("{t} members in voice") }));
     }
-    for i in &mut items { i.x += ((w - x) / 2.).max(0.) }
+    let left = ((w - x) / 2.).max(0.);
+    for i in &mut items { i.x += left }
+    let k = d.scale;
+    close(Kind::Tip);
     let mut p = open(app, owner, Kind::Count, at, d)?;
+    p.tips = tips.into_iter().map(|(a, b, t)| (RECT { left: at.left + ((left + a) * k) as i32, right: at.left + ((left + b) * k) as i32, ..at }, t)).collect();
     p.body = Layer { items, height: h, scroll: 0., x: 0., y: 0., w, view: h };
+    present(p)
+}
+
+/// The triangle on top of a tooltip, and how much is free above it.
+const ARROW: f32 = 5.;
+const ABOVE: f32 = 8.;
+fn tip(app: &Arc<App>, owner: HWND, at: RECT, t: &str) -> Result<()> {
+    let d = drawing(app, owner)?;
+    let (l, w, h) = d.text(t, 14., 500, 260., 1)?;
+    let (a, k) = (area(owner), d.scale);
+    let (pw, ph) = (w + 24., h + 16. + ARROW);
+    let middle = (at.left + at.right) / 2;
+    let edge = (8. * k) as i32;
+    let x = (middle - (pw * k) as i32 / 2).min(a.right - edge - (pw * k) as i32).max(a.left + edge);
+    let y = at.bottom + ((ABOVE - ARROW) * k) as i32;
+    let mut p = open(app, owner, Kind::Tip, RECT { left: x, top: y, right: x + (pw * k) as i32, bottom: y + (ph * k) as i32 }, d)?;
+    p.d.bg = MENU_BG.with(|b| *b.borrow());
+    p.name = (middle - x) as f32 / k;
+    p.body = Layer { items: vec![item(Shape::Text(Ink::Text), None, Some(l), 12., ARROW + 8., w, h)], height: ph, scroll: 0., x: 0., y: 0., w: pw, view: ph };
     present(p)
 }
 
@@ -353,16 +384,6 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
                         it.push(item(Shape::Text(Ink::Muted), None, Some(b), x + 52., fy + (50. - h1 - h2) / 2. + h1, cw - 70., h2));
                     }
                     y += l.len() as f32 * 50. + 12.;
-                }
-                Block::People(l) => {
-                    let fw = cw / 2.;
-                    for (i, (pic, name)) in l.iter().enumerate() {
-                        let (fx, fy) = (x + (i % 2) as f32 * fw, y + (i / 2) as f32 * 40.);
-                        it.push(item(Shape::Image(pic.unwrap_or(usize::MAX), 16.), None, None, fx, fy, 32., 32.));
-                        let (t, _, h) = d.text(name, 14., 500, fw - 52., 1)?;
-                        it.push(item(Shape::Text(Ink::Text), None, Some(t), fx + 42., fy + (32. - h) / 2., fw - 52., h));
-                    }
-                    y += l.len().div_ceil(2) as f32 * 40. + 12.;
                 }
             }
         }
@@ -467,6 +488,13 @@ impl Pop {
                 }
                 Kind::Toast => { let r = round(0.5, 0.5, w - 1., h - 1., 8.); rt.FillRoundedRectangle(&r, &brush(bg, 1.)?); rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None); }
                 Kind::Count => {}
+                Kind::Tip => {
+                    let r = round(0.5, ARROW + 0.5, w - 1., h - ARROW - 1., 8.);
+                    rt.FillRoundedRectangle(&r, &brush(bg, 1.)?);
+                    rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
+                    let m = self.name;
+                    rt.FillGeometry(&self.d.outline(&format!("M{} {}L{} 0L{} {}Z", m - ARROW, ARROW + 1., m, m + ARROW, ARROW + 1.))?, &brush(bg, 1.)?, None);
+                }
                 Kind::Timer => if let (true, Some(i)) = (self.up, self.body.items.first()) { rt.FillRectangle(&rect(i.x - 6., 0., w, h), &brush(bg, 1.)?) },
                 Kind::Dialog => {
                     rt.FillRoundedRectangle(&round(0., 0., w, h, if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush([0.; 3], if self.plain { 0.85 } else { 0.7 })?);
@@ -549,6 +577,14 @@ impl Pop {
                 return self.key(VIRTUAL_KEY(wp.0 as u16), down(VK_CONTROL), down(VK_SHIFT));
             }
             WM_TIMER if self.kind == Kind::Timer => { let _ = self.tick(); }
+            WM_TIMER if self.kind == Kind::Count => {
+                // The mouse goes through this window, so it only notices it like this.
+                let c = crate::win::cursor();
+                let at = POINT { x: c.0, y: c.1 };
+                let now = self.tips.iter().position(|(r, _)| at.x >= r.left && at.x < r.right && at.y >= r.top && at.y < r.bottom).filter(|_| unsafe { WindowFromPoint(at) } == self.owner);
+                if now != self.tip { self.tip = now; send(&self.app, now.map_or(Show::NoTip, |n| { let (at, text) = self.tips[n].clone(); Show::Tip { at, text } })) }
+                return Some(After::Handled);
+            }
             WM_TIMER if self.kind == Kind::Menu => { unsafe { let _ = KillTimer(Some(self.hwnd), 1); } self.d.bg = menu_colour(self.owner, self.probe) }
             WM_TIMER => return Some(After::Close),
             _ => return None,

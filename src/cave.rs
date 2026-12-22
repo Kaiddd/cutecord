@@ -775,6 +775,7 @@ cute_cave_server:
     mov rbx, rcx
     mov rax, [rip + D + 0xad0]
     mov rsi, [rdx + rax]
+    mov [rip + D + 0xff0], rsi
     call [rip + D + 0xac8]
     mov r10, rsi
     bts r10, 62
@@ -2300,6 +2301,13 @@ impl Table {
         self.say(w);
         self.set(id, &[Icon { name: "disc", places: SERVER, size: 18, color: 0x45a366 }, Icon { name: "ring", places: SERVER, size: 15, color: 0x80848e }], Some(id), 0);
     }
+    /// The server whose tooltip was drawn since this was asked last.
+    pub fn pointed(&self) -> Option<u64> {
+        let (at, mut id) = (self.base + CODE + 0xff0, 0u64);
+        unsafe { windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(self.process, at as _, &mut id as *mut _ as _, 8, std::ptr::null_mut()); }
+        if id != 0 { self.write(at, &[0; 8]) }
+        (id != 0).then_some(id)
+    }
     /// Notes which plugins want icons; whether that changed.
     pub fn show(&mut self, plugins: &[bool]) -> bool { let new = self.plugins != plugins; if new { self.plugins = plugins.into() } new }
     /// Whether times have letters.
@@ -2776,7 +2784,9 @@ mod tests {
         let one = [8, 7, 6, 7, 9, 7, 9, 7];
         let whole = |before: &[u64], below: &[u64]| [&[2], before, &one, &one, &[9, 7, 9, 7, 3], below, &[9, 7, 9]].concat();
         // Nothing is known about it.
+        assert_eq!(t.pointed(), None);
         assert_eq!(draw(&mut h, 0).0, [2]);
+        assert_eq!((t.pointed(), t.pointed()), (Some(id), None));
         // Not how many are online.
         t.count(id, Some((None, 1234)));
         assert_eq!(draw(&mut h, 0), (whole(&[], &[]), vec!["?".into(), "1,234".into()], None, 0));

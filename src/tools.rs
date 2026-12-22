@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::{sync::{atomic::Ordering, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Do { Raw, CopyFile, WhoReacted, SaveVoice, Edit, Highlight, Forget, ForgetAll, CopyUrl, Avatar, ServerAvatar, Decoration, Banner, ServerInfo }
+pub enum Do { Raw, CopyFile, SaveVoice, Edit, Highlight, Forget, ForgetAll, CopyUrl, Avatar, ServerAvatar, Decoration, Banner, ServerInfo }
 
 impl Do {
     /// Icon and name. Only message menus have icons in Discord.
@@ -16,7 +16,6 @@ impl Do {
         match self {
             Do::Raw => ("\u{E943}", "View Raw"),
             Do::CopyFile => ("\u{E8C8}", "Copy File Contents"),
-            Do::WhoReacted => ("\u{E76E}", "Who Reacted"),
             Do::SaveVoice => ("\u{E896}", "Download Voice Message"),
             Do::Edit => ("\u{E70F}", "Edit Locally"),
             Do::Highlight => ("\u{E7B3}", "Toggle Deleted Highlight"),
@@ -119,7 +118,18 @@ pub fn target(of: Of, nodes: &[Node], (x, y): (i32, i32), st: &State) -> Option<
         (Of::Channel, _) => {
             let row = row()?;
             let names: Vec<&str> = nodes.iter().filter(|c| c.inside(row)).map(|c| c.name.trim()).collect();
-            // Only one with a log gets an entry, so others with its name don't matter.
+            if st.dm {
+                // Groups without a name are called like who's in them.
+                let called = |c: &Value| c.s("name").filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| {
+                    let ids = c.list("recipients").iter().filter_map(|u| u.s("id")).chain(c.list("recipient_ids").iter().filter_map(Value::as_str));
+                    ids.filter_map(|i| st.users.get(i)).map(|u| u.name.clone().unwrap_or_else(|| u.username.clone())).collect::<Vec<_>>().join(", ")
+                });
+                let mut l = st.groups.iter().filter(|(_, c)| names.contains(&called(c).trim()));
+                return match (l.next(), l.next()) { (Some((i, _)), None) => Some(Target::Channel(i.clone())), _ => None };
+            }
+            // Of those with one name, the one with a log.
+            let named: Vec<&String> = st.guilds.get(&st.screen)?.channels.iter().filter(|(_, c)| c.s("name").is_some_and(|n| names.contains(&n))).map(|(i, _)| i).collect();
+            if let [one] = named[..] { return Some(Target::Channel(one.clone())) }
             let mut l = st.guilds.get(&st.screen)?.channels.iter().filter(|(i, c)| c.s("name").is_some_and(|n| names.contains(&n)) && !st.log_of(i).is_empty());
             match (l.next(), l.next()) { (Some((i, _)), None) => Some(Target::Channel(i.clone())), _ => None }
         }
@@ -144,7 +154,7 @@ pub fn most(s: &crate::settings::Settings) -> usize {
     let p = &s.plugins;
     let n = |l: &[(bool, usize)]| l.iter().filter(|e| e.0).map(|e| e.1).sum::<usize>();
     // A message has text or a voice message, hardly ever a file of each.
-    let message = n(&[(p.copy_file_contents || p.voice_download, 1), (p.who_reacted, 1), (p.view_raw, 1), (p.edit_messages, 1), (p.message_logger, 1), (s.red_deletes(), 1)]);
+    let message = n(&[(p.copy_file_contents || p.voice_download, 1), (p.view_raw, 1), (p.edit_messages, 1), (p.message_logger, 1), (s.red_deletes(), 1)]);
     let user = n(&[(p.view_icons, 4), (p.copy_user_urls, 1), (p.view_raw, 1)]);
     message.max(user).max(n(&[(p.server_info, 1), (p.view_icons, 2), (p.view_raw, 1)]))
 }
@@ -156,15 +166,15 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
     let list = match t {
         Target::Message { id, .. } => {
             let Some(m) = st.messages.get(id).map(|c| &c.msg) else { return vec![] };
-            vec![(p.copy_file_contents && text_file(m).is_some(), Do::CopyFile), (p.voice_download && app.voice.load(Ordering::Relaxed) == 0 && voice_file(m).is_some(), Do::SaveVoice), (p.who_reacted && app.reacted.lock().unwrap().at == 0 && !m.list("reactions").is_empty(), Do::WhoReacted),
+            vec![(p.copy_file_contents && text_file(m).is_some(), Do::CopyFile), (p.voice_download && app.voice.load(Ordering::Relaxed) == 0 && voice_file(m).is_some(), Do::SaveVoice),
                 (p.view_raw && s.raw_in_message_menu, Do::Raw), (p.edit_messages && m["author"].s("id") != Some(&st.me) && !st.local.contains_key(id), Do::Edit),
                 (st.red && s.red_deletes() && st.deleted.contains_key(id), Do::Highlight), (st.has_history(id), Do::Forget)]
         }
         Target::User(id) => {
             let u = st.users.get(id);
-            vec![(p.view_icons && u.is_some_and(|u| u.avatar.is_some()), Do::Avatar), (p.view_icons && st.server_avatar(id).is_some(), Do::ServerAvatar), (p.view_icons, Do::Banner), (p.view_icons && u.is_some_and(|u| u.decoration.is_some()), Do::Decoration), (p.copy_user_urls, Do::CopyUrl), (p.view_raw, Do::Raw)]
+            vec![(p.view_icons && u.is_some(), Do::Avatar), (p.view_icons && st.server_avatar(id).is_some(), Do::ServerAvatar), (p.view_icons && u.is_some_and(|u| u.decoration.is_some()), Do::Decoration), (p.view_icons && st.banners.contains_key(id), Do::Banner), (p.copy_user_urls, Do::CopyUrl), (p.view_raw && st.raw_users.contains_key(id), Do::Raw)]
         }
-        Target::Channel(id) => vec![(p.message_logger && !st.log_of(id).is_empty(), Do::ForgetAll)],
+        Target::Channel(id) => vec![(p.view_icons && st.groups.contains_key(id), Do::Avatar), (p.message_logger && !st.log_of(id).is_empty(), Do::ForgetAll), (p.view_raw && channel(&st, id).is_some(), Do::Raw)],
         Target::Guild(id) => {
             let Some(g) = st.guilds.get(id) else { return vec![] };
             vec![(p.server_info, Do::ServerInfo), (p.view_icons && g.icon.is_some(), Do::Avatar), (p.view_icons && g.banner.is_some(), Do::Banner), (p.view_raw, Do::Raw)]
@@ -172,8 +182,15 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
     };
     list.into_iter().filter(|e| e.0).map(|e| e.1).collect()
 }
-/// Servers have an icon, not an avatar.
-pub fn name(d: Do, t: &Target) -> &'static str { if d == Do::Avatar && matches!(t, Target::Guild(_)) { "View Icon" } else { d.label().1 } }
+/// A channel as Discord described it, if it's certain that it's this one: menus only tell a name.
+fn channel<'a>(st: &'a State, id: &str) -> Option<&'a Value> {
+    if let Some(g) = st.groups.get(id) { return Some(g) }
+    let all = &st.guilds.get(st.channel_guild.get(id)?)?.channels;
+    let c = all.get(id)?;
+    (all.values().filter(|x| x.s("name") == c.s("name")).count() == 1).then_some(c)
+}
+/// Servers and groups have an icon, not an avatar.
+pub fn name(d: Do, t: &Target) -> &'static str { if d == Do::Avatar && matches!(t, Target::Guild(_) | Target::Channel(_)) { "View Icon" } else { d.label().1 } }
 
 pub fn start(app: &Arc<App>, d: Do, t: Target) {
     let app = app.clone();
@@ -184,17 +201,15 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
     let say = |t: &str| Show::Sorry(t.into());
     match (d, t) {
         (Do::Raw, Target::Message { id, .. }) => match app.st().messages.get(id).map(|c| c.msg.clone()) { Some(m) => raw(m.clone(), "Message", m.s("content"), &app.s()), None => say("This message isn't loaded anymore") },
-        (Do::Raw, Target::User(id)) => match profile(app, id).await { Some(p) => raw(p, "User", None, &app.s()), None => say("Discord didn't return this user") },
-        (Do::Raw, Target::Guild(id)) => match app.lookup_json(&format!("/guilds/{id}?with_counts=true")).await { Some(g) => raw(g, "Guild", None, &app.s()), None => say("Discord didn't return this server") },
+        (Do::Raw, Target::User(id)) => match app.st().raw_users.get(id).and_then(|u| serde_json::from_str(u).ok()) { Some(u) => raw(u, "User", None, &app.s()), None => say("This user isn't loaded") },
+        (Do::Raw, Target::Guild(id)) => match app.st().guilds.get(id).map(|g| g.raw.clone()) { Some(g) => raw(g, "Guild", None, &app.s()), None => say("This server isn't loaded") },
+        (Do::Raw, Target::Channel(id)) => match channel(&app.st(), id).cloned() { Some(c) => raw(c, "Channel", None, &app.s()), None => say("This channel isn't loaded") },
         (Do::CopyUrl, Target::User(id)) => { crate::win::copy(&format!("<https://discord.com/users/{id}>")); Show::Toast("Copied user URL to clipboard!".into()) }
-        (Do::Avatar, Target::User(id)) => { let h = app.st().users.get(id).and_then(|u| u.avatar.clone()); image(app, h.map(|h| ("avatars", id.clone(), h))).await }
+        (Do::Avatar, Target::User(id)) => { let h = app.st().users.get(id).and_then(|u| u.avatar.clone()); image(app, Some(match h { Some(h) => ("avatars", id.clone(), h), None => ("embed", "avatars".into(), plain(id)) })).await }
+        (Do::Avatar, Target::Channel(id)) => { let h = app.st().groups.get(id).and_then(|g| g.s("icon")).map(str::to_string); image(app, Some(match h { Some(h) => ("channel-icons", id.clone(), h), None => ("embed", "avatars".into(), plain(id)) })).await }
         (Do::ServerAvatar, Target::User(id)) => { let h = app.st().server_avatar(id); image(app, h.map(|(g, h)| ("guilds", format!("{g}/users/{id}/avatars"), h))).await }
         (Do::Decoration, Target::User(id)) => { let h = app.st().users.get(id).and_then(|u| u.decoration.clone()); image(app, h.map(|h| ("avatar-decoration-presets", String::new(), h))).await }
-        (Do::Banner, Target::User(id)) => match profile(app, id).await.as_ref().map(|p| p.get("user").and_then(|u| u.s("banner"))) {
-            Some(Some(h)) => image(app, Some(("banners", id.clone(), h.into()))).await,
-            Some(None) => say("This user has no banner"),
-            None => say("Discord didn't return this user"),
-        },
+        (Do::Banner, Target::User(id)) => { let h = app.st().banners.get(id).cloned(); image(app, h.map(|h| ("banners", id.clone(), h))).await }
         (Do::Avatar, Target::Guild(id)) => { let h = app.st().guilds.get(id).and_then(|g| g.icon.clone()); image(app, h.map(|h| ("icons", id.clone(), h))).await }
         (Do::Banner, Target::Guild(id)) => { let h = app.st().guilds.get(id).and_then(|g| g.banner.clone()); image(app, h.map(|h| ("banners", id.clone(), h))).await }
         (Do::ServerInfo, Target::Guild(id)) => crate::server::info(app, id).await,
@@ -209,19 +224,15 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
         (Do::Highlight, Target::Message { channel, id }) => { app.toggle_highlight(channel, id); Show::Nothing }
         (Do::Forget, Target::Message { channel, id }) => { app.forget_message(channel, id); Show::Nothing }
         (Do::ForgetAll, Target::Channel(id)) => { app.forget_channel(id); Show::Nothing }
-        (_, Target::Message { channel, id }) => {
+        (_, Target::Message { id, .. }) => {
             let Some(m) = app.st().messages.get(id).map(|c| c.msg.clone()) else { return say("This message isn't loaded anymore") };
-            match d { Do::CopyFile => told(copy_file(app, &m).await), Do::SaveVoice => told(save_voice(app, &m).await), Do::WhoReacted => who_reacted(app, channel, id, &m).await, _ => Show::Nothing }
+            match d { Do::CopyFile => told(copy_file(app, &m).await), Do::SaveVoice => told(save_voice(app, &m).await), _ => Show::Nothing }
         }
         _ => Show::Nothing,
     }
 }
 
 pub fn told(r: Result<String, String>) -> Show { match r { Ok(t) => Show::Toast(t), Err(t) => Show::Sorry(t) } }
-
-async fn profile(app: &App, id: &str) -> Option<Value> {
-    match app.lookup_json(&format!("/users/{id}/profile?with_mutual_guilds=false")).await { Some(p) => Some(p), None => app.lookup_json(&format!("/users/{id}")).await }
-}
 
 fn sorted(v: Value) -> Value {
     match v {
@@ -264,13 +275,16 @@ pub async fn picture(app: &App, url: &str, max: u32) -> Option<Picture> {
     tokio::task::spawn_blocking(move || Picture::decode(&b, max).ok()).await.ok()?
 }
 
+/// The picture of somebody without one.
+fn plain(id: &str) -> String { ((id.parse::<u64>().unwrap_or(0) >> 22) % 6).to_string() }
+
 /// (kind, owner, hash)
 async fn image(app: &App, i: Option<(&str, String, String)>) -> Show {
     let Some((kind, id, h)) = i else { return Show::Sorry("There is no image".into()) };
     let base = if id.is_empty() { format!("{}/{kind}/{h}", app.cdn) } else { format!("{}/{kind}/{id}/{h}", app.cdn) };
     let s = app.s();
     // Animated pictures (their names start with a_) only move as webp or gif.
-    let link = |size: u32| if id.is_empty() { format!("{base}.png?size={size}") } else if h.starts_with("a_") { format!("{base}.webp?size={size}&animated=true") } else { format!("{base}.{}?size={size}", if matches!(s.icon_format.as_str(), "png" | "jpg") { &s.icon_format } else { "webp" }) };
+    let link = |size: u32| if kind == "embed" { format!("{base}.png") } else if id.is_empty() { format!("{base}.png?size={size}") } else if h.starts_with("a_") { format!("{base}.webp?size={size}&animated=true") } else { format!("{base}.{}?size={size}", if matches!(s.icon_format.as_str(), "png" | "jpg") { &s.icon_format } else { "webp" }) };
     // Shown here as png, which Windows always reads. Decorations only exist as png.
     match picture(app, &format!("{base}.png?size={}", s.icon_size.clamp(16, 4096)), 1024).await {
         Some(p) => Show::Dialog(Dialog { plain: true, pictures: vec![p], buttons: vec![("Open in Browser".into(), Press::Open(link(4096)))], ..Default::default() }),
@@ -312,39 +326,6 @@ async fn save_voice(app: &App, m: &Value) -> Result<String, String> {
     let name = format!("voice-message-{id}.ogg");
     std::fs::write(std::path::Path::new(&home).join("Downloads").join(&name), b).map_err(|e| format!("Couldn't save it: {e}"))?;
     Ok(format!("Saved {name} to Downloads"))
-}
-
-async fn who_reacted(app: &App, ch: &str, id: &str, m: &Value) -> Show {
-    // The cached message can be older than its reactions.
-    let fresh = app.lookup_json(&format!("/channels/{ch}/messages?limit=1&around={id}")).await;
-    let list = fresh.as_ref().and_then(|v| v.as_array()?.iter().find(|x| x.s("id") == Some(id))).unwrap_or(m).list("reactions").to_vec();
-    if list.is_empty() { return Show::Sorry("Nobody has reacted".into()) }
-    let mut d = Dialog { title: "Reactions".into(), width: 480., ..Default::default() };
-    for r in list.iter().take(8) {
-        let (e, eid) = (r["emoji"].s("name").unwrap_or("?"), r["emoji"].s("id"));
-        let path: String = match eid { Some(i) => format!("{e}:{i}"), None => e.into() };
-        let enc: String = path.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-        let users = app.lookup_json(&format!("/channels/{ch}/messages/{id}/reactions/{enc}?limit=50")).await.unwrap_or_default();
-        let who: Vec<(String, String)> = {
-            let mut st = app.st();
-            users.as_array().into_iter().flatten().filter_map(|u| {
-                st.note_user(u);
-                let i = u.s("id")?;
-                Some((u.s("global_name").or(u.s("username"))?.to_string(), match u.s("avatar") {
-                    Some(h) => format!("{}/avatars/{i}/{h}.png?size=64", app.cdn),
-                    None => format!("{}/embed/avatars/{}.png", app.cdn, (i.parse::<u64>().unwrap_or(0) >> 22) % 6),
-                }))
-            }).collect()
-        };
-        let pics = futures_util::future::join_all(who.iter().map(|w| picture(app, &w.1, 64))).await;
-        let count = r["count"].as_u64().unwrap_or(who.len() as u64);
-        d.blocks.push(Block::Heading(if eid.is_some() { format!(":{e}: · {count}") } else { format!("{e} · {count}") }));
-        let mut people = vec![];
-        for ((n, _), p) in who.into_iter().zip(pics) { people.push((p.map(|p| { d.pictures.push(p); d.pictures.len() - 1 }), n)) }
-        d.blocks.push(Block::People(people));
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    Show::Dialog(d)
 }
 
 #[cfg(test)]
@@ -417,7 +398,28 @@ mod tests {
         assert_eq!(target(Of::Channel, &list, (50, 10), &st), None);
         st.edits.insert("77".into(), vec!["before".into()]);
         assert_eq!(target(Of::Channel, &list, (50, 10), &st), Some(Target::Channel("5".into())));
-        assert_eq!(target(Of::Channel, &list, (50, 40), &st), None);
+        assert_eq!(target(Of::Channel, &list, (50, 40), &st), Some(Target::Channel("7".into())));
+        // Which one of two with the same name it is isn't certain enough to show what's in it.
+        for (c, g) in [("5", "9"), ("6", "9"), ("7", "9")] { st.channel_guild.insert(c.into(), g.into()); }
+        assert!(channel(&st, "5").is_none() && channel(&st, "7").is_some());
+        // Groups: by their name, or by who's in them.
+        st.dm = true;
+        st.users.insert("4".into(), User { username: "eve".into(), name: Some("Eve".into()), ..Default::default() });
+        st.groups.insert("70".into(), json!({ "id": "70", "type": 3, "name": "", "recipient_ids": ["2", "4"] }));
+        st.groups.insert("71".into(), json!({ "id": "71", "type": 3, "name": "general" }));
+        let list = vec![n(Role::Row, "", "", 0, 0, 200, 30), n(Role::Text, "", "Bobby, Eve", 30, 5, 80, 20), n(Role::Row, "", "", 0, 30, 200, 30), n(Role::Text, "", "general", 30, 35, 80, 20)];
+        assert_eq!([10, 40].map(|y| target(Of::Channel, &list, (50, y), &st)), ["70", "71"].map(|i| Some(Target::Channel(i.into()))));
+        assert_eq!(name(Do::Avatar, &Target::Channel("70".into())), "View Icon");
+    }
+    #[test]
+    fn raw_data_is_what_discord_said() {
+        let mut st = State::default();
+        st.note_user(&json!({ "id": "2", "username": "bob", "bot": false, "avatar": "a" }));
+        st.note_user(&json!({ "id": "2", "username": "bob", "avatar": "b" }));
+        assert_eq!(serde_json::from_str::<Value>(&st.raw_users["2"]).unwrap(), json!({ "id": "2", "username": "bob", "bot": false, "avatar": "b" }));
+        st.note_guild(&json!({ "id": "9", "member_count": 5, "channels": [{ "id": "1" }], "properties": { "name": "S", "features": ["X"] } }));
+        st.note_guild(&json!({ "id": "9", "name": "T" }));
+        assert_eq!(st.guilds["9"].raw, json!({ "id": "9", "member_count": 5, "name": "T", "features": ["X"] }));
     }
     #[test]
     fn avatars_of_one_server() {

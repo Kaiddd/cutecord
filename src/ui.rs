@@ -372,6 +372,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
+            if front { app.check_tooltip() }
             if front || shown.is_some() { timer.check(app, tree, shown.is_some() || menus.shown.is_some()); count.check(app, hwnd, tree, shown.is_some(), Instant::now() < until) }
             if !(shown.is_some() || menus.shown.is_some() || Instant::now() < until) { continue }
             let t = if IsIconic(hwnd).as_bool() { None } else { tree() };

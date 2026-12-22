@@ -178,7 +178,7 @@ impl Draw {
     }
 
     /// An SVG path made of absolute M, L, H, V, C and Z.
-    fn outline(&self, path: &str) -> Result<ID2D1PathGeometry> {
+    pub fn outline(&self, path: &str) -> Result<ID2D1PathGeometry> {
         unsafe {
             let g = self.d2.CreatePathGeometry()?;
             let s = g.Open()?;

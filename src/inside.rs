@@ -42,6 +42,7 @@ pub const LOCAL: usize = 2;
 
 pub const QUEUE: usize = 1024;
 pub const FEW: usize = 8;
+pub const ZEROS: usize = 40;
 const OWN: usize = 2;
 const FUTURES: usize = 48;
 pub const SLOTS: usize = 2 + OWN + FUTURES;
@@ -85,6 +86,8 @@ pub struct Room {
     pub queued: A, pub taken: A, pub queue: [[A; 3]; QUEUE], fed: [A; 2],
     /// Commands for the connection.
     pub commands: A, pub commands_taken: A, pub command: [[A; 12]; FEW],
+    /// What to say instead of a command (address, length; 0: the command itself), and that for the one Discord has now.
+    pub instead: [[A; 2]; FEW], swap: [A; 2],
     /// Requests to make: number, method, address, length.
     pub wants: A, pub wants_taken: A, pub want: [[A; 4]; FEW],
     /// A request to copy, and what it was made with.
@@ -274,6 +277,11 @@ pub unsafe extern "win64" fn cc_outgoing(out: usize, session: usize, text: *mut 
     let op = t.strip_prefix(b"{\"op\":").map_or(0, |t| t.iter().take_while(|c| c.is_ascii_digit()).take(4).fold(0, |n, c| n * 10 + (c - b'0') as u32));
     // A session begins, or goes on.
     if matches!(op, 2 | 6) { r.hold.store(1, SeqCst) }
+    // A command that only stands for something else has a number that starts with many zeros.
+    if op == 8 && r.swap[1].load(Relaxed) != 0 && t.windows(ZEROS).any(|w| w.iter().all(|c| *c == b'0')) {
+        let n = r.swap[1].swap(0, Relaxed);
+        if n <= len { copy(r.swap[0].load(Relaxed), at, n); (*text)[2] = n }
+    }
     let s = &r.slots[1];
     if matches!(op, 2 | 6 | 14 | 36 | 37) && s.answer_now(r, OUTGOING, [at, len]) {
         let n = s.text[1].load(Relaxed);
@@ -309,6 +317,7 @@ pub unsafe extern "win64" fn cc_wait(out: P, on: *const *const u16, cx: usize) -
         if r.commands.load(Acquire) != n {
             put(out, 0, 2);
             for (i, v) in r.command[n % FEW].iter().enumerate() { put(out, 8 + i * 8, v.load(Relaxed)) }
+            for i in 0..2 { r.swap[i].store(r.instead[n % FEW][i].load(Relaxed), Relaxed) }
             r.commands_taken.store(n + 1, Release);
             return out as usize;
         }
