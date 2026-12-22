@@ -1,6 +1,6 @@
 //! Has Discord's launcher start the client suspended, applies the verified patches in memory, and resumes it.
 //! The client's files are never modified, so Discord's updater and code signature are unaffected.
-use crate::{scan::{Patch, Pe}, sidebar::Extension, win};
+use crate::{cave::{Cave, Table}, scan::{Patch, Pe}, sidebar::Extension, win};
 use anyhow::{bail, Context, Result};
 use std::{collections::HashSet, ffi::{c_void, OsString}, os::windows::{io::AsRawHandle, process::CommandExt}, path::{Path, PathBuf}, process::Command, time::{Duration, Instant}};
 use windows_sys::Win32::{
@@ -64,10 +64,25 @@ fn extend(h: *mut c_void, base: usize, x: &Extension) -> Result<()> {
         patches.iter().try_for_each(|p| apply(h, base, p)).map_err(|e| e.context(Half))
     }
 }
+/// Puts the code for icons next to names near Discord's. Like `extend`, it's all or nothing.
+fn dig(h: *mut c_void, base: usize, x: &Cave) -> Result<Table> {
+    unsafe {
+        let at = near(h, base, Cave::LEN).context("icons next to names: no free memory near Discord's code")?;
+        let (b, patches) = x.place(base, at as usize)?;
+        for p in &patches {
+            let mut cur = vec![0u8; p.old.len()];
+            if ReadProcessMemory(h, (base + p.rva) as _, cur.as_mut_ptr() as _, cur.len(), std::ptr::null_mut()) == 0 || cur != p.old { bail!("icons next to names: memory doesn't match the file") }
+        }
+        let mut prot = 0;
+        if WriteProcessMemory(h, at, b.as_ptr() as _, b.len(), std::ptr::null_mut()) == 0 || VirtualProtectEx(h, at, Cave::CODE, PAGE_EXECUTE_READ, &mut prot) == 0 { bail!("icons next to names: writing the code failed") }
+        patches.iter().try_for_each(|p| apply(h, base, p)).map_err(|e| e.context(Half))?;
+        Ok(Table::new(h, at as usize, x))
+    }
+}
 /// Some of the section's patches are in and some aren't: Discord must not run like that.
 #[derive(Debug)]
 struct Half;
-impl std::fmt::Display for Half { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("settings section: only partly written") } }
+impl std::fmt::Display for Half { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("only partly written") } }
 
 /// The patches belong to a DLL that Discord loads later: wait for it, then apply them.
 pub fn patch_module(pid: u32, dll: String, patches: Vec<Patch>) {
@@ -203,9 +218,11 @@ pub fn direct(exe: &Path, args: &[OsString], env: &[(String, String)]) -> Result
 }
 
 /// Patches a client that hasn't started running, and lets it run.
-pub fn begin(p: &Proc, patches: &[Patch], section: Option<&Extension>) -> Result<()> {
+pub fn begin(p: &Proc, patches: &[Patch], section: Option<&Extension>, cave: Option<&Cave>) -> Result<Option<Table>> {
     let b = image_base(p.h)?;
     patches.iter().try_for_each(|x| apply(p.h, b, x))?;
     match section.map(|x| extend(p.h, b, x)) { Some(Err(e)) if e.is::<Half>() => return Err(e), Some(Err(e)) => eprintln!("skipped: {e:#}"), _ => {} }
-    resume(p.pid)
+    let table = match cave.map(|x| dig(p.h, b, x)) { Some(Err(e)) if e.is::<Half>() => return Err(e), Some(Err(e)) => { eprintln!("skipped: {e:#}"); None } Some(Ok(t)) => Some(t), None => None };
+    resume(p.pid)?;
+    Ok(table)
 }

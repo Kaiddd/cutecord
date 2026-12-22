@@ -49,7 +49,7 @@ pub fn iso_from_secs(s: u64) -> String {
 }
 
 #[derive(Default, Clone)]
-pub struct User { pub username: String, pub name: Option<String>, pub avatar: Option<String>, pub decoration: Option<String> }
+pub struct User { pub bot: bool, pub username: String, pub name: Option<String>, pub avatar: Option<String>, pub decoration: Option<String> }
 
 #[derive(Default)]
 pub struct Guild {
@@ -112,13 +112,18 @@ pub struct State {
     pub channel_names: HashMap<String, String>,
     pub hidden: HashSet<String>,
     pub voice: HashMap<String, String>,
+    /// Who in voice is deafened (true) or only muted (false).
+    pub silent: HashMap<String, bool>,
     /// When this account joined the voice channel it's in, in seconds.
     pub joined: Option<u64>,
     /// The channel on screen, as far as known.
     pub open: Option<String>,
     /// The server whose member list the client asked for last.
     pub subscribed: Option<String>,
-    pub presences: HashMap<(String, String), Value>,
+    /// On which devices somebody is, with the status of each.
+    pub devices: HashMap<String, Value>,
+    /// Whose icons may have to change.
+    pub changed: HashSet<String>,
     pub emojis: HashMap<String, String>,
     pub messages: HashMap<String, Cached>,
     pub order: VecDeque<String>,
@@ -143,6 +148,7 @@ impl State {
             let e = self.users.entry(id.into()).or_default();
             e.username = name.into();
             // Partial users leave things out; that isn't the same as not having them.
+            if let Some(b) = u.get("bot") { e.bot = *b == true }
             if let Some(v) = u.get("global_name") { e.name = v.as_str().map(Into::into) }
             if let Some(v) = u.get("avatar") { e.avatar = v.as_str().map(Into::into) }
             if let Some(v) = u.get("avatar_decoration_data") { e.decoration = v.s("asset").map(Into::into) }
@@ -226,6 +232,9 @@ impl State {
             let at = v.get("connected_at").and_then(Value::as_u64).map(|t| if t > 100_000_000_000 { t / 1000 } else { t });
             self.joined = v.s("channel_id").map(|_| at.unwrap_or_else(now_secs));
         }
+        self.changed.insert(u.into());
+        let on = |k: &[&str]| k.iter().any(|k| v[*k] == true);
+        if on(&["deaf", "self_deaf"]) { self.silent.insert(u.into(), true); } else if on(&["mute", "self_mute"]) { self.silent.insert(u.into(), false); } else { self.silent.remove(u); }
         match v.s("channel_id") { Some(c) => { self.voice.insert(u.into(), c.into()); } None => { self.voice.remove(u); } }
     }
 }

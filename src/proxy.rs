@@ -34,6 +34,8 @@ pub struct App {
     pub started: RwLock<Option<Settings>>,
     /// Discord's own font files, from the installed client.
     pub fonts: RwLock<Vec<Vec<u8>>>,
+    /// The icons next to names, in Discord's memory.
+    pub icons: Mutex<Option<crate::cave::Table>>,
     /// Where Discord's pictures are.
     pub cdn: String,
     api: String,
@@ -51,7 +53,7 @@ impl App {
         Ok(Arc::new(Self {
             up: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), fonts: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.
@@ -62,6 +64,16 @@ impl App {
     pub fn st(&self) -> MutexGuard<'_, State> { self.st.lock().unwrap_or_else(|e| e.into_inner()) }
     fn emit(&self, v: Value) { self.clients.lock().unwrap().retain(|_, c| c.send(v.clone()).is_ok()) }
     fn emit_all(&self, v: impl IntoIterator<Item = Value>) { v.into_iter().for_each(|x| self.emit(x)) }
+
+    /// Tells Discord about icons that changed, before it hears why and draws the row again.
+    pub fn show_icons(&self, s: &Settings) {
+        let mut t = self.icons.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(t) = t.as_mut() else { return };
+        let mut st = self.st();
+        // Switching a plugin changes everyone's.
+        if t.show(&[s.plugins.platform_indicators, s.plugins.user_voice_show]) { let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).cloned().collect(); st.changed.extend(all); }
+        for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { t.set(n, &people::icons(&id, s, &st)) } }
+    }
 
     /// Whether a message is a real one that can be replied to or edited.
     pub fn is_mine(&self, id: &str) -> bool { let st = self.st(); st.messages.get(id).and_then(|m| m.msg["author"].s("id")) == Some(&st.me) }
@@ -294,7 +306,7 @@ async fn api_response(app: &App, s: &Settings, method: &Method, segs: &[String],
         let mut st = app.st();
         rewrite(&mut v, s, &mut st, None);
         match &segs[..] {
-            ["users", id, "profile"] => { badges::profile(&mut v, id); people::profile(&mut v, id, s, &st) }
+            ["users", id, "profile"] => badges::profile(&mut v, id),
             ["users", "@me", "settings-proto", ..] if s.plugins.volume_booster => volume::incoming(&mut v["settings"], &app.s().boosted_volumes),
             _ => {}
         }
@@ -342,7 +354,7 @@ async fn gateway(app: Shared, client: WebSocket, host: String, query: String, ua
             let codec = codec.as_mut().unwrap();
             let Some(plain) = codec.inflate(&data)? else { continue };
             let events = match serde_json::from_slice::<Value>(&plain) {
-                Ok(v) => { let s = app.s(); if matches!(v.s("t"), Some("READY" | "RESUMED")) { ready = true } let keep = v.clone(); guarded("gateway", || dispatch(&app, &s, v)).unwrap_or_else(|| vec![keep]) }
+                Ok(v) => { let s = app.s(); if matches!(v.s("t"), Some("READY" | "RESUMED")) { ready = true } let keep = v.clone(); let e = guarded("gateway", || dispatch(&app, &s, v)).unwrap_or_else(|| vec![keep]); app.show_icons(&s); e }
                 Err(_) => { send(&mut cl_tx, codec, &plain).await?; continue }
             };
             for e in events { send(&mut cl_tx, codec, e.to_string().as_bytes()).await?; }
@@ -364,7 +376,7 @@ async fn gateway(app: Shared, client: WebSocket, host: String, query: String, ua
                 _ => {}
             }
         }
-        _ = tick.tick() => { let s = app.s(); let e = channels::typing_expire(&s, &mut app.st()); app.emit_all(e) }
+        _ = tick.tick() => { let s = app.s(); app.show_icons(&s); let e = channels::typing_expire(&s, &mut app.st()); app.emit_all(e) }
     } } Ok(()) }.await;
     app.clients.lock().unwrap().remove(&id);
     r
@@ -414,6 +426,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     if s.plugins.voice_messages { if let Some(n) = app.recorder.read().unwrap().as_ref() { access::grant(d, &st.me, std::slice::from_ref(n)); } }
     if s.plugins.volume_booster { volume::incoming(&mut d["user_settings_proto"], &s.boosted_volumes) }
     people::sort_requests(d, s);
+    people::sessions(d.list("sessions"), st);
     if s.plugins.fake_nitro && st.premium == 0 { d["user"]["premium_type"] = 2.into() }
     if s.plugins.experiments { for k in ["flags", "public_flags"] { d["user"][k] = (d["user"][k].as_u64().unwrap_or(0) | 1).into() } }
 }
@@ -458,20 +471,10 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 if s.plugins.fake_nitro && st.premium == 0 { d["premium_type"] = 2.into() }
                 if s.plugins.experiments { for k in ["flags", "public_flags"] { d[k] = (d[k].as_u64().unwrap_or(0) | 1).into() } }
             }
-            "PRESENCE_UPDATE" => { let k = (gid.clone().unwrap_or_default(), d["user"].s("id").unwrap_or("").to_string()); st.presences.insert(k, d.clone()); if st.presences.len() > 50_000 { st.presences.clear() } }
-            "VOICE_STATE_UPDATE" => {
-                let u = d.s("user_id").unwrap_or("").to_string();
-                let was = st.voice.get(&u).cloned();
-                st.note_voice(d);
-                // The status line shows the voice channel, so it changes when the channel does.
-                if was != st.voice.get(&u).cloned() && s.plugins.user_voice_show {
-                    for k in [gid.clone().unwrap_or_default(), String::new()] {
-                        if let Some(mut p) = st.presences.get(&(k, u.clone())).cloned() { rewrite(&mut p, s, st, None); after.push(json!({ "op": 0, "t": "PRESENCE_UPDATE", "d": p })) }
-                    }
-                }
-            }
             "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => st.note_relation(d),
             "RELATIONSHIP_REMOVE" => if let Some(id) = d.s("id") { st.relations.remove(id); },
+            "VOICE_STATE_UPDATE" => st.note_voice(d),
+            "SESSIONS_REPLACE" => people::sessions(d.as_array().map_or(&[], |a| a), st),
             "MESSAGE_REACTION_ADD" => st.react(d, 1),
             "MESSAGE_REACTION_REMOVE" => st.react(d, -1),
             "MESSAGE_REACTION_REMOVE_ALL" | "MESSAGE_REACTION_REMOVE_EMOJI" => st.react(d, 0),

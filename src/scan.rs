@@ -121,6 +121,9 @@ impl Pe {
         Ok(out)
     }
 
+    /// Where a pattern is in the code.
+    pub fn code_matches(&self, re: &regex::bytes::Regex) -> Result<Vec<usize>> { let (s, d) = self.section(".text")?; Ok(re.find_iter(d).map(|m| s.rva + m.start()).collect()) }
+
     pub fn text_start(&self) -> Result<usize> { Ok(self.section(".text")?.0.rva) }
 
     /// Lists of icon names, each in the order of the icon numbers.
@@ -400,7 +403,7 @@ impl Pe {
     }
 
     /// The functions using a text of the client.
-    fn users_of(&self, text: &[u8]) -> Result<Vec<usize>> {
+    pub fn users_of(&self, text: &[u8]) -> Result<Vec<usize>> {
         let at = self.find_rdata(text)?;
         let mut f = self.lea_refs_any(at)?.into_iter().map(|r| self.function_start(r.0)).collect::<Result<Vec<_>>>()?;
         f.sort_unstable(); f.dedup();
