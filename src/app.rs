@@ -56,6 +56,8 @@ pub struct App {
     pub folded: Mutex<logged::Marks>,
     /// The same, for those whose pictures are grey.
     pub grey: Mutex<logged::Marks>,
+    /// FakeNitro: the emojis and stickers whose popouts say that they're fake.
+    pub fakes: Mutex<logged::Marks>,
     pub colors: Mutex<colors::Colors>,
     /// ShowMeYourName: the names Discord knows.
     pub author: Mutex<author::Names>,
@@ -120,7 +122,7 @@ impl App {
         Ok(Arc::new(Self {
             pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            servers: Default::default(), report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
+            servers: Default::default(), report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), fakes: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
@@ -201,6 +203,7 @@ impl App {
     fn on_screen(&self, g: Option<String>, st: &mut State) { st.screen = g.unwrap_or_default(); self.recolor(st) }
     fn recolor(&self, st: &mut State) {
         if !st.newly_lost.is_empty() { self.grey.lock().unwrap_or_else(|e| e.into_inner()).add(&std::mem::take(&mut st.newly_lost)) }
+        if !st.new_fakes.is_empty() { let mut f = self.fakes.lock().unwrap_or_else(|e| e.into_inner()); for id in std::mem::take(&mut st.new_fakes) { f.highlight(&id, st.fakes[&id]) } }
         self.reply.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());
         self.colors.lock().unwrap_or_else(|e| e.into_inner()).update(st);
         self.author.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());
@@ -657,7 +660,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let users = std::mem::take(&mut st.users);
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, raw_users: old.raw_users, banners: old.banners, profiles: old.profiles, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, greyed: old.greyed, texts: old.texts, lost: old.lost, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
+    *st = State { users, raw_users: old.raw_users, banners: old.banners, profiles: old.profiles, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, greyed: old.greyed, texts: old.texts, fakes: old.fakes, new_fakes: old.new_fakes, lost: old.lost, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }

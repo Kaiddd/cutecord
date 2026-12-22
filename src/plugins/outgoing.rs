@@ -145,11 +145,12 @@ pub fn unlock(v: &mut Value, s: &Settings) {
 
 /// Animated stickers come as a file with the sticker's id for a name. Only known ones, so that no other picture is taken for one.
 fn moving<'a>(a: &'a Value, known: &HashMap<String, Sticker>) -> Option<&'a str> { a.s("filename")?.strip_suffix(".gif").filter(|i| a.s("content_type") == Some("image/gif") && known.contains_key(*i)) }
-fn animated(m: &mut Value, known: &HashMap<String, Sticker>) {
+fn animated(m: &mut Value, known: &HashMap<String, Sticker>) -> Vec<String> {
     let ids: Vec<String> = m.list("attachments").iter().filter_map(|a| moving(a, known)).map(Into::into).collect();
-    if ids.is_empty() { return }
+    if ids.is_empty() { return ids }
     m["attachments"].as_array_mut().unwrap().retain(|a| moving(a, known).is_none());
-    add(m, ids.into_iter().map(|i| json!({ "name": known[&i].name, "id": i, "format_type": 2 })));
+    add(m, ids.iter().map(|i| json!({ "name": known[i].name, "id": i, "format_type": 2 })));
+    ids
 }
 fn add(m: &mut Value, stickers: impl IntoIterator<Item = Value>) {
     if !m["sticker_items"].is_array() { m["sticker_items"] = json!([]) }
@@ -184,15 +185,26 @@ fn real(c: &str, s: &Settings, st: &State) -> (String, Vec<Fake>) {
     (text, done)
 }
 
-/// Turns FakeNitro's links back into emojis and stickers, only in what this client gets to see.
-pub fn unfake(m: &mut Value, s: &Settings, st: &State) {
-    if s.fake_nitro_transform_stickers { animated(m, &st.stickers) }
+/// The same as `unfake`, and notes which emojis and stickers were real ones and which weren't.
+pub fn unfake_noted(m: &mut Value, s: &Settings, st: &mut State) {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(&format!(r"(?s){CODE}|<a?:\w+:(\d+)>")).unwrap());
+    let mut seen: Vec<String> = re.captures_iter(m.s("content").unwrap_or("")).filter_map(|c| Some(c.get(1)?.as_str().into())).collect();
+    seen.extend(m.list("sticker_items").iter().filter_map(|x| x.s("id").map(Into::into)));
+    for id in seen { st.note_fake(&id, false) }
+    for id in unfake(m, s, st) { st.note_fake(&id, true) }
+}
+/// Turns FakeNitro's links back into emojis and stickers, only in what this client gets to see. Says which.
+pub fn unfake(m: &mut Value, s: &Settings, st: &State) -> Vec<String> {
+    let mut ids = if s.fake_nitro_transform_stickers { animated(m, &st.stickers) } else { vec![] };
     let (text, done) = real(m.s("content").unwrap_or(""), s, st);
-    if done.is_empty() { return }
+    if done.is_empty() { return ids }
+    ids.extend(done.iter().map(|d| d.id.clone()));
     m["content"] = text.into();
     let gone: Vec<_> = done.iter().map(|d| format!("/{}/{}.", if d.sticker.is_some() { "stickers" } else { "emojis" }, d.id)).collect();
     if let Some(e) = m.get_mut("embeds").and_then(Value::as_array_mut) { e.retain(|e| e.s("type") != Some("image") || !e.s("url").is_some_and(|u| gone.iter().any(|d| u.contains(d)))) }
     if done.iter().any(|d| d.sticker.is_some()) { add(m, done.into_iter().filter_map(|d| d.sticker)) }
+    ids
 }
 
 /// The edit box has what `unfake` made of a message, so its links and its stickers' files go back into the edited one.
@@ -346,6 +358,23 @@ mod tests {
         assert_eq!(sent(json!(["3"]), &st), link);
         st.premium = 2;
         assert_eq!(sent(json!(["3"]), &st)["sticker_ids"], json!(["3"]));
+    }
+    #[test]
+    fn what_was_only_ever_a_link_is_known() {
+        let (s, mut st) = (Settings::default(), State::default());
+        let mut see = |m: Value| { crate::plugins::messages::incoming(&mut m.clone(), &s, &mut st); let mut l: Vec<_> = std::mem::take(&mut st.new_fakes).into_iter().map(|i| (st.fakes[&i], i)).collect(); l.sort(); l };
+        let link = |i: u32| format!("https://cdn.discordapp.com/emojis/{i}.webp?size=48&name=ok");
+        let no = |i: &str| (false, i.to_string());
+        let yes = |i: &str| (true, i.to_string());
+        assert_eq!(see(json!({ "id": "91", "channel_id": "2", "content": link(1) })), [yes("1")]);
+        assert_eq!(see(json!({ "id": "92", "channel_id": "2", "content": link(1) })), []);
+        // Real ones are only of interest once they were taken for fake ones, and stay real.
+        assert_eq!(see(json!({ "id": "93", "channel_id": "2", "content": "<:ok:3> `<:ok:1>`", "sticker_items": [{ "id": "4", "name": "x", "format_type": 1 }] })), []);
+        assert_eq!(see(json!({ "id": "94", "channel_id": "2", "content": "a <a:ok:1>" })), [no("1")]);
+        for i in [1, 3] { assert_eq!(see(json!({ "id": "95", "channel_id": "2", "content": link(i) })), []) }
+        assert_eq!(see(json!({ "id": "96", "channel_id": "2", "content": "https://media.discordapp.net/stickers/4.png?size=160&name=x" })), []);
+        // Also in forwarded ones.
+        assert_eq!(see(json!({ "id": "97", "channel_id": "2", "content": "", "message_snapshots": [{ "message": { "content": "https://media.discordapp.net/stickers/5.png?size=160&name=x" } }] })), [yes("5")]);
     }
     #[test]
     fn fake_links_look_real_again() {

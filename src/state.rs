@@ -224,6 +224,9 @@ pub struct State {
     pub lost: HashMap<String, Vec<Value>>,
     /// The ids of those the client hasn't been told about yet.
     pub newly_lost: Vec<String>,
+    /// FakeNitro: the emojis and stickers in messages by their ids, and whether they were only ever links. Then those for which that's new.
+    pub fakes: HashMap<String, bool>,
+    pub new_fakes: Vec<String>,
     /// Who is typing where, in the order they started.
     pub typing: HashMap<String, Vec<Typer>>,
     /// The channels whose rows say now that somebody is typing, and what they show.
@@ -312,6 +315,13 @@ impl State {
         ids
     }
 
+    /// An emoji or sticker in a message. Popouts only know which one it is, so one that was also seen as a real one isn't called fake.
+    pub fn note_fake(&mut self, id: &str, fake: bool) {
+        let before = self.fakes.get(id).copied();
+        if before.is_some_and(|b| b == fake || !b) { return }
+        self.fakes.insert(id.into(), fake);
+        if fake || before.is_some() { self.new_fakes.push(id.into()) }
+    }
     pub fn cache_message(&mut self, m: &Value) {
         let Some(id) = m.s("id") else { return };
         if self.deleted.contains_key(id) { return }
