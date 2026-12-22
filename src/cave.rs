@@ -10,7 +10,7 @@
 //! is, `end_of_row` in place of finishing it.
 //!
 //! Each of the two is there completely or not at all: if any part isn't found exactly as expected, it's left out.
-use crate::scan::{Patch, Pe};
+use crate::{scan::{Patch, Pe}, shapes::{self, Shapes}};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 use std::{collections::HashMap, ffi::c_void};
@@ -642,7 +642,7 @@ struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
 /// What was found in Discord: its functions by their place in the data page, plain values for there, the function
 /// that puts a child into a box (its address and first bytes), and the calls to change.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
-pub struct Cave { functions: Vec<(usize, usize)>, values: Vec<(usize, u64)>, push: Option<(usize, Vec<u8>)>, calls: Vec<Call>, numbers: HashMap<String, u16> }
+pub struct Cave { functions: Vec<(usize, usize)>, values: Vec<(usize, u64)>, push: Option<(usize, Vec<u8>)>, calls: Vec<Call>, numbers: HashMap<String, u16>, pub shapes: Option<Shapes> }
 
 const SPACING: usize = 0x60;
 /// What makes typing dots for text channels.
@@ -935,6 +935,14 @@ impl Cave {
         self.calls.push(call(pe, at, add, With::Profile, 0)?);
         Ok(())
     }
+    /// Icons that Discord doesn't have.
+    pub fn own_icons(&mut self, pe: &Pe) -> Result<()> {
+        let mut names: Vec<_> = self.numbers.iter().filter(|n| shapes::PLATFORMS.iter().all(|p| p.0 != n.0)).collect();
+        names.sort_by_key(|n| n.1);
+        let names: Vec<String> = names.into_iter().map(|n| n.0.clone()).collect();
+        self.shapes = Some(shapes::find(pe, &names)?);
+        Ok(())
+    }
     /// The names in the member list.
     pub fn names(&mut self, pe: &Pe) -> Result<()> {
         // A list with room for one 32-byte child inside: "if full, grow", then append.
@@ -950,6 +958,8 @@ impl Cave {
         let lists = pe.icon_names()?;
         let list = lists.iter().max_by_key(|a| lists.iter().filter(|b| a == b).count()).context("icons next to names: no list of icons")?;
         self.numbers = list.iter().enumerate().map(|(i, n)| (n.clone(), i as u16)).collect();
+        // The platforms are Discord's own icons, unless it takes ours.
+        for (name, like, ..) in shapes::PLATFORMS { if let Some(n) = self.numbers.get(like).copied() { self.numbers.insert(name.into(), n); } }
         self.push = Some((push, pe.bytes(push, 8).context("code")?.into()));
         self.calls.extend(names);
         Ok(())
@@ -1009,6 +1019,8 @@ pub struct Table { process: *mut c_void, base: usize, at: usize, numbers: HashMa
 unsafe impl Send for Table {}
 impl Table {
     pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![] } }
+    /// Discord took our own icons, the first with this number.
+    pub fn own_icons(&mut self, first: usize) { for (i, x) in shapes::PLATFORMS.iter().enumerate() { self.numbers.insert(x.0.into(), (first + i) as u16); } }
     /// Where an id's row is or will be: close to where its hash points, so that the code finds it.
     fn row(&mut self, id: u64) -> Option<usize> {
         if let Some(r) = self.rows.get(&id) { return Some(*r) }
@@ -1368,6 +1380,7 @@ mod tests {
         let mut c = Cave::default();
         c.tools(&pe).unwrap();
         c.names(&pe).unwrap();
+        c.own_icons(&pe).unwrap();
         c.text_rows(&pe).unwrap();
         c.dots(&pe).unwrap();
         c.text_dots(&pe).unwrap();

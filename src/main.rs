@@ -22,6 +22,7 @@ mod scan;
 mod server;
 mod since;
 mod settings;
+mod shapes;
 mod sidebar;
 mod state;
 mod tools;
@@ -71,7 +72,7 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
         if let Some((_, Err(e))) = report.last() { eprintln!("skipped: {e}") }
     }
     // Not seen working in a client yet.
-    for (what, find) in [("Typing dots in text channels", cave::Cave::text_dots as fn(&mut cave::Cave, &scan::Pe) -> Result<()>), ("Muted look of voice channels", cave::Cave::looks), ("Icons in messages", cave::Cave::messages), ("Icons in direct messages", cave::Cave::dms), ("Icons on profiles", cave::Cave::profiles)] {
+    for (what, find) in [("PlatformIndicators' icons", cave::Cave::own_icons as fn(&mut cave::Cave, &scan::Pe) -> Result<()>), ("Typing dots in text channels", cave::Cave::text_dots), ("Muted look of voice channels", cave::Cave::looks), ("Icons in messages", cave::Cave::messages), ("Icons in direct messages", cave::Cave::dms), ("Icons on profiles", cave::Cave::profiles)] {
         let r = if !safe::allowed() { Err(safe::WHY.into()) } else { find(&mut cave, &pe).map(|_| 1).map_err(|e| format!("{e:#}")) };
         if let Err(e) = &r { eprintln!("skipped: {e}") }
         report.push((what.into(), r));
@@ -317,7 +318,9 @@ mod tests {
         let mut add = |name, p: Vec<scan::Patch>| all.extend(p.iter().map(|p| (p.rva, p.old.len(), name)));
         add("section", section.unwrap().place(base, to).unwrap().1);
         add("room", room.unwrap().place(base, to, (100., 100.)).unwrap().1);
-        add("cave", cave.unwrap().place(base, to).unwrap().1);
+        let cave = cave.unwrap();
+        add("icons", cave.shapes.as_ref().unwrap().place(base, to).unwrap().1);
+        add("cave", cave.place(base, to).unwrap().1);
         for (name, find) in [("favorites", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("voice", voice::find), ("reacted", reacted::find), ("logged", logged::find), ("kept", kept::find), ("colors", colors::find), ("author", author::find), ("copy", copyfile::find), ("reply", reply::find), ("since", since::find)] {
             add(name, find(&pe).unwrap().place(base, to).unwrap().1);
         }
