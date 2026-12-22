@@ -31,7 +31,7 @@ plugins! {
     favorite_emoji_first "FavoriteEmojiFirst" ["Emotes", "Customisation"] true restart "Puts your favorite emoji first in the emoji autocomplete.";
     fix_images_quality "FixImagesQuality" ["Media", "Appearance"] true "Improves quality of images by loading them at their original resolution";
     force_owner_crown "ForceOwnerCrown" ["Roles", "Appearance", "Servers"] true restart "Force the owner crown next to usernames even if the server is large.";
-    keep_current_channel "KeepCurrentChannel" ["Utility", "Organisation"] true "Attempt to navigate to the channel you were in before loading Discord.";
+    keep_current_channel "KeepCurrentChannel" ["Utility", "Organisation"] true "Attempt to navigate to the channel you were in before switching accounts or loading Discord.";
     loading_quotes "LoadingQuotes" ["Appearance", "Fun", "Customisation"] true restart "Replace Discords loading quotes with cuter ones";
     member_count "MemberCount" ["Servers", "Utility"] true "Shows the number of online members, total members, and users in voice channels on the server — in the member list.";
     message_click_actions "MessageClickActions" ["Chat", "Shortcuts"] true "Hold Backspace and click to delete, double click to edit/reply";

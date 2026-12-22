@@ -142,12 +142,13 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
     rt.spawn(async move { axum::serve(listener, router).await });
     let env = vec![("LIBDISCORD_API_BASE".to_string(), format!("http://{base}/api/v9")), ("LIBDISCORD_GATEWAY_URL".into(), format!("ws://{base}/gw"))];
     install::keep(root.clone());
+    *app.root.write().unwrap() = root.clone();
 
     // KeepCurrentChannel: opens Discord with a link to the last channel, unless it was opened for something else.
     let last = |args: &mut Vec<OsString>| {
         if !args.is_empty() || !app.s().plugins.keep_current_channel { return }
         let Ok(t) = std::fs::read_to_string(settings::dir().join("last-channel")) else { return };
-        if let [g, c] = t.split(' ').collect::<Vec<_>>()[..] { args.extend(["--url", "--", &format!("discord://-/channels/{g}/{c}")].map(OsString::from)) }
+        if let [g, c] = t.split(' ').collect::<Vec<_>>()[..] { args.extend(proxy::channel_link(g, c)) }
     };
     last(&mut args);
     loop {
@@ -214,6 +215,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         if win::claimed(other) { return Ok(()) }
         win::kill(other);
         std::thread::sleep(Duration::from_millis(800));
+        last(&mut args);
     }
 }
 

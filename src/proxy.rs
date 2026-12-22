@@ -21,6 +21,8 @@ pub struct App {
     pub pid: AtomicU32,
     /// Set when the user asks for a restart on the settings page.
     pub restart: AtomicBool,
+    /// The Discord folder.
+    pub root: RwLock<std::path::PathBuf>,
     /// The thread that owns cutecord's windows.
     pub ui: AtomicU32,
     pub rt: tokio::runtime::Handle,
@@ -57,11 +59,22 @@ pub struct App {
 
 type Shared = Arc<App>;
 
+/// What Discord is started with to open a channel.
+pub fn channel_link(g: &str, ch: &str) -> [std::ffi::OsString; 3] { ["--url", "--", &format!("discord://-/channels/{g}/{ch}")].map(Into::into) }
+
+/// The channel to go back to after another account logged in: the one that was open, if this account has it too.
+fn kept(was: &str, d: &Value, st: &State) -> Option<(String, String)> {
+    let ch = st.open.as_deref().filter(|_| !was.is_empty() && was != st.me)?;
+    if d.list("private_channels").iter().any(|c| c.s("id") == Some(ch)) { return Some(("@me".into(), ch.into())) }
+    let g = st.channel_guild.get(ch).filter(|_| !st.hidden.contains(ch))?;
+    Some((g.clone(), ch.into()))
+}
+
 impl App {
     pub fn new(settings: Settings, port: u16) -> Result<Shared> {
         let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
         Ok(Arc::new(Self {
-            up: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
+            up: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
             report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), copied: Default::default(), logged: Default::default(), colors: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
@@ -130,6 +143,16 @@ impl App {
         self.on_screen(g.clone(), &mut st);
         drop(st);
         if self.s().plugins.keep_current_channel { let _ = std::fs::write(crate::settings::dir().join("last-channel"), format!("{} {ch}", g.as_deref().unwrap_or("@me"))); }
+    }
+
+    /// KeepCurrentChannel: opens a channel, like a link to it does.
+    fn go_to(&self, g: &str, ch: &str) {
+        let (root, link) = (self.root.read().unwrap().clone(), channel_link(g, ch));
+        self.rt.spawn(async move {
+            // Discord goes home after it switched.
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            if let Err(e) = crate::install::launcher(&root).and_then(|l| launch::plain(&root, &l, &link)) { eprintln!("KeepCurrentChannel: {e:#}") }
+        });
     }
 
     /// Shows a message as Discord has it: without its edits, or not at all if it's deleted.
@@ -527,7 +550,12 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
     {
         let d = &mut v["d"];
         match t.as_str() {
-            "READY" => { ready(app, s, d, st); if s.plugins.role_color_everywhere { colors::merged(d, st) } }
+            "READY" => {
+                let was = st.me.clone();
+                ready(app, s, d, st);
+                if s.plugins.keep_current_channel { if let Some((g, ch)) = kept(&was, d, st) { app.go_to(&g, &ch) } }
+                if s.plugins.role_color_everywhere { colors::merged(d, st) }
+            }
             "READY_SUPPLEMENTAL" => { for g in d.list("guilds") { for x in g.list("voice_states") { st.note_voice(x) } } if s.plugins.role_color_everywhere { colors::merged(d, st) } }
             "USER_SETTINGS_PROTO_UPDATE" if s.plugins.volume_booster => volume::incoming(&mut d["settings"]["proto"], &s.boosted_volumes),
             "GUILD_CREATE" => { st.note_guild(d); channels::guild(d, s, st) }
@@ -609,6 +637,18 @@ mod tests {
     fn tracking_is_recognised_under_any_version() {
         for p in ["science", "metrics/v2", "metrics", "debug-logs/x"] { assert!(is_tracking(&p.split('/').collect::<Vec<_>>()), "{p}") }
         for p in ["users/@me", "channels/1/messages", "channels/1/science"] { assert!(!is_tracking(&p.split('/').collect::<Vec<_>>()), "{p}") }
+    }
+    #[test]
+    fn another_account_keeps_the_channel_if_it_has_it() {
+        let d = json!({ "private_channels": [{ "id": "7" }] });
+        let mut st = State { me: "2".into(), ..Default::default() };
+        for (c, g) in [("5", "9"), ("6", "9")] { st.channel_guild.insert(c.into(), g.into()); }
+        st.hidden.insert("6".into());
+        let mut at = |was: &str, open: Option<&str>| { st.open = open.map(Into::into); kept(was, &d, &st).map(|(g, c)| format!("{g}/{c}")) };
+        assert_eq!((at("1", Some("5")), at("1", Some("7"))), (Some("9/5".into()), Some("@me/7".into())));
+        // The same account again, the first one, and channels it can't see.
+        assert_eq!([at("2", Some("5")), at("", Some("5")), at("1", None), at("1", Some("6")), at("1", Some("8"))], [const { None }; 5]);
+        assert_eq!(channel_link("9", "5")[2], "discord://-/channels/9/5");
     }
     #[test]
     fn only_badge_events_pass() {
