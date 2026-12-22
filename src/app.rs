@@ -142,9 +142,13 @@ impl App {
         if let Some((who, e)) = channels::typing(s, &mut st, &self.cdn) { t.typing(&who); events.extend(e) }
     }
 
-    /// Whether a message is a real one that can be replied to or edited.
     pub fn is_mine(&self, id: &str) -> bool { let st = self.st(); st.messages.get(id).and_then(|m| m.msg["author"].s("id")) == Some(&st.me) }
-    pub fn can_answer(&self, ch: &str, id: &str) -> bool { let st = self.st(); st.can(ch, SEND_MESSAGES) && !st.local.contains_key(id) && !st.deleted.contains_key(id) }
+    /// Whether a message is a real one that can be replied to or edited: not what only you can see, nor what Discord writes about a channel.
+    pub fn can_answer(&self, ch: &str, id: &str) -> bool {
+        let st = self.st();
+        let plain = st.messages.get(id).is_none_or(|m| bits(m.msg.get("flags")) & 64 == 0 && !matches!(m.msg["type"].as_u64(), Some(1..=6 | 12..=18 | 21 | 22)));
+        plain && st.can(ch, SEND_MESSAGES) && !st.local.contains_key(id) && !st.deleted.contains_key(id)
+    }
 
     /// MessageClickActions: only messages you may delete, exactly like Discord's own button.
     pub fn delete_message(self: &Arc<Self>, ch: &str, id: &str) {
@@ -155,7 +159,8 @@ impl App {
                 drop(st);
                 return self.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } }));
             }
-            let mine = st.messages.get(id).is_some_and(|m| m.msg["author"].s("id") == Some(&st.me));
+            // Also what an app of yours said when you used it.
+            let mine = st.messages.get(id).is_some_and(|m| [&m.msg["author"]["id"], &m.msg["interaction_metadata"]["authorizing_integration_owners"]["1"]].iter().any(|i| i.as_str() == Some(&st.me)));
             let manage = g.as_ref().and_then(|g| Some((g, st.guilds.get(g)?))).is_some_and(|(id, g)| g.channels.get(ch).is_some_and(|c| g.permissions(id, &st.me, c) & 1 << 13 != 0));
             if !mine && !manage { return }
         }
@@ -677,6 +682,28 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn clicks_answer_and_delete_what_vencord_does() {
+        let app = App::new(quiet()).unwrap();
+        let asked = Arc::new(Mutex::new(vec![]));
+        let log = asked.clone();
+        *app.discord.lock().unwrap() = Some(Box::new(move |how, at| { log.lock().unwrap().push(format!("{how} {at}")); (204, Value::Null) }));
+        {
+            let mut st = app.st();
+            st.me = "5".into();
+            for (id, who, kind, flags, by) in [("1", "5", 0, 0, ""), ("2", "6", 19, 0, ""), ("3", "6", 6, 0, ""), ("4", "6", 20, 64, "5"), ("7", "6", 20, 0, "5"), ("8", "6", 20, 0, "6")] {
+                st.cache_message(&json!({ "id": id, "channel_id": "9", "type": kind, "flags": flags, "author": { "id": who }, "interaction_metadata": { "authorizing_integration_owners": { "1": by } } }));
+            }
+        }
+        assert_eq!(["1", "2", "3", "4", "7", "8"].map(|i| app.can_answer("9", i)), [true, true, false, false, true, true]);
+        for i in ["1", "2", "7", "8"] { app.delete_message("9", i) }
+        // Requests keep a distance.
+        for _ in 0..40 { tokio::time::sleep(Duration::from_millis(50)).await; if asked.lock().unwrap().len() > 1 { break } }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut asked = asked.lock().unwrap().clone();
+        asked.sort();
+        assert_eq!(asked, ["DELETE /channels/9/messages/1", "DELETE /channels/9/messages/7"]);
+    }
     use super::*;
     #[test]
     fn tracking_is_recognised_under_any_version() {
