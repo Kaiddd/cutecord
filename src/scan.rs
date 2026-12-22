@@ -457,6 +457,27 @@ impl Pe {
         Ok(vec![Patch { what: "owner crown".into(), rva: at + 32, old: vec![0x74], new: vec![0xeb] }])
     }
 
+    /// The one place with this code, and what replaces its `old` bytes at `from`.
+    fn one(&self, what: &'static str, code: &str, from: usize, old: &[u8], new: &[u8]) -> Result<Vec<Patch>> {
+        let v = self.code_matches(&regex::bytes::Regex::new(code)?)?;
+        let [at] = v[..] else { bail!("{what}: found {} checks", v.len()) };
+        if self.bytes(at + from, old.len()) != Some(old) { bail!("{what}: other code") }
+        Ok(vec![Patch { what: what.into(), rva: at + from, old: old.into(), new: new.into() }])
+    }
+    /// ShowHiddenThings, timeout icons in chat: the end of "timed out until, if you may time them out", which
+    /// asks for MODERATE_MEMBERS (`missing == -1; sete al`). The answer is always yes.
+    pub fn timeout_patch(&self) -> Result<Vec<Patch>> {
+        self.one("timeout icons", r"(?s-u)\x49\xb8\x00\x00\x00\x00\x00\x01\x00\x00.{9}\xe8....\x48\x89\xc1\x31\xc0\x48\x83\xf9\xff\x0f\x94\xc0\xeb\x02\x31\xc0", 33, &[0x0f, 0x94, 0xc0], &[0xb0, 1, 0x90])
+    }
+    /// ShowHiddenThings, paused invites in the server list: only shown with MANAGE_GUILD (`test al, 0x20; jne`).
+    pub fn invites_paused_patch(&self) -> Result<Vec<Patch>> {
+        self.one("paused invites", r"(?s-u)\x41\xb1\x01\xe8....\xa8\x20\x75.\x31\xc0\x0f\x28", 10, &[0x75], &[0xeb])
+    }
+    /// ShowHiddenThings, "Open in Mod View": the function that asks for one of the permissions it takes.
+    pub fn mod_view_patch(&self) -> Result<Vec<Patch>> {
+        self.one("mod view", r"(?s-u)\x48\xb9\x2e\x00\x00\x18\x00\x01\x00\x00\x48\x85\xc8\x0f\x95\xc0\x48\x83\xc4.\xc3", 13, &[0x0f, 0x95, 0xc0], &[0xb0, 1, 0x90])
+    }
+
     /// NoUnblockToJump: the code that jumps to a message asks "is the author blocked", then either opens
     /// "Unblock to jump" or goes on. Make it always go on.
     pub fn unblock_to_jump_patch(&self) -> Result<Vec<Patch>> {

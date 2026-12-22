@@ -46,7 +46,7 @@ plugins! {
     platform_indicators "PlatformIndicators" ["Appearance"] true "Adds platform indicators (Desktop, Mobile, Web...) to users";
     server_info "ServerInfo" ["Servers", "Utility"] true "Allows you to view info about a server";
     show_hidden_channels "ShowHiddenChannels" ["Servers", "Utility"] true "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings.";
-    show_hidden_things "ShowHiddenThings" ["Servers", "Utility"] true "Displays hidden & moderator-only things regardless of permissions: who is timed out.";
+    show_hidden_things "ShowHiddenThings" ["Servers", "Utility"] true restart "Displays various hidden & moderator-only things regardless of permissions.";
     show_me_your_name "ShowMeYourName" ["Appearance", "Customisation"] true "Display usernames next to nicks, or no nicks at all";
     sort_friend_requests "SortFriendRequests" ["Friends", "Organisation"] true "Sorts friend requests by date of receipt";
     text_replace "TextReplace" ["Chat", "Customisation", "Utility"] true "Replace text in your messages.";
@@ -123,6 +123,9 @@ pub const OPTIONS: &[Opt] = &[
     opt("name_format", "show_me_your_name", "Mode", Kind::Choice(&[("{nick} ({username})", "Nickname (Username)"), ("{username} ({nick})", "Username (Nickname)"), ("{username}", "Username only")]), "How to display usernames and nicks"),
     opt("channel_filter", "show_hidden_channels", "Channel Filter", Kind::Choice(&[("all", "All hidden channels"), ("voice", "Only voice and stage channels"), ("voice_with_users", "Only voice and stage channels with users connected")]), "Which hidden channels to show. Other hidden channels only show their name and topic if Discord didn't hide them, but in voice channels you can still see who's connected."),
     opt("show_mode", "show_hidden_channels", "Show Mode", Kind::Choice(&[("lock", "Plain style with Lock Icon instead"), ("eye", "Muted style with hidden eye icon on the right")]), "The mode used to display hidden channels."),
+    opt("show_timeouts", "show_hidden_things", "Show Timeouts", Kind::Switch, "Show member timeout icons in chat."),
+    opt("show_invites_paused", "show_hidden_things", "Show Invites Paused", Kind::Switch, "Show the invites paused tooltip in the server list."),
+    opt("show_mod_view", "show_hidden_things", "Show Mod View", Kind::Switch, "Show the member mod view context menu item in all servers."),
     opt("text_replace", "text_replace", "Rules", Kind::Rules, "Find, what to put instead, and the text a message must contain for the rule to apply (optional)"),
     opt("raw_in_message_menu", "view_raw", "Message Context Menu", Kind::Switch, "Show in message context menu"),
     opt("raw_sort", "view_raw", "Sort Keys", Kind::Switch, "Alphabetically sort the keys of the raw data."),
@@ -157,6 +160,9 @@ pub struct Settings {
     pub typing_by_blocked_users: bool,
     pub original_images_in_chat: bool,
     pub voice_activity: bool,
+    pub show_timeouts: bool,
+    pub show_invites_paused: bool,
+    pub show_mod_view: bool,
     pub delete_style: String,
     pub log_deletes: bool,
     pub log_edits: bool,
@@ -209,7 +215,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, delete_style: "text".into(), log_deletes: true, log_edits: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
+            plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "text".into(), log_deletes: true, log_edits: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
             channel_filter: "all".into(), show_mode: "lock".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
@@ -264,7 +270,8 @@ impl Settings {
     pub fn at_start(&self) -> String {
         let p = &self.plugins;
         let q = p.loading_quotes.then_some((self.loading_preset_quotes, self.loading_discord_quotes, &self.loading_quotes));
-        format!("{q:?} {:?} {:?}", p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier))
+        format!("{q:?} {:?} {:?} {:?}", p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier),
+            p.show_hidden_things.then_some((self.show_timeouts, self.show_invites_paused, self.show_mod_view)))
     }
     /// Replaces everything with a file made by Export.
     pub fn import(text: &str) -> anyhow::Result<Self> {

@@ -66,7 +66,7 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     let cave = (cave.changes() > 0).then_some(cave);
     let mut add = |id: &str, r: &dyn Fn() -> Result<Vec<scan::Patch>>| if s.plugins.get(id) == Some(true) {
         let name = settings::info(id).map_or(id, |p| p.name).to_string();
-        match r() { Ok(x) => { report.push((name, Ok(x.len()))); p.extend(x) } Err(e) => { eprintln!("skipped: {e:#}"); report.push((name, Err(format!("{e:#}")))) } }
+        match r() { Ok(x) => { match report.last_mut() { Some((n, Ok(c))) if *n == name => *c += x.len(), _ => report.push((name, Ok(x.len()))) } p.extend(x) } Err(e) => { eprintln!("skipped: {e:#}"); report.push((name, Err(format!("{e:#}")))) } }
     };
     add("volume_booster", &|| pe.volume_patches(s.volume_multiplier));
     add("disable_call_idle", &|| pe.call_idle_patch());
@@ -74,6 +74,9 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     add("no_f1", &|| pe.f1_patch());
     add("permission_free_will", &|| pe.permission_patches(s.free_will_lockout, s.free_will_onboarding));
     add("force_owner_crown", &|| pe.crown_patch());
+    if s.show_timeouts { add("show_hidden_things", &|| pe.timeout_patch()) }
+    if s.show_invites_paused { add("show_hidden_things", &|| pe.invites_paused_patch()) }
+    if s.show_mod_view { add("show_hidden_things", &|| pe.mod_view_patch()) }
     add("color_sighted", &|| pe.status_patches());
     add("no_onboarding_delay", &|| pe.onboarding_patch());
     add("no_track", &|| pe.crash_report_patches());
@@ -208,7 +211,7 @@ fn main() {
     win::attach_console();
     let r = match args.first().and_then(|a| a.to_str()) {
         Some("check") => find_client(&root).and_then(|e| {
-            let s = settings::Settings { plugins: settings::Plugins { no_track: true, loading_quotes: true, experiments: true, no_unblock_to_jump: true, permission_free_will: true, force_owner_crown: true, color_sighted: true, no_onboarding_delay: true, ..Default::default() }, ..Default::default() };
+            let s = settings::Settings { plugins: settings::Plugins { no_track: true, loading_quotes: true, experiments: true, no_unblock_to_jump: true, permission_free_will: true, force_owner_crown: true, show_hidden_things: true, color_sighted: true, no_onboarding_delay: true, ..Default::default() }, ..Default::default() };
             let (p, .., report) = patches(&e, &s, false)?;
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
