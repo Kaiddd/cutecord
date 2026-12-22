@@ -45,6 +45,17 @@ pub fn names(v: &mut Value, s: &Settings, st: &State) {
     }
 }
 
+/// Remembers under which names people are shown, after `names` had its say.
+pub fn seen(v: &Value, st: &mut State) {
+    let id = |v: &Value| v.s("id").map(str::to_string);
+    let mut note = |n: Option<&str>, i: Option<String>| if let (Some(n), Some(i)) = (n.filter(|n| !n.is_empty()), i) { st.note_shown(n, &i) };
+    if let Some(u) = v.s("username") { note(v.s("global_name").filter(|n| !n.is_empty()).or(Some(u)), id(v)) }
+    let who = v.get("author").and_then(id).or(v.get("user").and_then(id)).or(v.s("user_id").map(Into::into)).or(v.s("username").and_then(|_| id(v)));
+    note(v.s("nick"), who.clone());
+    note(v.get("member").and_then(|m| m.s("nick")), who.clone());
+    note(v.s("nickname"), who.or_else(|| id(v)));
+}
+
 fn platforms(cs: &Value) -> String {
     [("desktop", "🖥️"), ("web", "🌐"), ("mobile", "📱"), ("embedded", "🎮"), ("vr", "🥽")].iter()
         .filter(|(k, _)| cs.s(k).is_some_and(|x| x != "offline")).map(|(_, e)| *e).collect()

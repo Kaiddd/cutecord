@@ -2,13 +2,16 @@
 mod codec;
 mod install;
 mod launch;
+mod draw;
 mod page;
+mod pop;
 mod plugins;
 mod proxy;
 mod scan;
 mod settings;
 mod sidebar;
 mod state;
+mod tools;
 mod ui;
 mod volume;
 mod win;

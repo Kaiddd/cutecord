@@ -41,7 +41,7 @@ pub fn iso_from_secs(s: u64) -> String {
 }
 
 #[derive(Default, Clone)]
-pub struct User { pub username: String }
+pub struct User { pub username: String, pub name: Option<String>, pub avatar: Option<String>, pub decoration: Option<String> }
 
 #[derive(Default)]
 pub struct Guild {
@@ -90,6 +90,8 @@ pub struct State {
     /// The account's real Nitro level, before FakeNitro changes what the client sees.
     pub premium: u64,
     pub users: HashMap<String, User>,
+    /// Names as the client shows them, and whose they are.
+    pub shown: HashMap<String, Vec<String>>,
     pub guilds: HashMap<String, Guild>,
     pub channel_guild: HashMap<String, String>,
     pub channel_names: HashMap<String, String>,
@@ -117,8 +119,29 @@ const MAX_MESSAGES: usize = 20_000;
 impl State {
     pub fn note_user(&mut self, u: &Value) {
         if let (Some(id), Some(name)) = (u.s("id"), u.s("username")) {
-            self.users.insert(id.into(), User { username: name.into() });
+            let e = self.users.entry(id.into()).or_default();
+            e.username = name.into();
+            // Partial users leave things out; that isn't the same as not having them.
+            if let Some(v) = u.get("global_name") { e.name = v.as_str().map(Into::into) }
+            if let Some(v) = u.get("avatar") { e.avatar = v.as_str().map(Into::into) }
+            if let Some(v) = u.get("avatar_decoration_data") { e.decoration = v.s("asset").map(Into::into) }
         }
+    }
+
+    /// Remembers that somebody is shown under this name.
+    pub fn note_shown(&mut self, name: &str, id: &str) {
+        let e = self.shown.entry(name.trim().into()).or_default();
+        if !e.iter().any(|x| x == id) { e.push(id.into()) }
+    }
+    /// Keeps a cached message's reactions current. `by` is 1 or -1; 0 removes the emoji, or all of them without one.
+    pub fn react(&mut self, d: &Value, by: i64) {
+        let Some(m) = d.s("message_id").and_then(|i| self.messages.get_mut(i)) else { return };
+        if !m.msg["reactions"].is_array() { m.msg["reactions"] = json!([]) }
+        let l = m.msg["reactions"].as_array_mut().unwrap();
+        let e = &d["emoji"];
+        if by == 0 { if e.is_object() { l.retain(|r| !same_emoji(&r["emoji"], e)) } else { l.clear() } return }
+        match l.iter_mut().find(|r| same_emoji(&r["emoji"], e)) { Some(r) => r["count"] = (r["count"].as_i64().unwrap_or(0) + by).into(), None if by > 0 => l.push(json!({ "emoji": e, "count": 1 })), None => {} }
+        l.retain(|r| r["count"].as_i64().unwrap_or(0) > 0);
     }
 
     pub fn cache_message(&mut self, m: &Value) {
@@ -171,6 +194,8 @@ impl State {
         match v.s("channel_id") { Some(c) => { self.voice.insert(u.into(), c.into()); } None => { self.voice.remove(u); } }
     }
 }
+
+fn same_emoji(a: &Value, b: &Value) -> bool { a.s("id") == b.s("id") && (a.s("id").is_some() || a.s("name") == b.s("name")) }
 
 pub fn role_ids(m: &Value) -> Vec<String> { m.list("roles").iter().filter_map(|r| r.as_str().map(Into::into)).collect() }
 

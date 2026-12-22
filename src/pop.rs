@@ -1,0 +1,379 @@
+//! What cutecord shows on top of Discord: more entries for an open context menu, dialogs, and toasts.
+//!
+//! Discord draws its menu; the entries continue it in the same colours and sizes. The windows belong to
+//! Discord's and never take the keyboard from it, except for an open dialog.
+use crate::{draw::*, proxy::App, tools::{self, Do, Target}};
+use std::{cell::RefCell, sync::{atomic::Ordering, Arc}};
+use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Gdi::*},
+    System::LibraryLoader::GetModuleHandleW, UI::{Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
+
+/// Thread message: a boxed `Show`.
+pub const SHOW: u32 = WM_APP + 40;
+
+pub enum Press { Copy(String), Open(String) }
+pub enum Block { Heading(String), Text(String), Code(String), Fields(Vec<(String, String)>), /// Picture and name.
+    People(Vec<(Option<usize>, String)>) }
+#[derive(Default)]
+pub struct Dialog {
+    pub title: String, pub width: f32, pub blocks: Vec<Block>, pub buttons: Vec<(String, Press)>, pub pictures: Vec<Picture>,
+    /// Only the first picture, without a box around it. / The first picture goes next to the title.
+    pub plain: bool, pub badge: bool,
+}
+/// `at`: Discord's menu on the screen.
+pub struct Menu { pub at: RECT, pub icons: bool, pub target: Target, pub entries: Vec<Do> }
+pub enum Show { Menu(Menu), NoMenu, Dialog(Dialog), Toast(String), /// A toast about something that didn't work.
+    Sorry(String), Nothing }
+
+/// Shows something from any thread.
+pub fn send(app: &App, s: Show) {
+    let p = Box::into_raw(Box::new(s));
+    if unsafe { PostThreadMessageW(app.ui.load(Ordering::Relaxed), SHOW, WPARAM(0), LPARAM(p as isize)) }.is_err() { drop(unsafe { Box::from_raw(p) }) }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind { Menu, Dialog, Toast }
+struct Pop {
+    app: Arc<App>, kind: Kind, hwnd: HWND, owner: HWND, d: Draw, rt: ID2D1DCRenderTarget, dc: HDC, bmp: HBITMAP, old: HGDIOBJ, w: i32, h: i32, offset: (i32, i32),
+    body: Layer, foot: Layer, plain: bool, /// The menu grows upwards.
+    up: bool, hover: Option<Act>, drag: Option<(f32, f32)>, target: Option<Target>, press: Vec<Press>,
+}
+impl Drop for Pop { fn drop(&mut self) { unsafe { SelectObject(self.dc, self.old); let _ = DeleteObject(self.bmp.into()); let _ = DeleteDC(self.dc); } } }
+
+thread_local! {
+    static POPS: RefCell<Vec<Pop>> = const { RefCell::new(vec![]) };
+    /// The page behind Discord's menu, for its colour.
+    static MENU_BG: RefCell<[f32; 3]> = const { RefCell::new([40. / 255., 40. / 255., 45. / 255.]) };
+}
+
+/// Called on the thread that owns the windows, with what `send` sent.
+pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
+    let r = match *unsafe { Box::from_raw(l.0 as *mut Show) } {
+        Show::Menu(m) => menu(app, owner, m),
+        Show::NoMenu => { close(Kind::Menu); Ok(()) }
+        Show::Dialog(d) => dialog(app, owner, d),
+        Show::Toast(t) => toast(app, owner, &t, DONE),
+        Show::Sorry(t) => toast(app, owner, &t, INFO),
+        Show::Nothing => Ok(()),
+    };
+    if let Err(e) = r { eprintln!("showing something failed: {e}") }
+}
+
+fn close(k: Kind) {
+    // Dropped after the borrow ends: destroying a window sends it messages.
+    let gone: Vec<Pop> = POPS.with(|p| { let mut p = p.borrow_mut(); let (a, b) = std::mem::take(&mut *p).into_iter().partition(|x| x.kind == k); *p = b; a });
+    for p in gone { unsafe { if GetForegroundWindow() == p.hwnd { let _ = SetForegroundWindow(p.owner); } let _ = DestroyWindow(p.hwnd); } }
+}
+pub fn close_all() { for k in [Kind::Menu, Kind::Dialog, Kind::Toast] { close(k) } }
+/// Discord's window moved: a menu goes away like Discord's, the rest moves along.
+pub fn follow() {
+    close(Kind::Menu);
+    POPS.with(|p| for p in p.borrow().iter() { unsafe {
+        let mut o = RECT::default();
+        if GetWindowRect(p.owner, &mut o).is_ok() { let _ = SetWindowPos(p.hwnd, None, o.left + p.offset.0, o.top + p.offset.1, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE); }
+    } });
+}
+
+/// Discord's window without its frame, on the screen.
+fn area(owner: HWND) -> RECT {
+    unsafe {
+        let (mut r, mut p) = (RECT::default(), POINT::default());
+        let _ = GetClientRect(owner, &mut r);
+        let _ = ClientToScreen(owner, &mut p);
+        RECT { left: p.x, top: p.y, right: p.x + r.right, bottom: p.y + r.bottom }
+    }
+}
+
+/// A new, still invisible window.
+fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop> {
+    unsafe {
+        let inst = GetModuleHandleW(None)?;
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: w!("cutecord-pop"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+        let (w, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
+        let style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | if kind == Kind::Toast { WS_EX_TRANSPARENT } else { Default::default() };
+        let hwnd = CreateWindowExW(style, w!("cutecord-pop"), w!("cutecord"), WS_POPUP, r.left, r.top, w, h, Some(owner), None, Some(inst.into()), None)?;
+        let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        let bmp = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0)?;
+        let dc = CreateCompatibleDC(None);
+        let old = SelectObject(dc, bmp.into());
+        let dpi = 96. * d.scale;
+        let rt = d.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: dpi, dpiY: dpi, ..Default::default() })?;
+        let mut o = RECT::default();
+        GetWindowRect(owner, &mut o)?;
+        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, hover: None, drag: None, target: None, press: vec![] })
+    }
+}
+/// Puts it on the screen, instead of any other of its kind.
+fn present(p: Pop) -> Result<()> {
+    p.draw()?;
+    close(p.kind);
+    unsafe {
+        let _ = ShowWindow(p.hwnd, SW_SHOWNOACTIVATE);
+        if p.kind == Kind::Toast { SetTimer(Some(p.hwnd), 1, 3000, None); }
+        if p.kind == Kind::Dialog && std::env::var_os("CUTECORD_SANDBOX").is_none() { let _ = SetForegroundWindow(p.hwnd); }
+    }
+    POPS.with(|l| l.borrow_mut().push(p));
+    Ok(())
+}
+fn drawing(app: &App, owner: HWND) -> Result<Draw> {
+    let mut d = Draw::new(&app.fonts.read().unwrap())?;
+    d.scale = unsafe { GetDpiForWindow(owner) } as f32 / 96.;
+    Ok(d)
+}
+fn item(shape: Shape, act: Option<Act>, l: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>, x: f32, y: f32, w: f32, h: f32) -> Item { Item { shape, act, layout: l, x, y, w, h, dim: false } }
+
+/// Where the entries go: under Discord's menu, above it, or next to it where neither has room.
+fn place(m: RECT, high: i32, over: i32, room: RECT) -> (RECT, bool) {
+    let below = RECT { left: m.left, top: m.bottom - over, right: m.right, bottom: m.bottom - over + high };
+    let above = RECT { left: m.left, top: m.top + over - high, right: m.right, bottom: m.top + over };
+    if below.bottom <= room.bottom { (below, false) } else if above.top >= room.top { (above, true) } else {
+        let w = m.right - m.left;
+        let left = if m.right + w <= room.right { m.right - 1 } else { m.left - w + 1 };
+        (RECT { left, top: m.bottom - high, right: left + w, bottom: m.bottom }, false)
+    }
+}
+
+fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
+    let mut d = drawing(app, owner)?;
+    // Its border and padding. The entries start where Discord's last one ends, and cover its rounded end.
+    const EDGE: f32 = 9.;
+    const GAP: f32 = 17.;
+    let (row, k) = (if m.icons { 36. } else { 34. }, d.scale);
+    let w = (m.at.right - m.at.left) as f32 / k;
+    let h = EDGE + GAP + row * m.entries.len() as f32;
+    let mut room = area(owner);
+    unsafe { let mut i = MONITORINFO { cbSize: 40, ..Default::default() }; if GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut i).as_bool() { room.bottom = room.bottom.min(i.rcWork.bottom); room.top = room.top.max(i.rcWork.top) } }
+    let (r, up) = place(m.at, (h * k).round() as i32, (EDGE * k).round() as i32, room);
+    d.bg = MENU_BG.with(|b| {
+        unsafe {
+            if GetForegroundWindow() == owner {
+                let dc = GetDC(None);
+                let c = GetPixel(dc, m.at.left + (4. * k) as i32, (m.at.top + m.at.bottom) / 2).0;
+                ReleaseDC(None, dc);
+                if c != CLR_INVALID { *b.borrow_mut() = [c & 255, c >> 8 & 255, c >> 16 & 255].map(|x| x as f32 / 255.) }
+            }
+        }
+        *b.borrow()
+    });
+    let mut items = vec![];
+    let start = if up { EDGE } else { GAP };
+    items.push(item(Shape::Line, None, None, EDGE, if up { h - 9. } else { 8. }, w - 2. * EDGE, 1.));
+    for (n, e) in m.entries.iter().enumerate() {
+        let y = start + n as f32 * row;
+        items.push(item(Shape::Entry(false), Some(Act::Tool(*e)), None, EDGE, y, w - 2. * EDGE, row));
+        let left = if m.icons { 45. } else { 17. };
+        let (t, _, th) = d.text(tools::name(*e, &m.target), 14., 500, w - left - EDGE, 1)?;
+        items.push(item(Shape::Text(Ink::Text), None, Some(t), left, y + (row - th) / 2., w - left - EDGE, th));
+        if m.icons { let (t, ..) = d.text(e.label().0, -17., 400, 24., 1)?; let mut i = item(Shape::Icon, None, Some(t), 15., y + (row - 24.) / 2., 24., 24.); i.dim = true; items.push(i) }
+    }
+    let mut p = open(app, owner, Kind::Menu, r, d)?;
+    p.body = Layer { items, height: h, scroll: 0., x: 0., y: 0., w, view: h };
+    (p.up, p.target) = (up, Some(m.target));
+    present(p)
+}
+
+fn toast(app: &Arc<App>, owner: HWND, t: &str, icon: &str) -> Result<()> {
+    let d = drawing(app, owner)?;
+    let (l, w, h) = d.text(t, 16., 500, 520., 1)?;
+    let (icon, ..) = d.text(icon, -16., 400, 20., 1)?;
+    let (a, k) = (area(owner), d.scale);
+    let (pw, ph) = (w.min(520.) + 28. + 32., 44.);
+    let (x, y) = ((a.left + a.right - (pw * k) as i32) / 2, a.top + (56. * k) as i32);
+    let mut p = open(app, owner, Kind::Toast, RECT { left: x, top: y, right: x + (pw * k) as i32, bottom: y + (ph * k) as i32 }, d)?;
+    p.d.bg = MENU_BG.with(|b| *b.borrow());
+    p.body = Layer { items: vec![item(Shape::Icon, None, Some(icon), 14., 12., 20., 20.), item(Shape::Text(Ink::Text), None, Some(l), 42., (ph - h) / 2., w, h)], height: ph, scroll: 0., x: 0., y: 0., w: pw, view: ph };
+    present(p)
+}
+
+fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
+    let mut d = drawing(app, owner)?;
+    d.bg = MENU_BG.with(|b| *b.borrow());
+    let (a, k) = (area(owner), d.scale);
+    let (aw, ah) = ((a.right - a.left) as f32 / k, (a.bottom - a.top) as f32 / k);
+    let (mut body, mut foot) = (Layer::default(), Layer::default());
+    if c.plain {
+        let Some(p) = c.pictures.first() else { return Ok(()) };
+        // Small pictures are enlarged a little, big ones fit the window.
+        let (pw, ph) = (p.w as f32, p.h as f32);
+        let s = (aw * 0.8 / pw).min((ah - 140.) / ph).min((512. / pw.max(ph)).max(1.));
+        let (w, h) = (pw * s, ph * s);
+        let (t, tw, th) = d.text(&c.buttons[0].0, 14., 500, 300., 1)?;
+        body = Layer { items: vec![item(Shape::Image(0, 8.), None, None, 0., 0., w, h), item(Shape::Text(Ink::Link), Some(Act::Press(0)), Some(t), 0., h + 8., tw, th)], height: h + 8. + th, scroll: 0., x: (aw - w) / 2., y: (ah - h - 28.) / 2., w: w.max(tw), view: h + 8. + th };
+    } else {
+        let w = c.width.min(aw - 48.);
+        let (x, cw) = (24., w - 48.);
+        let mut y = 24.;
+        let it = &mut body.items;
+        let left = if c.badge { it.push(item(Shape::Image(0, 16.), None, None, x, y, 48., 48.)); x + 60. } else { x };
+        let (t, _, th) = d.text(&c.title, 20., 700, w - left - 60., 1)?;
+        it.push(item(Shape::Text(Ink::Text), None, Some(t), left, if c.badge { y + (48. - th) / 2. } else { y }, w - left - 60., th));
+        let (t, ..) = d.text(CLOSE, -17., 400, 24., 1)?;
+        it.push(item(Shape::Icon, Some(Act::Close), Some(t), w - 48., y, 24., 24.));
+        y += if c.badge { 48. } else { th } + 20.;
+        for b in &c.blocks {
+            match b {
+                Block::Heading(t) => { let (l, _, h) = d.text(t, 16., 600, cw, 0)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h)); y += h + 8. }
+                Block::Text(t) => { let (l, _, h) = d.text(t, 14., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Muted), None, Some(l), x, y, cw, h)); y += h + 20. }
+                Block::Code(t) => { let (l, h) = d.code(t, cw - 24.)?; it.push(item(Shape::Code, None, None, x, y, cw, h + 20.)); it.push(item(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 10., cw - 24., h)); y += h + 40. }
+                Block::Fields(f) => {
+                    let n = 3.min(f.len().max(1));
+                    let fw = cw / n as f32;
+                    for (i, (name, v)) in f.iter().enumerate() {
+                        let (fx, fy) = (x + (i % n) as f32 * fw, y + (i / n) as f32 * 52.);
+                        let ((a, _, h1), (b, _, h2)) = (d.text(name, 12., 600, fw - 12., 1)?, d.text(v, 14., 500, fw - 12., 1)?);
+                        it.push(item(Shape::Text(Ink::Muted), None, Some(a), fx, fy, fw - 12., h1));
+                        it.push(item(Shape::Text(Ink::Text), None, Some(b), fx, fy + h1 + 3., fw - 12., h2));
+                    }
+                    y += f.len().div_ceil(n) as f32 * 52. + 8.;
+                }
+                Block::People(l) => {
+                    let fw = cw / 2.;
+                    for (i, (pic, name)) in l.iter().enumerate() {
+                        let (fx, fy) = (x + (i % 2) as f32 * fw, y + (i / 2) as f32 * 40.);
+                        it.push(item(Shape::Image(pic.unwrap_or(usize::MAX), 16.), None, None, fx, fy, 32., 32.));
+                        let (t, _, h) = d.text(name, 14., 500, fw - 52., 1)?;
+                        it.push(item(Shape::Text(Ink::Text), None, Some(t), fx + 42., fy + (32. - h) / 2., fw - 52., h));
+                    }
+                    y += l.len().div_ceil(2) as f32 * 40. + 12.;
+                }
+            }
+        }
+        let fh = if c.buttons.is_empty() { 0. } else { 68. };
+        let view = y.min(ah - 64. - fh);
+        let (px, py) = ((aw - w) / 2., (ah - view - fh) / 2.);
+        (body.height, body.x, body.y, body.w, body.view) = (y, px, py, w, view);
+        foot = Layer { items: vec![], height: fh, scroll: 0., x: px, y: py + view, w, view: fh };
+        let mut right = w - 24.;
+        for (n, (t, _)) in c.buttons.iter().enumerate() {
+            let (l, tw, _) = d.text(t, 14., 500, 300., 1)?;
+            right -= tw + 32.;
+            foot.items.push(item(Shape::Button(n == 0), Some(Act::Press(n)), Some(l), right, 16., tw + 32., 36.));
+            right -= 8.;
+        }
+    }
+    d.set_pictures(c.pictures);
+    let mut p = open(app, owner, Kind::Dialog, a, d)?;
+    (p.body, p.foot, p.plain, p.press) = (body, foot, c.plain, c.buttons.into_iter().map(|b| b.1).collect());
+    present(p)
+}
+
+/// What a message leads to once the window isn't in use anymore.
+enum After { Handled, Close, Run(Do, Target) }
+
+impl Pop {
+    fn draw(&self) -> Result<()> {
+        unsafe {
+            let rt: &ID2D1RenderTarget = &self.rt;
+            self.rt.BindDC(self.dc, &RECT { left: 0, top: 0, right: self.w, bottom: self.h })?;
+            rt.BeginDraw();
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            rt.Clear(Some(&D2D1_COLOR_F::default()));
+            let (w, h) = (self.w as f32 / self.d.scale, self.h as f32 / self.d.scale);
+            let brush = |c: [f32; 3], a: f32| rt.CreateSolidColorBrush(&col(c, a), None);
+            let (bg, edge) = (self.d.bg, if self.d.light() { self.d.bg.map(|c| c - 0.09) } else { self.d.bg.map(|c| c + 0.053) });
+            match self.kind {
+                Kind::Menu => {
+                    // Rounded only at the end that isn't attached to Discord's menu.
+                    let r = if self.up { round(0.5, 0.5, w - 1., h + 20., 8.) } else { round(0.5, -20.5, w - 1., h + 20., 8.) };
+                    rt.FillRoundedRectangle(&r, &brush(bg, 1.)?);
+                    rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
+                }
+                Kind::Toast => { let r = round(0.5, 0.5, w - 1., h - 1., 8.); rt.FillRoundedRectangle(&r, &brush(bg, 1.)?); rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None); }
+                Kind::Dialog => {
+                    rt.FillRoundedRectangle(&round(0., 0., w, h, if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush([0.; 3], if self.plain { 0.85 } else { 0.7 })?);
+                    if !self.plain {
+                        let r = round(self.body.x + 0.5, self.body.y + 0.5, self.body.w - 1., self.body.view + self.foot.view - 1., 8.);
+                        rt.FillRoundedRectangle(&r, &brush(bg, 1.)?);
+                        rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
+                        if self.foot.view > 0. { rt.FillRectangle(&rect(self.foot.x + 1., self.foot.y, self.foot.w - 2., 1.), &brush(edge, 1.)?) }
+                    }
+                }
+            }
+            self.d.layer(rt, &self.body, self.hover, None)?;
+            self.d.layer(rt, &self.foot, self.hover, None)?;
+            rt.EndDraw(None, None)?;
+            let (size, zero) = (SIZE { cx: self.w, cy: self.h }, POINT::default());
+            UpdateLayeredWindow(self.hwnd, None, None, Some(&size), Some(self.dc), Some(&zero), COLORREF(0), Some(&BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() }), ULW_ALPHA)
+        }
+    }
+    fn hit(&self, x: f32, y: f32) -> Option<Act> {
+        [&self.body, &self.foot].into_iter().filter(|l| x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.view)
+            .find_map(|l| l.items.iter().rev().filter(|i| i.act.is_some()).find(|i| i.has(x - l.x, y - l.y + l.scroll))?.act)
+    }
+    fn event(&mut self, m: u32, wp: WPARAM, lp: LPARAM) -> Option<After> {
+        let (x, y) = ((lp.0 & 0xffff) as i16 as f32 / self.d.scale, (lp.0 >> 16 & 0xffff) as i16 as f32 / self.d.scale);
+        let l = &mut self.body;
+        match m {
+            WM_MOUSEMOVE => if let Some((y0, s0)) = self.drag {
+                if let Some((_, h)) = l.thumb() { l.scroll = (s0 + (y - y0) * l.end() / (l.view - 8. - h).max(1.)).clamp(0., l.end()) }
+            } else {
+                let h = self.hit(x, y);
+                unsafe {
+                    SetCursor(LoadCursorW(None, if h.is_some() { IDC_HAND } else { IDC_ARROW }).ok());
+                    let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 });
+                }
+                if h == self.hover { return Some(After::Handled) }
+                self.hover = h;
+            },
+            WM_MOUSELEAVE => self.hover = None,
+            WM_MOUSEWHEEL => l.scroll = (l.scroll - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 100.).clamp(0., l.end()),
+            WM_LBUTTONDOWN => {
+                if l.thumb().is_some() && x > l.x + l.w - 16. && x <= l.x + l.w && y >= l.y && y <= l.y + l.view { self.drag = Some((y, l.scroll)); unsafe { SetCapture(self.hwnd); } }
+                return Some(After::Handled);
+            }
+            WM_LBUTTONUP => {
+                if self.drag.take().is_some() { unsafe { let _ = ReleaseCapture(); } return Some(After::Handled) }
+                let whole = self.body.view + self.foot.view;
+                return Some(match self.hit(x, y) {
+                    Some(Act::Tool(d)) => After::Run(d, self.target.clone()?),
+                    Some(Act::Press(n)) => match self.press.get(n)? {
+                        Press::Copy(t) => { crate::win::copy(t); send(&self.app, Show::Toast("Copied to clipboard!".into())); After::Handled }
+                        Press::Open(u) => { crate::win::open(u); After::Handled }
+                    },
+                    Some(_) => After::Close,
+                    None if self.kind == Kind::Dialog && (x < self.body.x || x > self.body.x + self.body.w || y < self.body.y || y > self.body.y + whole) => After::Close,
+                    None => After::Handled,
+                });
+            }
+            WM_KEYDOWN if VIRTUAL_KEY(wp.0 as u16) == VK_ESCAPE => return Some(After::Close),
+            WM_TIMER => return Some(After::Close),
+            _ => return None,
+        }
+        let _ = self.draw();
+        Some(After::Handled)
+    }
+}
+
+extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        // Discord keeps the keyboard while its menu is open.
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_SETCURSOR => return LRESULT(1),
+        _ => {}
+    }
+    let done = POPS.with(|p| { let mut p = p.try_borrow_mut().ok()?; let p = p.iter_mut().find(|p| p.hwnd == h)?; Some((p.kind, p.owner, p.app.clone(), p.event(m, w, l)?)) });
+    match done {
+        None => return unsafe { DefWindowProcW(h, m, w, l) },
+        Some((_, _, _, After::Handled)) => {}
+        Some((k, _, _, After::Close)) => close(k),
+        Some((k, owner, app, After::Run(d, t))) => {
+            close(k);
+            // Closes Discord's half of the menu.
+            unsafe { for (m, l) in [(WM_KEYDOWN, 0x0001_0001), (WM_KEYUP, 0xc001_0001u32 as i32 as isize)] { let _ = PostMessageW(Some(owner), m, WPARAM(VK_ESCAPE.0 as usize), LPARAM(l)); } }
+            tools::start(&app, d, t);
+        }
+    }
+    LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn entries_go_where_there_is_room() {
+        let (room, r) = (RECT { left: 0, top: 0, right: 1000, bottom: 800 }, |top, bottom| RECT { left: 100, top, right: 300, bottom });
+        assert_eq!(place(r(100, 300), 60, 9, room), (RECT { left: 100, top: 291, right: 300, bottom: 351 }, false));
+        assert_eq!(place(r(500, 790), 60, 9, room), (RECT { left: 100, top: 449, right: 300, bottom: 509 }, true));
+        assert_eq!(place(r(10, 795), 60, 9, room).0, RECT { left: 299, top: 735, right: 499, bottom: 795 });
+    }
+}

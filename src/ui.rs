@@ -1,8 +1,8 @@
-//! What cutecord does with Discord's window: the settings page and MessageClickActions.
+//! What cutecord does with Discord's window: the settings page, context menus and MessageClickActions.
 //!
 //! Clicks come from Windows' accessibility events for Discord's window (no input hook, nothing global),
 //! and Discord's own accessibility tree says what was clicked. Its ids don't depend on the language.
-use crate::{page, proxy::App};
+use crate::{page, pop::{self, Show}, proxy::App, tools::{self, Node, Role}};
 use std::{cell::RefCell, sync::{atomic::Ordering, mpsc::{channel, Receiver, RecvTimeoutError, Sender}, Arc}, time::{Duration, Instant}};
 use windows::{core::*, Win32::{Foundation::*, System::{Com::*, Threading::GetCurrentThreadId, Variant::VARIANT}, UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
 
@@ -11,15 +11,16 @@ const HIDE: u32 = WM_APP + 1;
 const SHOW: u32 = WM_APP + 2;
 const SHOW_LAST: u32 = SHOW + crate::sidebar::ENTRIES.len() as u32 - 1;
 
-struct Click { at: POINT, when: Instant, backspace: bool }
+/// `down`: a button was pressed, not let go.
+struct Click { at: POINT, when: Instant, backspace: bool, down: bool }
 
 thread_local! { static CLICKS: RefCell<Option<(Sender<Click>, isize)>> = const { RefCell::new(None) }; }
 
 extern "system" fn on_event(_: HWINEVENTHOOK, e: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
-    if e == EVENT_SYSTEM_CAPTUREEND {
+    if e == EVENT_SYSTEM_CAPTUREEND || e == EVENT_SYSTEM_CAPTURESTART {
         let at = crate::win::cursor();
-        CLICKS.with(|c| if let Some((tx, _)) = &*c.borrow() { let _ = tx.send(Click { at: POINT { x: at.0, y: at.1 }, when: Instant::now(), backspace: at.2 }); });
-    } else if obj == OBJID_WINDOW.0 && CLICKS.with(|c| c.borrow().as_ref().is_some_and(|c| c.1 == h.0 as isize)) { page::with(|p| p.follow()); }
+        CLICKS.with(|c| if let Some((tx, _)) = &*c.borrow() { let _ = tx.send(Click { at: POINT { x: at.0, y: at.1 }, when: Instant::now(), backspace: at.2, down: e == EVENT_SYSTEM_CAPTURESTART }); });
+    } else if obj == OBJID_WINDOW.0 && CLICKS.with(|c| c.borrow().as_ref().is_some_and(|c| c.1 == h.0 as isize)) { page::with(|p| p.follow()); pop::follow(); }
 }
 
 fn main_window(pid: u32) -> Option<HWND> {
@@ -54,13 +55,14 @@ pub fn start(app: Arc<App>, pid: u32) {
 /// One Discord window, from appearing to closing.
 fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
     page::create(app.clone(), hwnd)?;
+    app.ui.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
     let (tx, rx) = channel();
     CLICKS.with(|c| *c.borrow_mut() = Some((tx, hwnd.0 as isize)));
     let (h, ui, a) = (hwnd.0 as isize, unsafe { GetCurrentThreadId() }, app.clone());
     // Accessibility calls wait for Discord, so they never happen on the thread that owns the page.
     let worker = std::thread::spawn(move || if let Err(e) = watch(&a, HWND(h as _), ui, rx) { eprintln!("accessibility: {e}") });
     unsafe {
-        let hooks = [(EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_CAPTUREEND), (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE)]
+        let hooks = [(EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTUREEND), (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE)]
             .map(|(a, b)| SetWinEventHook(a, b, None, Some(on_event), pid, 0, WINEVENT_OUTOFCONTEXT));
         SetTimer(None, 0, 500, None);
         let mut m = MSG::default();
@@ -71,6 +73,7 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                     let r = RECT { left: w as u32 as i32, top: (w >> 32) as i32, right: l as u32 as i32, bottom: (l >> 32) as i32 };
                     if let Some(Err(e)) = page::with(|p| p.show((m.message - SHOW) as usize, r)) { eprintln!("settings page: {e}") }
                 }
+                pop::SHOW if m.hwnd.is_invalid() => pop::receive(app, hwnd, m.lParam),
                 HIDE if m.hwnd.is_invalid() => { page::with(|p| p.hide()); }
                 WM_TIMER if m.hwnd.is_invalid() => if !IsWindow(Some(hwnd)).as_bool() || app.pid.load(Ordering::Relaxed) != pid { break },
                 _ => { DispatchMessageW(&m); }
@@ -80,29 +83,10 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
     }
     CLICKS.with(|c| *c.borrow_mut() = None);
     page::destroy();
+    pop::close_all();
     let _ = worker.join();
     Ok(())
 }
-
-/// The channel whose messages are on screen, asked from Discord's accessibility tree. Blocks for a moment.
-pub fn open_channel(pid: u32) -> Option<String> {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-        let root = uia.ElementFromHandle(main_window(pid)?).ok()?;
-        let cache = uia.CreateCacheRequest().ok()?;
-        cache.AddProperty(UIA_AutomationIdPropertyId).ok()?;
-        let any = uia.CreateTrueCondition().ok()?;
-        // The tree can be missing parts while Discord redraws.
-        (0..6).find_map(|n| {
-            if n > 0 { std::thread::sleep(Duration::from_millis(100)) }
-            let all = root.FindAllBuildCache(TreeScope_Descendants, &any, &cache).ok()?;
-            (0..all.Length().ok()?).find_map(|i| channel_of(&all.GetElement(i).ok()?.CachedAutomationId().ok()?.to_string()).map(str::to_string))
-        })
-    }
-}
-/// `chat-messages-<channel>-<message>`
-fn channel_of(id: &str) -> Option<&str> { Some(id.strip_prefix("chat-messages-")?.rsplit_once('-')?.0).filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit())) }
 
 struct Tree { hwnd: HWND, uia: IUIAutomation, root: IUIAutomationElement }
 impl Tree {
@@ -110,6 +94,25 @@ impl Tree {
     fn by_id(&self, id: &str) -> Option<IUIAutomationElement> {
         unsafe { self.root.FindFirst(TreeScope_Descendants, &self.uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(BSTR::from(id))).ok()?).ok() }
     }
+    /// Everything on screen. With a menu open, Discord only lists the menu.
+    #[allow(non_upper_case_globals)]
+    fn nodes(&self) -> Option<Vec<Node>> {
+        unsafe {
+            let c = self.uia.CreateCacheRequest().ok()?;
+            for p in [UIA_ControlTypePropertyId, UIA_AutomationIdPropertyId, UIA_NamePropertyId, UIA_BoundingRectanglePropertyId] { c.AddProperty(p).ok()? }
+            let all = self.root.FindAllBuildCache(TreeScope_Descendants, &self.uia.CreateTrueCondition().ok()?, &c).ok()?;
+            Some((0..all.Length().ok()?).filter_map(|i| {
+                let e = all.GetElement(i).ok()?;
+                let (r, t) = (e.CachedBoundingRectangle().ok()?, e.CachedControlType().ok()?);
+                let kind = match t {
+                    UIA_ListItemControlTypeId | UIA_TreeItemControlTypeId | UIA_ButtonControlTypeId | UIA_HyperlinkControlTypeId => Role::Row,
+                    UIA_TextControlTypeId => Role::Text, UIA_MenuControlTypeId => Role::Menu, _ => Role::Other,
+                };
+                Some(Node { kind, id: e.CachedAutomationId().ok()?.to_string(), name: e.CachedName().ok()?.to_string(), r: [r.left, r.top, r.right, r.bottom] })
+            }).collect())
+        }
+    }
+    fn menu(&self) -> Option<RECT> { unsafe { self.root.FindFirst(TreeScope_Descendants, &self.of(UIA_MenuControlTypeId)?).ok()?.CurrentBoundingRectangle().ok() } }
     /// Which of our pages is open, and where its content goes.
     fn page(&self) -> Option<(usize, RECT)> {
         unsafe {
@@ -166,22 +169,56 @@ impl Tree {
     }
 }
 
+/// Discord's open context menu, and what it was opened on.
+#[derive(Default)]
+struct Menus { /// The screen as it was before a menu.
+    before: Vec<Node>, shown: Option<RECT>, at: (i32, i32) }
+impl Menus {
+    fn remember(&mut self, t: &Tree) { if let Some(n) = t.nodes().filter(|n| !n.iter().any(|n| n.kind == Role::Menu)) { self.before = n } }
+    fn check(&mut self, app: &App, t: &Tree) {
+        let now = t.menu();
+        if now == self.shown { return }
+        let was = std::mem::replace(&mut self.shown, now);
+        let more = || {
+            let open = t.nodes()?;
+            let of = tools::menu_of(open.iter().map(|n| n.id.as_str()))?;
+            let target = tools::target(of, &self.before, self.at, &app.st())?;
+            let entries = tools::entries(app, &target);
+            (!entries.is_empty()).then(|| pop::Menu { at: now.unwrap_or_default(), icons: of == tools::Of::Message, target, entries })
+        };
+        match now.and_then(|_| more()) { Some(m) => pop::send(app, Show::Menu(m)), None => if was.is_some() { pop::send(app, Show::NoMenu) } }
+    }
+}
+
 fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
         // Fetched anew each time: the client only builds its tree once somebody has asked for it.
         let tree = || uia.ElementFromHandle(hwnd).ok().map(|root| Tree { hwnd, uia: uia.clone(), root });
+        let sandbox = std::env::var_os("CUTECORD_SANDBOX").is_some();
         let (mut shown, mut until) = (None::<(usize, RECT)>, Instant::now());
         let mut last: Option<Click> = None;
+        let mut menus = Menus::default();
+        let (mut mouse, mut moved) = ((0, 0), false);
         loop {
-            // Idle unless the page is open or something was just clicked.
-            let wait = if shown.is_some() || Instant::now() < until { Duration::from_millis(40) } else { Duration::from_secs(3600) };
-            match rx.recv_timeout(wait) {
+            let busy = shown.is_some() || menus.shown.is_some() || Instant::now() < until;
+            let front = sandbox || GetForegroundWindow() == hwnd;
+            match rx.recv_timeout(Duration::from_millis(if busy { 40 } else if front { 60 } else { 300 })) {
+                Ok(c) if c.down => {
+                    until = Instant::now() + Duration::from_millis(900);
+                    match menus.shown {
+                        // Next to an open menu closes it. In it, it depends on the entry.
+                        Some(r) if !(c.at.x >= r.left && c.at.x < r.right && c.at.y >= r.top && c.at.y < r.bottom) => { pop::send(app, Show::NoMenu); menus.shown = None }
+                        Some(_) => {}
+                        None => { menus.at = (c.at.x, c.at.y); if let Some(t) = tree() { menus.remember(&t) } }
+                    }
+                    continue;
+                }
                 Ok(c) => {
                     until = Instant::now() + Duration::from_millis(900);
                     let Some(t) = tree() else { continue };
-                    if app.s().plugins.message_click_actions && shown.is_none() {
+                    if app.s().plugins.message_click_actions && shown.is_none() && menus.shown.is_none() {
                         let double = last.as_ref().is_some_and(|l| c.when - l.when < Duration::from_millis(GetDoubleClickTime() as u64) && (c.at.x - l.at.x).abs() < 5 && (c.at.y - l.at.y).abs() < 5);
                         if double || c.backspace {
                             if let Some((e, ch, id)) = t.message(c.at) { let s = app.s(); if c.backspace { if s.click_to_delete { app.delete_message(&ch, &id) } } else if app.can_answer(&id) && if app.is_mine(&id) { s.click_to_edit } else { s.click_to_reply } { t.press_main_action(&e); } }
@@ -189,10 +226,20 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                         last = (!double).then_some(c);
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    // Discord's menu replaces everything else in the tree, so what's under the mouse is noted when it comes to rest.
+                    if front && menus.shown.is_none() && shown.is_none() {
+                        let p = crate::win::cursor();
+                        if (p.0, p.1) != mouse { (mouse, moved) = ((p.0, p.1), true) }
+                        else if std::mem::take(&mut moved) { if let Some(t) = tree() { menus.remember(&t) } }
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
-            let now = if IsIconic(hwnd).as_bool() { None } else { tree().and_then(|t| t.page()) };
+            if !(shown.is_some() || menus.shown.is_some() || Instant::now() < until) { continue }
+            let t = if IsIconic(hwnd).as_bool() { None } else { tree() };
+            if let Some(t) = &t { menus.check(app, t) }
+            let now = t.and_then(|t| t.page());
             if now != shown {
                 match now {
                     Some((n, r)) => { let _ = PostThreadMessageW(ui, SHOW + n as u32, WPARAM((r.left as u32 as u64 | (r.top as u32 as u64) << 32) as usize), LPARAM((r.right as u32 as u64 | (r.bottom as u32 as u64) << 32) as isize)); }
@@ -201,15 +248,5 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 shown = now;
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn message_ids_name_their_channel() {
-        assert_eq!(super::channel_of("chat-messages-12-34"), Some("12"));
-        assert_eq!(super::channel_of("chat-messages-list"), None);
-        assert_eq!(super::channel_of("chat-messages-divider-34"), None);
     }
 }

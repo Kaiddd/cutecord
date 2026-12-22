@@ -2,7 +2,6 @@
 //! and an id"), not by endpoint, so new endpoints and fields keep working without changes here.
 pub mod access;
 pub mod channels;
-pub mod commands;
 pub mod messages;
 pub mod outgoing;
 pub mod people;
@@ -20,6 +19,7 @@ pub fn rewrite(v: &mut Value, s: &Settings, st: &mut State, guild: Option<&str>)
             if v.s("username").is_some() { st.note_user(v) }
             if messages::is_message(v) { messages::incoming(v, s, st) }
             people::names(v, s, st);
+            people::seen(v, st);
             people::presence(v, s, st);
             if let Some(o) = v.as_object_mut() { for (_, x) in o.iter_mut() { if x.is_object() || x.is_array() { rewrite(x, s, st, guild) } } }
         }

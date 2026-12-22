@@ -1,6 +1,6 @@
 //! The loopback proxy between Discord and discord.com. Addresses carry a random key, so nothing else
 //! on this PC can use it. If anything here can't handle some traffic, that traffic passes unchanged.
-use crate::{codec::Codec, plugins::{access, channels, commands, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
+use crate::{codec::Codec, plugins::{access, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
 use anyhow::Result;
 use axum::{body::Body, extract::{ws::{self, WebSocket}, FromRequestParts, Request, State as Ax, WebSocketUpgrade}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}, Router};
 use bytes::Bytes;
@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest, Message};
 pub struct App {
     pub settings: RwLock<Settings>,
     st: Mutex<State>,
-    http: reqwest::Client,
+    pub http: reqwest::Client,
     clients: Mutex<HashMap<u64, UnboundedSender<Value>>>,
     pub key: String,
     pub port: u16,
@@ -21,7 +21,9 @@ pub struct App {
     pub pid: AtomicU32,
     /// Set when the user asks for a restart on the settings page.
     pub restart: AtomicBool,
-    rt: tokio::runtime::Handle,
+    /// The thread that owns cutecord's windows.
+    pub ui: AtomicU32,
+    pub rt: tokio::runtime::Handle,
     /// Names of the rollout experiments in the installed client.
     pub rollout: RwLock<Vec<String>>,
     /// Discord's version, and what was found in it.
@@ -30,6 +32,8 @@ pub struct App {
     pub started: RwLock<Option<Settings>>,
     /// Discord's own font files, from the installed client.
     pub fonts: RwLock<Vec<Vec<u8>>>,
+    /// Where Discord's pictures are.
+    pub cdn: String,
     api: String,
     gateway: String,
 }
@@ -40,17 +44,17 @@ impl App {
     pub fn new(settings: Settings, port: u16) -> Result<Shared> {
         let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
         Ok(Arc::new(Self {
-            settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), rt: tokio::runtime::Handle::current(),
+            settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
             report: Default::default(), started: Default::default(), fonts: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.
-            api: env("CUTECORD_UPSTREAM_API", "https://discord.com"), gateway: env("CUTECORD_UPSTREAM_GATEWAY", "wss://gateway.discord.gg"),
+            cdn: env("CUTECORD_UPSTREAM_CDN", "https://cdn.discordapp.com"), api: env("CUTECORD_UPSTREAM_API", "https://discord.com"), gateway: env("CUTECORD_UPSTREAM_GATEWAY", "wss://gateway.discord.gg"),
         }))
     }
     pub fn s(&self) -> Settings { self.settings.read().unwrap_or_else(|e| e.into_inner()).clone() }
-    fn st(&self) -> MutexGuard<'_, State> { self.st.lock().unwrap_or_else(|e| e.into_inner()) }
+    pub fn st(&self) -> MutexGuard<'_, State> { self.st.lock().unwrap_or_else(|e| e.into_inner()) }
     fn emit(&self, v: Value) { self.clients.lock().unwrap().retain(|_, c| c.send(v.clone()).is_ok()) }
     fn emit_all(&self, v: impl IntoIterator<Item = Value>) { v.into_iter().for_each(|x| self.emit(x)) }
 
@@ -79,6 +83,18 @@ impl App {
         self.rt.spawn(async move { if let Err(e) = r.send().await { eprintln!("deleting a message failed: {}", e.without_url()) } });
     }
 
+    /// Shows a message as Discord has it: without its edits, or not at all if it's deleted.
+    pub fn forget_message(&self, ch: &str, id: &str) {
+        let mut st = self.st();
+        let g = st.channel_guild.get(ch).cloned();
+        if messages::dismiss(id, &mut st) { drop(st); return self.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } })) }
+        st.edits.remove(id);
+        let Some(mut m) = st.messages.get(id).map(|c| c.msg.clone()) else { return };
+        rewrite(&mut m, &self.s(), &mut st, g.as_deref());
+        drop(st);
+        self.emit(json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }));
+    }
+
     /// A read-only lookup with the account's own session.
     async fn lookup(&self, path: &str) -> Option<reqwest::Response> {
         let auth = self.st().auth.clone();
@@ -87,7 +103,7 @@ impl App {
         for (k, v) in auth { r = r.header(k, v) }
         r.send().await.ok()
     }
-    async fn lookup_json(&self, path: &str) -> Option<Value> {
+    pub async fn lookup_json(&self, path: &str) -> Option<Value> {
         let r = self.lookup(path).await?;
         if !r.status().is_success() { return None }
         r.json().await.ok()
@@ -177,12 +193,6 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
 
     let mut bytes = axum::body::to_bytes(body, 1 << 30).await?;
     let mut changed = false;
-    if segs == ["interactions"] && method == Method::POST {
-        if let Some(i) = commands::parse_interaction(&bytes).filter(|i| i.s("application_id") == Some(APP_ID)) {
-            tokio::spawn(async move { interaction(app, i).await });
-            return Ok(no_content());
-        }
-    }
     match segs {
         ["channels", ch, "messages"] | ["channels", ch, "messages", _] if method == Method::POST || method == Method::PATCH => {
             if let Ok(mut b) = serde_json::from_slice::<Value>(&bytes) {
@@ -253,7 +263,6 @@ async fn api_response(app: &App, s: &Settings, method: &Method, segs: &[String],
         match &segs[..] {
             ["users", id, "profile"] => people::profile(&mut v, id, s, &st),
             ["users", "@me", "settings-proto", ..] if s.plugins.volume_booster => volume::incoming(&mut v["settings"], &app.s().boosted_volumes),
-            [.., "application-command-index"] => commands::index(&mut v, s),
             _ => {}
         }
         v
@@ -346,7 +355,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let (users, auth) = (std::mem::take(&mut st.users), std::mem::take(&mut st.auth));
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, auth, messages: old.messages, order: old.order, deleted: old.deleted, deleted_by_channel: old.deleted_by_channel, edits: old.edits, local: old.local, unknown_users: old.unknown_users, ..Default::default() };
+    *st = State { users, shown: old.shown, auth, messages: old.messages, order: old.order, deleted: old.deleted, deleted_by_channel: old.deleted_by_channel, edits: old.edits, local: old.local, unknown_users: old.unknown_users, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
@@ -416,6 +425,9 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                     }
                 }
             }
+            "MESSAGE_REACTION_ADD" => st.react(d, 1),
+            "MESSAGE_REACTION_REMOVE" => st.react(d, -1),
+            "MESSAGE_REACTION_REMOVE_ALL" | "MESSAGE_REACTION_REMOVE_EMOJI" => st.react(d, 0),
             "TYPING_START" => after.extend(channels::typing_start(d, s, st)),
             "MESSAGE_CREATE" => if let (Some(c), Some(u)) = (d.s("channel_id"), d["author"].s("id")) { after.extend(channels::typing_stop(c, u, s, st)) },
             "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" if s.plugins.message_logger => {
@@ -452,92 +464,6 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
     let mut out = vec![v];
     for mut a in after { a["s"] = Value::Null; out.push(a) }
     out
-}
-
-// ---- cutecord's own commands ----
-
-async fn interaction(app: Shared, i: Value) {
-    let mut ch = i.s("channel_id").unwrap_or("").to_string();
-    // From the voice list Discord names the voice channel, whose chat usually isn't the one on screen.
-    let in_voice = app.st().voice.values().any(|c| *c == ch);
-    if in_voice {
-        let pid = app.pid.load(Ordering::Relaxed);
-        if let Ok(Some(c)) = tokio::task::spawn_blocking(move || crate::ui::open_channel(pid)).await { ch = c }
-    }
-    let guild = i.s("guild_id").map(str::to_string);
-    let nonce = i["nonce"].clone();
-    let d = &i["data"];
-    let target = d.s("target_id").unwrap_or("").to_string();
-    let say = |t: String| local_message(&ch, &t, json!({}));
-    let msg = app.st().messages.get(&target).map(|c| c.msg.clone());
-    let reply = match (d.s("name").unwrap_or(""), msg) {
-        ("serverinfo", _) => guild.as_deref().and_then(|g| channels::server_info(g, &ch, &mut app.st())).unwrap_or_else(|| say("Use this in a server.".into())),
-        ("Copy User URL", _) => { let u = format!("https://discord.com/users/{target}"); crate::win::copy(&u); say(format!("Copied <{u}>")) }
-        ("View Raw User", _) => {
-            let u = app.lookup_json(&format!("/users/{target}/profile?with_mutual_guilds=false")).await;
-            match u { Some(u) => { crate::win::copy(&serde_json::to_string_pretty(&u).unwrap_or_default()); say(commands::raw(&u)) } None => say("Discord didn't return this user.".into()) }
-        }
-        ("View Icons", _) => {
-            let q = guild.as_ref().map(|g| format!("&guild_id={g}")).unwrap_or_default();
-            let p = app.lookup_json(&format!("/users/{target}/profile?with_mutual_guilds=false{q}")).await.unwrap_or_default();
-            let l = commands::icons(&target, guild.as_deref(), &p);
-            if l.is_empty() { say("This user has no custom images.".into()) } else { say(l.iter().map(|(n, u)| format!("[{n}]({u})")).collect::<Vec<_>>().join("\n")) }
-        }
-        (_, None) => say("cutecord hasn't seen this message; reload the channel and try again.".into()),
-        ("View Raw", Some(m)) => { crate::win::copy(&serde_json::to_string_pretty(&m).unwrap_or_default()); say(commands::raw(&m)) }
-        ("Copy File Contents", Some(m)) => say(copy_file(&app, &m).await),
-        ("Download Voice Message", Some(m)) => say(save_voice(&app, &m).await),
-        ("Who Reacted", Some(m)) => say(who_reacted(&app, &ch, &target, &m).await),
-        _ => say("Unknown command.".into()),
-    };
-    app.st().local.insert(reply.s("id").unwrap_or("").into(), ch.clone());
-    app.emit_all(commands::reply_events(&nonce, reply));
-}
-
-/// Only Discord's own file hosts, so a message can't point cutecord somewhere else.
-async fn fetch_attachment(app: &App, a: &Value, max: u64) -> Option<Bytes> {
-    let u = reqwest::Url::parse(a.s("url")?).ok()?;
-    if u.scheme() != "https" || !matches!(u.host_str()?, "cdn.discordapp.com" | "media.discordapp.net") || a["size"].as_u64()? > max { return None }
-    let r = app.http.get(u).timeout(Duration::from_secs(20)).send().await.ok()?;
-    if r.status().is_success() { r.bytes().await.ok() } else { None }
-}
-
-async fn copy_file(app: &App, m: &Value) -> String {
-    let Some(a) = m.list("attachments").first() else { return "This message has no file.".into() };
-    let name = a.s("filename").unwrap_or("file");
-    match fetch_attachment(app, a, 5 << 20).await.map(|b| String::from_utf8(b.to_vec())) {
-        Some(Ok(t)) => { crate::win::copy(&t); format!("Copied `{name}` ({} characters).", t.chars().count()) }
-        Some(Err(_)) => format!("`{name}` isn't a text file."),
-        None => format!("Couldn't fetch `{name}` (files over 5 MB aren't copied)."),
-    }
-}
-
-async fn save_voice(app: &App, m: &Value) -> String {
-    let Some(a) = m.list("attachments").iter().find(|a| a.get("waveform").is_some() || a.s("content_type").is_some_and(|c| c.starts_with("audio/"))) else { return "This isn't a voice message.".into() };
-    let Some(b) = fetch_attachment(app, a, 200 << 20).await else { return "Couldn't download the voice message.".into() };
-    let Some(home) = std::env::var_os("USERPROFILE") else { return "No Downloads folder.".into() };
-    let id: String = m.s("id").unwrap_or("0").chars().filter(char::is_ascii_digit).collect();
-    let p = std::path::Path::new(&home).join("Downloads").join(format!("voice-message-{id}.ogg"));
-    match std::fs::write(&p, b) { Ok(_) => format!("Saved to `{}`", p.display()), Err(e) => format!("Couldn't save it: {e}") }
-}
-
-async fn who_reacted(app: &App, ch: &str, id: &str, m: &Value) -> String {
-    // The cached message can be older than its reactions.
-    let fresh = app.lookup_json(&format!("/channels/{ch}/messages?limit=1&around={id}")).await;
-    let list = fresh.as_ref().and_then(|v| v.as_array()?.iter().find(|x| x.s("id") == Some(id))).unwrap_or(m).list("reactions").to_vec();
-    if list.is_empty() { return "Nobody has reacted.".into() }
-    let mut out = String::new();
-    for r in list.iter().take(8) {
-        let (e, eid) = (r["emoji"].s("name").unwrap_or("?"), r["emoji"].s("id"));
-        let path: String = match eid { Some(i) => format!("{e}:{i}"), None => e.into() };
-        let enc: String = path.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-        let users = app.lookup_json(&format!("/channels/{ch}/messages/{id}/reactions/{enc}?limit=50")).await.unwrap_or_default();
-        let names: Vec<String> = users.as_array().into_iter().flatten().filter_map(|u| Some(format!("<@{}>", u.s("id")?))).collect();
-        let icon = eid.map_or(e.to_string(), |i| format!("<:{e}:{i}>"));
-        out += &format!("{icon} **{}** {}\n", r["count"], names.join(" "));
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
-    out.chars().take(3900).collect()
 }
 
 #[cfg(test)]

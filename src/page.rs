@@ -3,69 +3,20 @@
 //! Discord draws the entries in the sidebar (see `sidebar.rs`); this draws the page that belongs to
 //! the open one, exactly over the empty settings content, in Discord's colours and font. It is a normal
 //! window owned by Discord's, on cutecord's side.
-use crate::{proxy::App, settings::{info, Info, Kind, Rule, Settings, OPTIONS, PLUGINS}};
+use crate::{draw::*, proxy::App, settings::{info, Info, Kind, Rule, Settings, OPTIONS, PLUGINS}};
 use std::{cell::RefCell, sync::{atomic::Ordering, Arc}};
 use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::DXGI_FORMAT_UNKNOWN, Gdi::*},
     System::LibraryLoader::GetModuleHandleW, UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
-use windows_numerics::Vector2;
 
 /// The tag of plugins that are about the client itself. They're on the first page, not under Plugins.
 const CLIENT: &str = "Client";
 /// Posted to the page when something outside of it changed what it shows.
 const REFRESH: u32 = WM_APP + 1;
 const FILTERS: [&str; 3] = ["Show All", "Show Enabled", "Show Disabled"];
-/// Glyphs of Windows' icon font.
-const COG: &str = "\u{E713}";
-const INFO: &str = "\u{E946}";
-const CLOSE: &str = "\u{E711}";
-const DOWN: &str = "\u{E70D}";
-const TRASH: &str = "\u{E74D}";
-const FIND: &str = "\u{E721}";
-
-#[derive(Clone, Copy, PartialEq)]
-enum Act {
-    Plugin(&'static str), Option(&'static str), Restart, OpenFile, OpenFolder, Source, Export, Import, CopyReport,
-    /// Opens a plugin's dialog; closes it.
-    Details(&'static str), Close,
-    /// Opens a dropdown; picks entry n of the open one.
-    Choose(&'static str), FilterMenu, Pick(usize),
-    Edit(Key), AddRule, DropRule(usize), RuleRegex(usize), AddLine, DropLine(usize), Website(&'static str),
-}
-/// A text field.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Key { Search, Option(&'static str), Rule(usize, u8), Line(usize) }
-
-#[derive(Clone, Copy, PartialEq)]
-enum Ink { Text, Muted, Link }
-#[derive(Clone, Copy, PartialEq)]
-enum Shape { Text(Ink), Card, Warning, Chip, Line, Switch(bool), Button(bool), Icon, Field(Key), Select, Entry(bool) }
-struct Item { shape: Shape, act: Option<Act>, layout: Option<IDWriteTextLayout>, x: f32, y: f32, w: f32, h: f32, dim: bool }
-impl Item { fn has(&self, x: f32, y: f32) -> bool { x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h } }
-
-/// Things that scroll together: the page, or the dialog on top of it.
-#[derive(Default)]
-struct Layer { items: Vec<Item>, height: f32, scroll: f32, x: f32, y: f32, w: f32, view: f32 }
-impl Layer {
-    fn end(&self) -> f32 { (self.height - self.view).max(0.) }
-    fn thumb(&self) -> Option<(f32, f32)> { (self.height > self.view + 1.).then(|| { let h = (self.view * self.view / self.height).max(40.); (self.y + 4. + self.scroll / self.end() * (self.view - 8. - h), h) }) }
-}
-
-/// The text being edited, in UTF-16 like Windows counts it.
-struct Edit { key: Key, text: Vec<u16>, at: usize, from: usize, shift: f32 }
-impl Edit {
-    fn span(&self) -> (usize, usize) { (self.at.min(self.from), self.at.max(self.from)) }
-    fn put(&mut self, t: &[u16]) { let (a, b) = self.span(); self.text.splice(a..b, t.iter().copied()); (self.at, self.from) = (a + t.len(), a + t.len()) }
-    /// The next place to the left or right, never inside an emoji.
-    fn step(&self, right: bool) -> usize {
-        let low = |i: usize| self.text.get(i).is_some_and(|c| (0xdc00..0xe000).contains(c));
-        if right { let n = (self.at + 1).min(self.text.len()); if low(n) { n + 1 } else { n } } else { let n = self.at.saturating_sub(1); if n > 0 && low(n) { n - 1 } else { n } }
-    }
-}
-
 pub struct Page {
-    app: Arc<App>, hwnd: HWND, owner: HWND, dw: IDWriteFactory, d2: ID2D1Factory, rt: Option<ID2D1HwndRenderTarget>, fonts: Option<IDWriteFontCollection>,
+    app: Arc<App>, hwnd: HWND, owner: HWND, d: Draw, rt: Option<ID2D1HwndRenderTarget>,
     base: Layer, dialog: Option<(&'static str, Layer)>, menu: Option<(Act, Layer)>,
-    width: f32, view: f32, bg: [f32; 3], hover: Option<Act>, drag: Option<(f32, f32)>, scale: f32,
+    width: f32, view: f32, hover: Option<Act>, drag: Option<(f32, f32)>,
     edit: Option<Edit>, search: String, filter: usize,
     /// Where the page sits relative to Discord's window, to follow it while it's dragged.
     offset: (i32, i32), rect: RECT, pub visible: bool,
@@ -79,25 +30,6 @@ static NOTE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 thread_local! { static PAGE: RefCell<Option<Page>> = const { RefCell::new(None) }; }
 pub fn with<T>(f: impl FnOnce(&mut Page) -> T) -> Option<T> { PAGE.with(|p| p.try_borrow_mut().ok().and_then(|mut p| p.as_mut().map(f))) }
 
-fn col(c: [f32; 3], a: f32) -> D2D1_COLOR_F { D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a } }
-fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F { D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h } }
-fn round(x: f32, y: f32, w: f32, h: f32, r: f32) -> D2D1_ROUNDED_RECT { D2D1_ROUNDED_RECT { rect: rect(x, y, w, h), radiusX: r, radiusY: r } }
-fn wide(t: &str) -> Vec<u16> { t.encode_utf16().collect() }
-
-/// Discord's font, straight from the installed client. Without it, Windows' own is used.
-fn fonts(dw: &IDWriteFactory, files: &[Vec<u8>]) -> Result<IDWriteFontCollection> {
-    unsafe {
-        if files.is_empty() { return Err(E_FAIL.into()) }
-        let f: IDWriteFactory5 = dw.cast()?;
-        let loader = f.CreateInMemoryFontFileLoader()?;
-        f.RegisterFontFileLoader(&loader)?;
-        let set = f.CreateFontSetBuilder()?;
-        // The factory outlives this page, and the loader copies the data.
-        for b in files { set.AddFontFile(&loader.CreateInMemoryFontFileReference(&f, b.as_ptr() as _, b.len() as u32, None)?)?; }
-        Ok(f.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()?)
-    }
-}
-
 /// Creates the (hidden) page on the calling thread, which must run a message loop.
 pub fn create(app: Arc<App>, owner: HWND) -> Result<()> {
     unsafe {
@@ -105,11 +37,10 @@ pub fn create(app: Arc<App>, owner: HWND) -> Result<()> {
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: w!("cutecord"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("cutecord"), w!("cutecord settings"), WS_POPUP, 0, 0, 10, 10, Some(owner), None, Some(inst.into()), None)?;
-        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED)?;
-        let fonts = fonts(&dw, &app.fonts.read().unwrap()).ok();
+        let d = Draw::new(&app.fonts.read().unwrap())?;
         let page = Page {
-            fonts, app, hwnd, owner, dw, d2: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, rt: None,
-            base: Layer::default(), dialog: None, menu: None, width: 0., view: 0., bg: [0.125, 0.125, 0.141], hover: None, drag: None, scale: 1.,
+            d, app, hwnd, owner, rt: None,
+            base: Layer::default(), dialog: None, menu: None, width: 0., view: 0., hover: None, drag: None,
             edit: None, search: String::new(), filter: 0, offset: (0, 0), rect: RECT::default(), visible: false, tab: 0,
         };
         PAGE.with(|p| *p.borrow_mut() = Some(page));
@@ -117,6 +48,9 @@ pub fn create(app: Arc<App>, owner: HWND) -> Result<()> {
     }
 }
 pub fn destroy() { if let Some(p) = PAGE.with(|p| p.borrow_mut().take()) { unsafe { let _ = DestroyWindow(p.hwnd); } } }
+
+impl std::ops::Deref for Page { type Target = Draw; fn deref(&self) -> &Draw { &self.d } }
+impl std::ops::DerefMut for Page { fn deref_mut(&mut self) -> &mut Draw { &mut self.d } }
 
 impl Page {
     /// Discord's own page colour, so every theme matches.
@@ -166,21 +100,6 @@ impl Page {
             if (x, y) == (self.rect.left, self.rect.top) { return }
             self.rect = RECT { left: x, top: y, right: x + self.rect.right - self.rect.left, bottom: y + self.rect.bottom - self.rect.top };
             let _ = SetWindowPos(self.hwnd, None, x, y, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
-        }
-    }
-
-    /// `lines` 0 wraps freely, 1 never wraps; more than that ends in an ellipsis.
-    fn text(&self, t: &str, size: f32, weight: i32, w: f32, lines: u32) -> Result<(IDWriteTextLayout, f32, f32)> {
-        unsafe {
-            let (family, fonts) = if size < 0. { (w!("Segoe Fluent Icons"), None) } else if self.fonts.is_some() { (w!("gg sans"), self.fonts.as_ref()) } else { (w!("Segoe UI Variable Text"), None) };
-            let f = self.dw.CreateTextFormat(family, fonts, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size.abs(), w!("en-us"))?;
-            if lines == 1 { f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?; }
-            f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, size.abs() * 1.29, size.abs() * 1.01)?;
-            if lines > 0 { f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &self.dw.CreateEllipsisTrimmingSign(&f)?)?; }
-            let l = self.dw.CreateTextLayout(&wide(t), &f, w.max(10.), if lines == 0 { 10_000. } else { size.abs() * 1.3 * lines as f32 })?;
-            let mut m = DWRITE_TEXT_METRICS::default();
-            l.GetMetrics(&mut m)?;
-            Ok((l, m.width, m.height))
         }
     }
 
@@ -241,92 +160,18 @@ impl Page {
             let rt = self.rt.clone().unwrap();
             rt.BeginDraw();
             rt.Clear(Some(&col(self.bg, 1.)));
-            self.layer(&rt, &self.base)?;
+            self.layer(&rt, &self.base, self.hover, self.edit.as_ref())?;
             if let Some((_, l)) = &self.dialog {
                 rt.FillRectangle(&rect(0., 0., self.width, self.view), &rt.CreateSolidColorBrush(&col([0.; 3], 0.7), None)?);
                 self.panel(&rt, l, 0.03)?;
-                self.layer(&rt, l)?;
+                self.layer(&rt, l, self.hover, self.edit.as_ref())?;
             }
-            if let Some((_, l)) = &self.menu { self.panel(&rt, l, 0.055)?; self.layer(&rt, l)?; }
+            if let Some((_, l)) = &self.menu { self.panel(&rt, l, 0.055)?; self.layer(&rt, l, self.hover, None)?; }
             // A lost graphics device is recreated on the next paint.
             if rt.EndDraw(None, None).is_err() { self.rt = None }
             Ok(())
         }
     }
-    fn light(&self) -> bool { self.bg.iter().sum::<f32>() > 1.5 }
-    /// The background of something that lies on top: a little lighter than the page.
-    fn raised(&self, by: f32) -> [f32; 3] { if self.light() { [1.; 3] } else { self.bg.map(|c| c + by) } }
-    unsafe fn panel(&self, rt: &ID2D1HwndRenderTarget, l: &Layer, by: f32) -> Result<()> {
-        let ink = if self.light() { [0.; 3] } else { [1.; 3] };
-        let r = round(l.x + 0.5, l.y + 0.5, l.w - 1., l.view - 1., 8.);
-        unsafe {
-            rt.FillRoundedRectangle(&r, &rt.CreateSolidColorBrush(&col(self.raised(by), 1.), None)?);
-            rt.DrawRoundedRectangle(&r, &rt.CreateSolidColorBrush(&col(ink, 0.12), None)?, 1., None);
-        }
-        Ok(())
-    }
-    unsafe fn layer(&self, rt: &ID2D1HwndRenderTarget, l: &Layer) -> Result<()> {
-        unsafe {
-            let light = self.light();
-            let ink = if light { [0.16, 0.16, 0.19] } else { [0.94, 0.94, 0.95] };
-            let brush = |c: [f32; 3], a: f32| rt.CreateSolidColorBrush(&col(c, a), None);
-            let (blurple, link) = ([0.345, 0.396, 0.949], if light { [0., 0.4, 0.85] } else { [0.48, 0.66, 1.] });
-            rt.PushAxisAlignedClip(&rect(l.x, l.y, l.w, l.view), D2D1_ANTIALIAS_MODE_ALIASED);
-            for i in &l.items {
-                let (x, y) = (l.x + i.x, l.y + i.y - l.scroll);
-                if y + i.h < l.y || y > l.y + l.view { continue }
-                let on = i.act.is_some() && i.act == self.hover;
-                let fade = if i.dim { 0.6 } else { 1. };
-                let put = |t: &IDWriteTextLayout, x: f32, y: f32, b: &ID2D1SolidColorBrush| rt.DrawTextLayout(Vector2 { X: x, Y: y }, t, b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-                let size = |t: &IDWriteTextLayout| { let mut m = DWRITE_TEXT_METRICS::default(); let _ = t.GetMetrics(&mut m); (m.width, m.height) };
-                match i.shape {
-                    Shape::Line => rt.FillRectangle(&rect(x, y, i.w, 1.), &brush(ink, 0.10)?),
-                    Shape::Text(k) => if let Some(t) = &i.layout { put(t, x, y, &match k { Ink::Text => brush(ink, fade)?, Ink::Muted => brush(ink, 0.7 * fade)?, Ink::Link => brush(link, fade)? }) },
-                    Shape::Card | Shape::Warning => {
-                        let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 8.);
-                        rt.FillRoundedRectangle(&r, &if i.shape == Shape::Warning { brush([0.94, 0.70, 0.2], 0.12)? } else { brush(self.raised(0.022), 1.)? });
-                        rt.DrawRoundedRectangle(&r, &if i.shape == Shape::Warning { brush([0.94, 0.70, 0.2], 0.55)? } else { brush(ink, 0.08)? }, 1., None);
-                    }
-                    Shape::Chip => {
-                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 4.), &brush(ink, 0.10)?);
-                        if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, 0.85)?) }
-                    }
-                    Shape::Button(main) => {
-                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &if main { brush(blurple.map(|c| if on { c * 0.85 } else { c }), 1.)? } else { brush(ink, if on { 0.17 } else { 0.10 })? });
-                        if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &if main { brush([1.; 3], 1.)? } else { brush(ink, 1.)? }) }
-                    }
-                    Shape::Icon => if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, if on { 1. } else { 0.6 })?) },
-                    Shape::Switch(v) => {
-                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.h / 2.), &if v { brush(blurple, fade)? } else { brush(ink, 0.28 * fade)? });
-                        let r = i.h / 2.;
-                        rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: if v { x + i.w - r } else { x + r }, Y: y + r }, radiusX: r - 3., radiusY: r - 3. }, &brush([1.; 3], 1.)?);
-                    }
-                    Shape::Entry(now) => if now || on { rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 4.), &brush(ink, if now { 0.12 } else { 0.07 })?) },
-                    Shape::Select | Shape::Field(_) => {
-                        let edit = self.edit.as_ref().filter(|e| i.shape == Shape::Field(e.key));
-                        let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 8.);
-                        rt.FillRoundedRectangle(&r, &brush([0.; 3], if light { 0.03 } else { 0.16 })?);
-                        rt.DrawRoundedRectangle(&r, &if edit.is_some() { brush(link, 1.)? } else { brush(ink, if on { 0.22 } else { 0.13 })? }, 1., None);
-                        if let Some(e) = edit {
-                            let (t, _, th) = self.text(&String::from_utf16_lossy(&e.text), 16., 400, 1e5, 1)?;
-                            let at = |n: usize| { let (mut px, mut py, mut m) = (0., 0., DWRITE_HIT_TEST_METRICS::default()); let _ = t.HitTestTextPosition(n as u32, false, &mut px, &mut py, &mut m); px };
-                            let (tx, ty) = (x + 12. - e.shift, y + (i.h - th) / 2.);
-                            rt.PushAxisAlignedClip(&rect(x + 10., y, i.w - 20., i.h), D2D1_ANTIALIAS_MODE_ALIASED);
-                            let (a, b) = e.span();
-                            if a != b { rt.FillRectangle(&rect(tx + at(a), ty, at(b) - at(a), th), &brush(blurple, 0.6)?) }
-                            put(&t, tx, ty, &brush(ink, 1.)?);
-                            rt.FillRectangle(&rect(tx + at(e.at), ty + 1., 1.2, th - 2.), &brush(ink, 1.)?);
-                            rt.PopAxisAlignedClip();
-                        } else if let Some(t) = &i.layout { put(t, x + 12., y + (i.h - size(t).1) / 2., &brush(ink, if i.dim { 0.5 } else { 1. })?) }
-                    }
-                }
-            }
-            if let Some((y, h)) = l.thumb() { rt.FillRoundedRectangle(&round(l.x + l.w - 12., y, 8., h, 4.), &brush(ink, 0.25)?) }
-            rt.PopAxisAlignedClip();
-            Ok(())
-        }
-    }
-
     fn top(&mut self) -> &mut Layer { if let Some(m) = &mut self.menu { &mut m.1 } else if let Some(d) = &mut self.dialog { &mut d.1 } else { &mut self.base } }
     fn hit(&mut self, x: f32, y: f32) -> Option<Act> {
         let l = self.top();
@@ -365,7 +210,7 @@ impl Page {
             Act::RuleRegex(n) => self.change(|s| if let Some(r) = s.text_replace.get_mut(n) { r.regex = !r.regex }),
             Act::AddLine => self.change(|s| s.loading_quotes.push(String::new())),
             Act::DropLine(n) => self.change(|s| if n < s.loading_quotes.len() { s.loading_quotes.remove(n); }),
-            Act::Edit(_) => {}
+            Act::Edit(_) | Act::Tool(_) | Act::Press(_) => {}
         }
         let _ = self.build();
         // Something new at the end should be on screen.
