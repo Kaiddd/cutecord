@@ -78,7 +78,7 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                 }
                 pop::SHOW if m.hwnd.is_invalid() => pop::receive(app, hwnd, m.lParam),
                 voice::CLICK if m.hwnd.is_invalid() => tools::save_shown(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
-                cave::CLICK if m.hwnd.is_invalid() => app.go_to_voice(m.wParam.0 as u64),
+                cave::CLICK if m.hwnd.is_invalid() => if let Some(t) = app.clicked_voice(m.wParam.0 as u64, Duration::from_millis(GetDoubleClickTime() as u64)) { pop::send(app, Show::Sorry(t.into())) },
                 copyfile::CLICK if m.hwnd.is_invalid() => copyfile::pressed(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
                 HIDE if m.hwnd.is_invalid() => { page::with(|p| p.hide()); }
                 WM_TIMER if m.hwnd.is_invalid() => if !IsWindow(Some(hwnd)).as_bool() || app.pid.load(Ordering::Relaxed) != pid { break },
@@ -270,6 +270,31 @@ impl Menus {
     }
 }
 
+/// UserVoiceShow: joins the voice channel that's being opened with Discord's own button for that, "Join Voice".
+#[derive(Default)]
+struct Join { /// When it was asked for, and whether there was such a button before, which may be another channel's.
+    at: Option<Instant>, before: bool, next: Option<Instant> }
+impl Join {
+    fn check(&mut self, app: &App, hwnd: HWND, tree: impl Fn() -> Option<Tree>) {
+        let Some((name, at)) = app.joining.lock().unwrap().clone() else { self.at = None; return };
+        if at.elapsed() > Duration::from_secs(5) { *app.joining.lock().unwrap() = None; return }
+        if self.next.is_some_and(|n| Instant::now() < n) { return }
+        self.next = Some(Instant::now() + Duration::from_millis(150));
+        let Some(t) = tree() else { return };
+        let button = t.by_id("call-join");
+        if self.at != Some(at) { (self.at, self.before) = (Some(at), button.is_some()); return }
+        let Some(b) = button else { self.before = false; return };
+        let (mut w, dpi) = (RECT::default(), unsafe { GetDpiForWindow(hwnd) } as i32);
+        if self.before && (unsafe { GetWindowRect(hwnd, &mut w) }.is_err() || !t.nodes().is_some_and(|n| titled(&n, &name, [w.left, w.top], dpi))) { return }
+        *app.joining.lock().unwrap() = None;
+        unsafe { if let Ok(p) = b.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { let _ = p.Invoke(); } }
+    }
+}
+/// Whether the header over what's open, right of the servers and channels, says this name.
+fn titled(nodes: &[Node], name: &str, [left, top]: [i32; 2], dpi: i32) -> bool {
+    !name.is_empty() && nodes.iter().any(|n| n.name.trim() == name && n.r[0] - left > 200 * dpi / 96 && n.r[1] >= top && n.r[3] - top <= 90 * dpi / 96)
+}
+
 /// CallTimer: finds the line with the voice channel's name above the user panel.
 #[derive(Default)]
 struct Timer { line: Option<(IUIAutomationElement, Option<IUIAutomationElement>, String)>, sent: Option<(RECT, u64)>, next: Option<Instant> }
@@ -412,7 +437,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
         let mut last: Option<Click> = None;
         let mut menus = Menus::default();
         let (mut mouse, mut moved) = ((0, 0), false);
-        let (mut timer, mut count, mut locked) = (Timer::default(), Count::default(), Locked::default());
+        let (mut timer, mut count, mut locked, mut join) = (Timer::default(), Count::default(), Locked::default(), Join::default());
         loop {
             let busy = shown.is_some() || menus.shown.is_some() || Instant::now() < until;
             let front = sandbox || GetForegroundWindow() == hwnd;
@@ -455,6 +480,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
+            join.check(app, hwnd, tree);
             if front || shown.is_some() { timer.check(app, tree, shown.is_some() || menus.shown.is_some()); locked.check(app, hwnd, tree, shown.is_some(), Instant::now() < until); count.check(app, hwnd, tree, shown.is_some() || locked.sent.is_some(), Instant::now() < until) }
             if !(shown.is_some() || menus.shown.is_some() || Instant::now() < until) { continue }
             let t = if IsIconic(hwnd).as_bool() { None } else { tree() };
@@ -474,6 +500,14 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_header_says_which_channel_is_open() {
+        let n = |name: &str, r| Node { kind: Role::Text, id: String::new(), name: name.into(), r };
+        // The header's name; then the row in the channel list, and somebody's message.
+        assert!(titled(&[n("General ", [430, 60, 500, 90])], "General", [100, 50], 96));
+        for r in [[180, 60, 260, 90], [430, 300, 500, 330]] { assert!(!titled(&[n("General", r)], "General", [100, 50], 96)) }
+        assert!(!titled(&[n("Other", [430, 60, 500, 90])], "General", [100, 50], 96) && !titled(&[n("", [430, 60, 500, 90])], "", [100, 50], 96));
+    }
     #[test]
     fn a_chat_starts_under_its_header() {
         let r = |left, top, right, bottom| RECT { left, top, right, bottom };

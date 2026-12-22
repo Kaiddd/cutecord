@@ -4,7 +4,7 @@
 use crate::{author, colors, copyfile, favorites, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
 use anyhow::Result;
 use serde_json::{json, Value};
-use std::{collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::Duration};
+use std::{collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::{Duration, Instant}};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 pub struct App {
@@ -38,6 +38,9 @@ pub struct App {
     /// WhoReacted: what's in the memory shared with Discord.
     pub reacted: Mutex<reacted::Shown>,
     pub copied: Mutex<copyfile::Copied>,
+    /// UserVoiceShow: whose icon was clicked last, and when, and the channel to join once it's open, with its name.
+    clicked: Mutex<Option<(u64, Instant)>>,
+    pub joining: Mutex<Option<(String, Instant)>>,
     /// MessageLogger: the deleted messages Discord draws in red.
     pub logged: Mutex<logged::Marks>,
     /// The messages only the logger still shows, for the code that offers less for them.
@@ -95,7 +98,7 @@ impl App {
         Ok(Arc::new(Self {
             pace: Default::default(), link: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
@@ -191,10 +194,28 @@ impl App {
             if let Err(e) = crate::install::launcher(&root).and_then(|l| launch::plain(&root, &l, &link)) { eprintln!("opening a channel: {e:#}") }
         });
     }
-    /// UserVoiceShow: a click on somebody's icon goes to the channel they're in.
-    pub fn go_to_voice(&self, user: u64) {
-        let at = { let st = self.st(); st.voice.get(&user.to_string()).map(|c| (st.channel_guild.get(c).cloned(), c.clone())) };
-        if let Some((g, c)) = at { self.go_to(g.as_deref().unwrap_or("@me"), &c, Duration::ZERO) }
+    /// UserVoiceShow: a click on somebody's icon goes to the channel they're in, unless another one follows, which joins it.
+    /// `double` is how far apart they can be. Returns what to say about it.
+    pub fn clicked_voice(self: &Arc<Self>, user: u64, double: Duration) -> Option<&'static str> {
+        let (g, c, name, locked) = { let st = self.st(); let c = st.voice.get(&user.to_string())?; let g = st.channel_guild.get(c);
+            let name = g.and_then(|g| st.guilds.get(g)?.channels.get(c)?.s("name")).or(st.channel_names.get(c).map(String::as_str)).unwrap_or_default();
+            (g.cloned().unwrap_or("@me".into()), c.clone(), name.to_string(), people::locked(c, &st)) };
+        *self.joining.lock().unwrap() = None;
+        let now = Instant::now();
+        let mut last = self.clicked.lock().unwrap();
+        if last.take().is_some_and(|(who, at)| who == user && now - at <= double) {
+            if locked { return Some("You cannot join the user's Voice Channel") }
+            *self.joining.lock().unwrap() = Some((name, now));
+            self.go_to(&g, &c, Duration::ZERO);
+            return None
+        }
+        *last = Some((user, now));
+        let app = self.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if *app.clicked.lock().unwrap() == Some((user, now)) { app.go_to(&g, &c, Duration::ZERO) }
+        });
+        None
     }
 
     /// Shows a message as Discord has it: without its edits, or not at all if it's deleted.
@@ -714,6 +735,27 @@ mod tests {
         assert_eq!(parts("https://discord.com/api/v10/science"), (vec!["science"], ""));
     }
     /// Only what a plugin is for differs from what the client does without cutecord.
+    #[tokio::test]
+    async fn one_click_on_a_voice_icon_opens_and_two_join() {
+        let app = App::new(quiet()).unwrap();
+        // Nothing can be started from there.
+        *app.root.write().unwrap() = "Z:\\there is no such folder".into();
+        let mut g = crate::state::Guild { owner_id: "5".into(), ..Default::default() };
+        g.roles.insert("9".into(), json!({ "permissions": "1049600" }));
+        for c in ["7", "8"] { g.channels.insert(c.into(), json!({ "id": c, "type": 2, "name": format!("Room {c}"), "permission_overwrites": if c == "8" { json!([{ "id": "9", "type": 0, "allow": "0", "deny": "1048576" }]) } else { json!([]) } })); }
+        { let mut st = app.st(); st.guilds.insert("9".into(), g); for c in ["7", "8"] { st.channel_guild.insert(c.into(), "9".into()); } for (u, c) in [("2", "7"), ("3", "8")] { st.note_voice(&json!({ "user_id": u, "channel_id": c })) } }
+        let (double, joining) = (Duration::from_millis(500), || app.joining.lock().unwrap().as_ref().map(|j| j.0.clone()));
+        assert!(app.clicked_voice(4, double).is_none() && app.clicked.lock().unwrap().is_none());
+        // Somebody else's icon starts anew.
+        assert!(app.clicked_voice(3, double).is_none() && app.clicked_voice(2, double).is_none() && joining().is_none());
+        assert!(app.clicked_voice(2, double).is_none() && joining().as_deref() == Some("Room 7") && app.clicked.lock().unwrap().is_none());
+        // A third click is a first one again, and one too late as well.
+        assert!(app.clicked_voice(2, double).is_none() && joining().is_none());
+        assert!(app.clicked_voice(2, Duration::ZERO).is_none() && joining().is_none());
+        // Where you can't connect.
+        assert!(app.clicked_voice(3, double).is_none());
+        assert!(app.clicked_voice(3, double) == Some("You cannot join the user's Voice Channel") && joining().is_none());
+    }
     #[tokio::test]
     async fn requests_stay_the_clients_own() {
         use link::Side;
