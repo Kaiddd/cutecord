@@ -104,9 +104,8 @@ pub const OPTIONS: &[Opt] = &[
     opt("channel_filter", "show_hidden_channels", "Channel Filter", Kind::Choice(&[("all", "All hidden channels"), ("voice", "Only voice and stage channels"), ("voice_with_users", "Only voice and stage channels with users connected")]), "Which hidden channels to show. Other hidden channels only show their name and topic if Discord didn't hide them, but in voice channels you can still see who's connected."),
     opt("show_mode", "show_hidden_channels", "Show Mode", Kind::Choice(&[("lock", "Plain style with Lock Icon instead"), ("eye", "Muted style with hidden eye icon on the right")]), "The mode used to display hidden channels."),
     opt("text_replace", "text_replace", "Rules", Kind::Rules, "Find, what to put instead, and the text a message must contain for the rule to apply (optional)"),
-    opt("reaction_limit", "who_reacted", "Reaction Limit", Kind::Choice(&[("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8"), ("9", "9"), ("10", "10")]), "Only show for messages with at most this many reactions"),
-    opt("reactor_limit", "who_reacted", "Reactor Limit", Kind::Text, "Only show for reactions with at most this many users who reacted (0 to always show)"),
-    opt("who_reacted_not_read_only", "who_reacted", "Disable Read Only Channels", Kind::Switch, "Disable showing for messages sent in channels that you cannot send messages, such as announcement channels"),
+    opt("icon_format", "view_icons", "Format", Kind::Choice(&[("webp", "webp"), ("png", "png"), ("jpg", "jpg")]), "Choose the image format to use for non-animated images. Animated images will always use .webp"),
+    opt("icon_size", "view_icons", "Image Size", Kind::Choice(&[("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024"), ("2048", "2048"), ("4096", "4096")]), "The image size to use"),
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -144,6 +143,9 @@ pub struct Settings {
     pub fake_nitro_stickers: bool,
     pub fake_nitro_emoji_size: u32,
     pub text_replace: Vec<Rule>,
+    pub icon_format: String,
+    pub icon_size: u32,
+    /// WhoReacted's, for the avatars in reactions. Not on the settings page while those are off.
     pub reaction_limit: u32,
     pub reactor_limit: u32,
     pub who_reacted_not_read_only: bool,
@@ -163,7 +165,7 @@ impl Default for Settings {
             channel_filter: "all".into(), show_mode: "lock".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, fake_nitro_emojis: true, fake_nitro_stickers: true,
-            reply_ping_users: vec![], fake_nitro_emoji_size: 48, text_replace: vec![], reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_quotes: q.map(Into::into).into(), boosted_volumes: Default::default(),
+            reply_ping_users: vec![], fake_nitro_emoji_size: 48, text_replace: vec![], icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_quotes: q.map(Into::into).into(), boosted_volumes: Default::default(),
         }
     }
 }
@@ -259,7 +261,7 @@ mod tests {
                 Kind::Switch => { let was = s.option(o.id); s.set_option(o.id, !was); assert_eq!(s.option(o.id), !was, "{}", o.id) }
                 Kind::Choice(c) => for (v, _) in c { s.set_text(o.id, v); assert_eq!(s.text(o.id), *v, "{}", o.id) },
                 Kind::Ids => { s.set_text(o.id, "12, 34 x"); assert_eq!(s.text(o.id), "12, 34", "{}", o.id) }
-                Kind::Text => { s.set_text(o.id, "7"); assert_eq!(s.text(o.id), "7", "{}", o.id) }
+                Kind::Text => { let v = if s.text(o.id).parse::<u32>().is_ok() { "7" } else { "some text" }; s.set_text(o.id, v); assert_eq!(s.text(o.id), v, "{}", o.id) }
                 Kind::Rules | Kind::Lines => {}
             }
         }

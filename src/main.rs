@@ -96,7 +96,7 @@ struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
-    let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {:?}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)), s.plugins, s.loading_quotes);
+    let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {:?} {}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)), s.plugins, s.loading_quotes, reacted::wanted());
     let file = settings::dir().join("found.json");
     if let Some(f) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Found>(&b).ok()) { if f.key == key { return Ok(f) } }
     let (patches, section, room, cave, mut report) = patches(exe, s, sandbox)?;
@@ -109,7 +109,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     });
     let favorites = hook(s.plugins.favorite_emoji_first, "FavoriteEmojiFirst", favorites::find);
     let voice = hook(s.plugins.voice_download, "VoiceDownload", voice::find);
-    let reacted = hook(s.plugins.who_reacted, "WhoReacted", reacted::find);
+    let reacted = hook(s.plugins.who_reacted && reacted::wanted(), "WhoReacted", reacted::find);
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
     let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
