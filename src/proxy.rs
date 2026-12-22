@@ -1,6 +1,6 @@
 //! The loopback proxy between Discord and discord.com. Addresses carry a random key, so nothing else
 //! on this PC can use it. If anything here can't handle some traffic, that traffic passes unchanged.
-use crate::{codec::Codec, plugins::{access, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
+use crate::{codec::Codec, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
 use anyhow::Result;
 use axum::{body::Body, extract::{ws::{self, WebSocket}, FromRequestParts, Request, State as Ax, WebSocketUpgrade}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}, Router};
 use bytes::Bytes;
@@ -273,7 +273,7 @@ async fn api_response(app: &App, s: &Settings, method: &Method, segs: &[String],
         let mut st = app.st();
         rewrite(&mut v, s, &mut st, None);
         match &segs[..] {
-            ["users", id, "profile"] => people::profile(&mut v, id, s, &st),
+            ["users", id, "profile"] => { badges::profile(&mut v, id); people::profile(&mut v, id, s, &st) }
             ["users", "@me", "settings-proto", ..] if s.plugins.volume_booster => volume::incoming(&mut v["settings"], &app.s().boosted_volumes),
             _ => {}
         }

@@ -1,6 +1,7 @@
 //! Plugins are transformations of Discord's own data. They match objects by shape ("has a username
 //! and an id"), not by endpoint, so new endpoints and fields keep working without changes here.
 pub mod access;
+pub mod badges;
 pub mod channels;
 pub mod messages;
 pub mod outgoing;
