@@ -45,9 +45,9 @@ pub struct Icon { pub name: &'static str, pub places: u8, pub size: u8, pub colo
 // The data page: +0 push (its first bytes, then on to the rest), +10 id, +18 the name's box, +20 the line it's in, +28 where this is.
 // Discord's functions, with the address for the result first: +30 new typing dots(name, length, colour), +38 dots to child(dots, source),
 // +48 new box(source), +50 flex(box), +58 items-center(box), +60 pixels(u8), +68 gap(box, pixels), +70 add child(box, child), +78 box to child(box, source).
-// +40 where the dots' size is, +80 where the end of a list item is, +88 whether this row gets dots, +90 their colour, +a0 a source location,
+// +40 where the dots' size is, +80 where the end of a list item is, +88 what this row gets, +90 their colour, +a0 a source location,
 // +c0 a name, +d0 the table's row of the channel being made, +d8 where a channel's id is in what its row is made from, +e0 its icon, +e8 whether it's muted,
-// +100 the channels with dots.
+// +f0 icon to child(icon, source), // +100 the channels with dots.
 std::arch::global_asm!(r#"
 .p2align 4
 cute_cave:
@@ -238,31 +238,45 @@ cute_cave_text_line:
     pop rbx
     ret
 
-// Makes the row of the channel at rdx with the function in r11. Its id is somewhere in there.
+// Makes the row of the voice channel at rdx with the function in r11, and notes what goes to its end:
+// 1 typing dots, 2 icons.
 cute_cave_row:
-    mov byte ptr [rip + D + 0x88], 0
+    push rcx
+    mov rax, [rip + D + 0xd8]
+    mov r10, [rdx + rax]
+    xor ecx, ecx
     mov eax, [rip + D + 0x100]
-    test eax, eax
-    jz 3f
 1:  dec eax
-    js 3f
-    lea r10, [rip + D + 0x108]
-    mov r10, [r10 + rax * 8]
-    push rax
-    mov eax, 0x30
-2:  cmp [rdx + rax * 8 - 8], r10
-    je 4f
-    dec eax
-    jnz 2b
-    pop rax
-    jmp 1b
-4:  pop rax
-    mov byte ptr [rip + D + 0x88], 1
-3:  forward
+    js 2f
+    push rdx
+    lea rdx, [rip + D + 0x108]
+    cmp r10, [rdx + rax * 8]
+    pop rdx
+    jne 1b
+    mov ecx, 1
+2:  call cute_cave_find
+    mov [rip + D + 0xd0], r10
+    test r10, r10
+    jz 5f
+3:  add r10, 8
+    cmp word ptr [r10], 0
+    jz 5f
+    test byte ptr [r10 + 2], 4
+    jz 4f
+    or ecx, 2
+4:  test byte ptr [r10 + 2], 8
+    jz 3b
+    mov rax, [rip + D + 0xe8]
+    mov byte ptr [rdx + rax], 1
+    jmp 3b
+5:  mov [rip + D + 0x88], cl
+    pop rcx
+    forward
     mov byte ptr [rip + D + 0x88], 0
+    mov qword ptr [rip + D + 0xd0], 0
     back
 
-// Finishes the row's list item at rcx with the function in r11, and puts typing dots at its end,
+// Finishes the row's list item at rcx with the function in r11, and puts icons and typing dots at its end,
 // after what may already be there.
 cute_cave_end_of_row:
     cmp byte ptr [rip + D + 0x88], 0
@@ -270,22 +284,14 @@ cute_cave_end_of_row:
     jmp r11
 1:  push rbx
     push rsi
+    push rdi
+    push r12
     sub rsp, 0x1c8
     mov rbx, rcx
     call r11
     mov rsi, [rip + D + 0x80]
     add rsi, rbx
-    lea rcx, [rsp + 0x30]
-    lea rdx, [rip + D + 0xc0]
-    mov r8d, 15
-    lea r9, [rip + D + 0x90]
-    call [rip + D + 0x30]
-    mov rax, [rip + D + 0x40]
-    mov dword ptr [rsp + rax + 0x30], 0x40c00000
-    lea rcx, [rsp + 0x80]
-    lea rdx, [rsp + 0x30]
-    lea r8, [rip + D + 0xa0]
-    call [rip + D + 0x38]
+    // A line for them all.
     lea rcx, [rsp + 0xa0]
     lea rdx, [rip + D + 0xa0]
     call [rip + D + 0x48]
@@ -306,15 +312,68 @@ cute_cave_end_of_row:
     lea rcx, [rsp + 0x130]
     mov rdx, rsi
     call [rip + D + 0x70]
-2:  lea rcx, [rsp + 0x130]
+2:  mov rdi, [rip + D + 0xd0]
+    test byte ptr [rip + D + 0x88], 2
+    jz 5f
+    mov r12d, 15
+3:  add rdi, 8
+    cmp word ptr [rdi], 0
+    jz 5f
+    test byte ptr [rdi + 2], 4
+    jz 4f
+    // An icon: no id, then the same as in `cute_cave_icons`.
+    mov cl, [rdi + 3]
+    call [rip + D + 0x60]
+    xorps xmm1, xmm1
+    movups [rsp + 0x30], xmm1
+    movups [rsp + 0x40], xmm1
+    movups [rsp + 0x50], xmm1
+    movups [rsp + 0x60], xmm1
+    mov qword ptr [rsp + 0x30], 2
+    mov dword ptr [rsp + 0x50], 6
+    movss [rsp + 0x54], xmm0
+    mov ecx, [rdi + 4]
+    mov [rsp + 0x58], ecx
+    mov ax, [rdi]
+    mov [rsp + 0x68], ax
+    mov eax, 0x100
+    test ecx, ecx
+    mov edx, 1
+    cmovz eax, edx
+    mov [rsp + 0x6a], ax
+    lea rcx, [rsp + 0x80]
+    lea rdx, [rsp + 0x30]
+    lea r8, [rip + D + 0xa0]
+    call [rip + D + 0xf0]
+    lea rcx, [rsp + 0x130]
     lea rdx, [rsp + 0x80]
     call [rip + D + 0x70]
-    mov rcx, rsi
+4:  dec r12d
+    jnz 3b
+5:  test byte ptr [rip + D + 0x88], 1
+    jz 6f
+    lea rcx, [rsp + 0x30]
+    lea rdx, [rip + D + 0xc0]
+    mov r8d, 15
+    lea r9, [rip + D + 0x90]
+    call [rip + D + 0x30]
+    mov rax, [rip + D + 0x40]
+    mov dword ptr [rsp + rax + 0x30], 0x40c00000
+    lea rcx, [rsp + 0x80]
+    lea rdx, [rsp + 0x30]
+    lea r8, [rip + D + 0xa0]
+    call [rip + D + 0x38]
+    lea rcx, [rsp + 0x130]
+    lea rdx, [rsp + 0x80]
+    call [rip + D + 0x70]
+6:  mov rcx, rsi
     lea rdx, [rsp + 0x130]
     lea r8, [rip + D + 0xa0]
     call [rip + D + 0x78]
     mov rax, rbx
     add rsp, 0x1c8
+    pop r12
+    pop rdi
     pop rsi
     pop rbx
     ret
@@ -408,7 +467,12 @@ impl Cave {
         let (a, b) = pe.function_range(add)?;
         let c = calls(pe, a, b);
         let [(_, dots), (_, child), ..] = c[..] else { bail!("{WHAT}: typing dots not found") };
-        let functions = [(0x30, new), (0x38, dots), (0x70, child)];
+        if !self.values.iter().any(|v| v.0 == 0xd8) { bail!("{WHAT}: a channel's id not found") }
+        // Of what makes icons, one is used by far the most.
+        let mut icons = pe.users_of(b"leyline::hosted::icon::Icon")?.into_iter().map(|f| Ok((pe.callers(f)?.len(), f))).collect::<Result<Vec<_>>>()?;
+        icons.sort();
+        let icon = icons.pop().filter(|i| i.0 > 50 && icons.last().is_none_or(|j| j.0 * 10 < i.0)).context("icons next to names: icon function not found")?.1;
+        let functions = [(0x30, new), (0x38, dots), (0x70, child), (0xf0, icon)];
         let (end, end_fn, row) = channel_row(pe)?;
         // lea rax, [rcx + slot]; mov [rbp - 8], rax; cmp qword [rcx + slot], 0
         let slot = Regex::new(r"(?s-u)\x48\x8d\x81(....)\x48\x89\x45.\x48\x83\xb9....\x00")?;
