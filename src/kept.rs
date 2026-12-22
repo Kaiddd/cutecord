@@ -2,7 +2,7 @@
 //!
 //! As in Vencord, its menu has no edit, reply, delete and so on, the up arrow edits the message before it, and
 //! "+:emoji:" reacts to that one. Discord asks a function for each entry of the menu, one for the reactions on top
-//! of it and one for whether a message can be edited. Our code runs in place of those: for a message in the memory
+//! of it, one for the buttons that show up over a message and one for whether a message can be edited. Our code runs in place of those: for a message in the memory
 //! shared with cutecord it gives the answer they have for "no", and for any other it goes on to them. The last
 //! message, for the reaction, it looks for by itself, the way Discord does.
 use crate::{logged, scan::{Patch, Pe}, sidebar::Extension};
@@ -14,7 +14,7 @@ pub const ROOM: usize = logged::ROOM;
 /// The entries Vencord takes away.
 const GONE: [&str; 11] = ["add-reaction", "edit", "reply", "forward", "thread", "pin", "delete", "mark-unread", "apps", "bookmark", "reminder"];
 
-// The slots: the shared memory, the three functions of Discord's, then numbers: which entries go (a bit each),
+// The slots: the shared memory, four functions of Discord's, then numbers: which entries go (a bit each),
 // where the message is in what an entry is made from, where it is in the menu, where the id is in a message, and
 // where a channel has the ring of its messages: size, start of the memory, first one, how many.
 // Everything Discord's functions get stays as it is, so that they can go on as if they had been called themselves.
@@ -23,6 +23,7 @@ core::arch::global_asm!(r#"
 .globl cc_kept_quick
 .globl cc_kept_edit
 .globl cc_kept_last
+.globl cc_kept_hover
 .globl cc_kept_slots
 .globl cc_kept_end
 .p2align 4
@@ -88,6 +89,18 @@ cc_kept_last:
     ret
 1:  xor eax, eax
     ret
+.p2align 4
+cc_kept_hover:
+    mov rax, r8
+    call 7f
+    je 1f
+    xor eax, eax
+    mov [rcx], rax
+    mov [rcx+8], rax
+    mov [rcx+15], rax
+    mov rax, rcx
+    ret
+1:  jmp [rip+cc_kept_slots+96]
 // Whether the message in rax is there: not zero. Only changes rax, r9, r10 and r11.
 7:  add rax, [rip+cc_kept_slots+56]
     mov r11, [rax]
@@ -108,17 +121,18 @@ cc_kept_last:
 4:  test r11, r11
 5:  ret
 .p2align 3
-cc_kept_slots: .fill 12, 8, 0
+cc_kept_slots: .fill 13, 8, 0
 cc_kept_end:
 "#);
-extern "C" { fn cc_kept_entry(); fn cc_kept_quick(); fn cc_kept_edit(); fn cc_kept_last(); static cc_kept_slots: u8; static cc_kept_end: u8; }
+extern "C" { fn cc_kept_entry(); fn cc_kept_quick(); fn cc_kept_edit(); fn cc_kept_last(); fn cc_kept_hover(); static cc_kept_slots: u8; static cc_kept_end: u8; }
 
-/// The instructions, where the second, third and last part start and where the slots are.
-fn code() -> (Vec<u8>, usize, usize, usize, usize) {
+/// The instructions, where each of the five parts starts and where the slots are.
+fn code() -> (Vec<u8>, [usize; 5], usize) {
     unsafe {
         let a = cc_kept_entry as *const () as *const u8;
         let at = |p: *const u8| p as usize - a as usize;
-        (std::slice::from_raw_parts(a, at(&raw const cc_kept_end)).to_vec(), at(cc_kept_quick as *const () as _), at(cc_kept_edit as *const () as _), at(cc_kept_last as *const () as _), at(&raw const cc_kept_slots))
+        let parts = [cc_kept_entry as *const (), cc_kept_quick as _, cc_kept_edit as _, cc_kept_last as _, cc_kept_hover as _].map(|p| at(p as _));
+        (std::slice::from_raw_parts(a, at(&raw const cc_kept_end)).to_vec(), parts, at(&raw const cc_kept_slots))
     }
 }
 
@@ -189,9 +203,15 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     // That one looks its channel up: add rdi, channel. The message's own id is right before it.
     let check = to(quick + 52)?;
     let id = Regex::new(r"(?s-u)\x48\x81\xc7(....)\x4c\x89\xe1\x48\x89\xfa\xe8")?.captures(pe.bytes(check, 0x80).context("code")?).map(|c| number(&c[1])).context("menu of deleted messages: no channel")? - 8;
+    // It says no to everything for messages it knows nothing about: xmm0 is zero; movdqu [rsi], xmm0; mov qword [rsi + 15], 0
+    if !has(check, &[0xf3, 0x0f, 0x7f, 0x06, 0x48, 0xc7, 0x46, 15, 0, 0, 0, 0])? { bail!("{WHAT}: other permissions") }
     let quick = pe.function_start(quick)?;
     let quicks = pe.callers(quick)?;
     if quicks.is_empty() { bail!("{WHAT}: no reactions") }
+
+    // The buttons over a message ask that too.
+    let bars = pe.users_of(b"MessageHoverBar")?;
+    let bar = one(pe.callers(check)?.into_iter().filter(|c| pe.function_start(*c).is_ok_and(|f| bars.contains(&f))).collect(), "bars with buttons")?;
 
     // The up arrow goes through the messages: lea rcx, [r12 + 16]; mov rdx, rsi; call; ..; test al, al; je
     let edit = only(r"(?s-u)\x4d\x8d\x77\xf0\x4d\x8b\x67\xf0\x49\x8d\x4c\x24\x10\x48\x89\xf2\xe8....\x48\x89\xe9\x4c\x89\xea\x84\xc0\x74", "searches for a message to edit")? + 16;
@@ -208,12 +228,12 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let v = pe.callers(last)?.into_iter().filter(|c| [b'+', b':'].iter().all(|l| pe.function_start(*c).and_then(|f| has(f, &[0x41, 0xb8, *l, 0, 0, 0])).unwrap_or(false))).collect();
     let react = one(v, "reactions by text")?;
 
-    let (mut code, second, third, fourth, slots) = code();
+    let (mut code, parts, slots) = code();
     for (i, n) in [bits, from, message, id, size, start, first, len].into_iter().enumerate() { code[slots + 32 + i * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes()) }
-    let mut calls = vec![(patch(edit)?, third), (patch(react)?, fourth)];
-    for c in entries { calls.push((patch(c)?, 0)) }
-    for c in quicks { calls.push((patch(c)?, second)) }
-    Ok(Extension::hooks(code, slots, vec![(slots + 8, entry), (slots + 16, quick), (slots + 24, to(edit + 1)?)], calls))
+    let mut calls = vec![(patch(edit)?, parts[2]), (patch(react)?, parts[3]), (patch(bar)?, parts[4])];
+    for c in entries { calls.push((patch(c)?, parts[0])) }
+    for c in quicks { calls.push((patch(c)?, parts[1])) }
+    Ok(Extension::hooks(code, slots, vec![(slots + 8, entry), (slots + 16, quick), (slots + 24, to(edit + 1)?), (slots + 96, check)], calls))
 }
 
 #[cfg(test)]
@@ -243,8 +263,8 @@ mod tests {
         use windows_sys::Win32::System::Memory::*;
         let ids: Vec<u64> = (1..3000).map(|i| 1_400_000_000_000_000_000 + (i << 22)).collect();
         let room = logged::tests::filled(&ids);
-        let (mut c, second, third, fourth, slots) = code();
-        for (i, v) in [room.as_ptr() as u64, cc_test_kept as *const () as u64, cc_test_kept as *const () as u64, cc_test_kept as *const () as u64, 1 << 0 | 1 << 5 | 1 << 63, 0x50, 0x80, 0x18, 8, 16, 24, 32].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
+        let (mut c, parts, slots) = code();
+        for (i, v) in [room.as_ptr() as u64, cc_test_kept as *const () as u64, cc_test_kept as *const () as u64, cc_test_kept as *const () as u64, 1 << 0 | 1 << 5 | 1 << 63, 0x50, 0x80, 0x18, 8, 16, 24, 32, cc_test_kept as *const () as u64].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
         unsafe {
             let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
             std::ptr::copy_nonoverlapping(c.as_ptr(), at, c.len());
@@ -266,11 +286,17 @@ mod tests {
                 for (tag, listed) in [(0u8, true), (5, true), (63, true), (1, false), (62, false), (64, false), (255, false)] {
                     let (mut out, action) = ([3u64; 2], [tag, 9]);
                     let (o, e, x) = (out.as_mut_ptr() as u64, &raw const env as u64, action.as_ptr() as u64);
-                    let r = call(0, o, e, x);
+                    let r = call(parts[0], o, e, x);
                     if gone && listed { assert_eq!((r, std::ptr::read_volatile(&out)), (o, [u64::MAX, 3])) } else { assert_eq!((r, std::ptr::read_volatile(&out)), (o.wrapping_add(e).wrapping_add(x) + 5, [3, 3])) }
                 }
-                assert_eq!(call(second, env, 6, 7), if gone { 0 } else { env + 18 });
-                assert_eq!(call(third, held, 6, 7), if gone { 0 } else { held + 18 });
+                assert_eq!(call(parts[1], env, 6, 7), if gone { 0 } else { env + 18 });
+                assert_eq!(call(parts[2], held, 6, 7), if gone { 0 } else { held + 18 });
+                let mut may = [1u8; 24];
+                let m = may.as_mut_ptr() as u64;
+                let r = call(parts[4], m, 6, held);
+                let mut want = [0u8; 24];
+                want[23] = 1;
+                assert_eq!((r, std::ptr::read_volatile(&may)), if gone { (m, want) } else { (m.wrapping_add(held) + 11, [1; 24]) });
             }
             // The ring: from the third place on, over its end. Every fourth is one Discord skips by itself.
             let (a, b) = (ids[7], ids[0] + 1);
@@ -280,7 +306,7 @@ mod tests {
                 for (i, h) in held.iter().enumerate() { ring[(i + 2) % 5] = [h.as_ptr() as u64, 0xff00 | (i % 4 == 3) as u64] }
                 let channel = [0u64, 5, ring.as_ptr() as u64, 2, held.len() as u64];
                 let (r, id): (u64, u64);
-                asm!("mov r12, rsp", "and rsp, -16", "sub rsp, 32", "call r14", "mov rsp, r12", in("r14") at.add(fourth), in("rcx") channel.as_ptr(), lateout("rax") r, lateout("rdx") id, out("r12") _, clobber_abi("win64"));
+                asm!("mov r12, rsp", "and rsp, -16", "sub rsp, 32", "call r14", "mov rsp, r12", in("r14") at.add(parts[3]), in("rcx") channel.as_ptr(), lateout("rax") r, lateout("rdx") id, out("r12") _, clobber_abi("win64"));
                 assert_eq!((r == 1).then_some(id), last);
             }
             VirtualFree(at as _, 0, MEM_RELEASE);
@@ -293,7 +319,7 @@ mod tests {
         let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
         let pe = Pe::open(std::path::Path::new(&p)).unwrap();
         let (b, p) = find(&pe).unwrap().place(pe.base, pe.base + 0x3000_0000).unwrap();
-        println!("{:x?} {:x?}", b[code().4..].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(), p.iter().map(|p| p.rva).collect::<Vec<_>>());
-        assert_eq!(p.len(), 6);
+        println!("{:x?} {:x?}", b[code().2..].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(), p.iter().map(|p| p.rva).collect::<Vec<_>>());
+        assert_eq!(p.len(), 7);
     }
 }
