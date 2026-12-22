@@ -4,6 +4,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 const HISTORY: u64 = 1 << 16;
+/// Discord withholds the name of a channel with this flag, and may make up the rest.
+const OBFUSCATED: u64 = 1 << 17;
 /// Everything that writes or connects. The client greys these out itself when they're denied.
 const WRITE: u64 = 1 << 11 | 1 << 6 | 1 << 20 | 1 << 21 | 1 << 35 | 1 << 36 | 1 << 38 | 1 << 13 | 1 << 14 | 1 << 15 | 1 << 31 | 1 << 46 | 1 << 49;
 pub const TYPING_SECS: u64 = 10;
@@ -26,11 +28,13 @@ pub fn recheck_hidden(s: &Settings, st: &mut State) -> Vec<Value> {
     if !(std::mem::take(&mut st.moved) && s.channel_filter == "voice_with_users") && by == st.listed_by { return vec![] }
     st.listed_by = by;
     let all: Vec<String> = st.hidden.iter().cloned().collect();
-    all.iter().filter_map(|id| {
-        let before = st.listed.contains(id);
-        let e = channel_event(id, s, st);
-        e.filter(|_| before != st.listed.contains(id))
-    }).collect()
+    let (ids, mut events): (Vec<String>, Vec<Value>) = all.into_iter().filter_map(|id| {
+        let before = st.listed.contains(&id);
+        let e = channel_event(&id, s, st)?;
+        (before != st.listed.contains(&id)).then_some((id, e))
+    }).unzip();
+    events.extend(categories(&ids, s, st));
+    events
 }
 
 /// How a hidden channel's row looks: Vencord's two ways. A voice channel's gets its lock from Discord itself.
@@ -40,20 +44,34 @@ pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
         else { Icon { name: "Lock", places: cave::CHANNEL, size: 20, color: cave::PLAIN } }]
 }
 
+fn obfuscated(ch: &Value) -> bool { ch["flags"].as_u64().unwrap_or(0) & OBFUSCATED != 0 }
+fn is_hidden(ch: &Value, guild_id: &str, g: &Guild, me: &str) -> bool { obfuscated(ch) || g.permissions(guild_id, me, ch) & VIEW_CHANNEL == 0 }
+
+/// Events for the categories of channels that came into the list or left it: they may have to come or go too.
+pub fn categories(of: &[String], s: &Settings, st: &mut State) -> Vec<Value> {
+    let l: std::collections::BTreeSet<String> = of.iter().filter_map(|id| Some(st.guilds.get(st.channel_guild.get(id)?)?.channels.get(id)?.s("parent_id")?.into())).collect();
+    l.iter().filter_map(|c| channel_event(c, s, st)).collect()
+}
+
 /// A channel as the client should see it.
 pub fn view(ch: &Value, guild_id: &str, s: &Settings, st: &mut State) -> Value {
     let mut c = ch.clone();
     let id = c.s("id").unwrap_or("").to_string();
     let Some(g) = st.guilds.get(guild_id) else { return c };
-    let hidden = hideable(&c) && g.permissions(guild_id, &st.me, &c) & VIEW_CHANNEL == 0;
+    let hidden = is_hidden(&c, guild_id, g, &st.me);
+    // A category is there for the channels in it.
+    let holds = hidden && c["type"] == 4 && g.channels.values().any(|x| x.s("parent_id") == Some(&id) && hideable(x) && is_hidden(x, guild_id, g, &st.me) && wanted(x, s, st));
+    let hidden = hidden && hideable(&c);
     if hidden { st.hidden.insert(id.clone()); } else { st.hidden.remove(&id); }
     let listed = hidden && wanted(&c, s, st);
     if if listed { st.listed.insert(id.clone()) } else { st.listed.remove(&id) } { st.changed.insert(id); }
-    if listed {
+    if listed || holds {
         if !c["permission_overwrites"].is_array() { c["permission_overwrites"] = json!([]) }
         let ow = c["permission_overwrites"].as_array_mut().unwrap();
         ow.retain(|o| o.s("id") != Some(&st.me));
         ow.push(json!({ "id": st.me, "type": 1, "allow": (VIEW_CHANNEL | HISTORY).to_string(), "deny": WRITE.to_string() }));
+        // The client hides a channel with this flag whatever its permissions say. "No Access" is what it calls one.
+        if obfuscated(&c) { c["flags"] = (c["flags"].as_u64().unwrap_or(0) & !OBFUSCATED).into(); c["name"] = "No Access".into() }
         // Without this every hidden channel would look unread forever.
         c["last_message_id"] = Value::Null;
     }
@@ -83,12 +101,14 @@ pub fn guild(g: &mut Value, s: &Settings, st: &mut State) {
 /// CHANNEL_UPDATE events for every channel whose visibility changed with the account's roles.
 pub fn refresh(guild_id: &str, s: &Settings, st: &mut State) -> Vec<Value> {
     let chans: Vec<Value> = st.guilds.get(guild_id).map(|g| g.channels.values().cloned().collect()).unwrap_or_default();
-    chans.iter().filter_map(|c| {
+    let (ids, mut events): (Vec<String>, Vec<Value>) = chans.iter().filter_map(|c| {
         let id = c.s("id")?;
         let before = st.hidden.contains(id);
         let v = view(c, guild_id, s, st);
-        (before != st.hidden.contains(id)).then(|| update(v, guild_id))
-    }).collect()
+        (before != st.hidden.contains(id)).then(|| (id.to_string(), update(v, guild_id)))
+    }).unzip();
+    events.extend(categories(&ids, s, st));
+    events
 }
 
 pub fn update(mut c: Value, guild_id: &str) -> Value { c["guild_id"] = guild_id.into(); json!({ "op": 0, "t": "CHANNEL_UPDATE", "d": c }) }
@@ -178,8 +198,6 @@ pub fn local_history(channel: &str, s: &Settings, st: &mut State) -> Option<Valu
     let c = g.channels.get(channel)?;
     let n = |k: &str| c[k].as_u64().unwrap_or(0);
     let flag = |c: &Value, f: u64| c["flags"].as_u64().unwrap_or(0) & f != 0;
-    // Discord withholds the name of some, and may make up the rest.
-    const OBFUSCATED: u64 = 1 << 17;
     let (kind, secret) = (n("type"), flag(c, OBFUSCATED));
     let (forum, voice) = (matches!(kind, 15 | 16), matches!(kind, 2 | 13));
     let name = match kind { 0 => "text", 2 => "voice", 5 => "announcement", 13 => "stage", 15 => "forum", 16 => "media", _ => "unknown" };
@@ -317,6 +335,31 @@ mod tests {
         assert!(recheck_hidden(&s, &mut st).len() == 1 && st.listed.contains(v));
         s.plugins.show_hidden_channels = false;
         assert!(recheck_hidden(&s, &mut st).len() == 1 && st.listed.is_empty());
+    }
+    /// What Discord sends for a channel this account can't see: the client hides it whatever its permissions say, as long as it has the flag.
+    #[test]
+    fn channels_discord_withholds_are_listed_without_their_flag() {
+        let (mut s, mut st, mut g) = setup();
+        let deny = json!([{ "id": G, "type": 0, "allow": "0", "deny": "1024" }]);
+        let secret = |id: &str, kind: u64, parent: Value| json!({ "id": id, "type": kind, "name": "___hidden___", "flags": 1 << 17 | 1 << 4, "parent_id": parent, "permission_overwrites": deny });
+        let (cat, text, voice, empty) = ("175928847299117500", "175928847299117501", "175928847299117502", "175928847299117503");
+        g["channels"] = json!([secret(cat, 4, Value::Null), secret(text, 0, cat.into()), secret(voice, 2, cat.into()), secret(empty, 4, Value::Null)]);
+        st.note_guild(&g);
+        guild(&mut g, &s, &mut st);
+        let sees = |c: &Value, st: &State| c["flags"].as_u64().unwrap() & OBFUSCATED == 0 && st.guilds[G].permissions(G, "5", c) & VIEW_CHANNEL != 0;
+        for c in &g["channels"].as_array().unwrap()[..3] { assert!(sees(c, &st) && c["name"] == "No Access" && c["flags"] == 16, "{c}") }
+        // A category without any channel stays away, and none of them has a channel's lock.
+        assert!(!sees(&g["channels"][3], &st) && st.listed.len() == 2 && !st.hidden.contains(cat));
+        assert!(local_history(text, &s, &mut st).unwrap()[0]["embeds"][0]["title"].as_str().unwrap().ends_with("Hidden text channel"));
+        // With the last channel the category goes, and it comes back with the first.
+        s.channel_filter = "voice_with_users".into();
+        let e = recheck_hidden(&s, &mut st);
+        assert!(e.len() == 3 && e.iter().all(|e| !sees(&e["d"], &st) && e["d"]["name"] == "___hidden___") && e[2]["d"]["id"] == cat, "{e:?}");
+        s.channel_filter = "voice".into();
+        let e = recheck_hidden(&s, &mut st);
+        assert!(e.len() == 2 && e.iter().all(|e| sees(&e["d"], &st)) && e[1]["d"]["id"] == cat, "{e:?}");
+        s.plugins.show_hidden_channels = false;
+        assert!(recheck_hidden(&s, &mut st).iter().all(|e| !sees(&e["d"], &st)));
     }
     #[test]
     fn gaining_a_role_reveals_the_channel() {

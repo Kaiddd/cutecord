@@ -571,8 +571,11 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" => if let (Some(g), Some(id)) = (&gid, d.s("id").map(str::to_string)) {
                 st.channel_guild.insert(id.clone(), g.clone());
                 if let Some(n) = d.s("name") { st.channel_names.insert(id.clone(), n.into()); }
+                let i = id.clone();
                 if let Some(x) = st.guilds.get_mut(g) { x.channels.insert(id, d.clone()); }
+                let was = st.listed.contains(&i);
                 *d = channels::view(d, g, s, st);
+                if was != st.listed.contains(&i) { after = channels::categories(&[i], s, st) }
             },
             "CHANNEL_DELETE" => if let (Some(g), Some(id)) = (&gid, d.s("id")) { if let Some(x) = st.guilds.get_mut(g) { x.channels.remove(id); } st.hidden.remove(id); },
             "THREAD_CREATE" => if let (Some(g), Some(id)) = (&gid, d.s("id")) { st.channel_guild.insert(id.into(), g.clone()); },
