@@ -1,7 +1,7 @@
 //! What the plugins share, and what they do with what passes through Discord: its messages (`dispatch`), what the
 //! client says (`client_frame`), and its requests (`request`, `api_response`). Discord's own code connects and asks;
 //! `link.rs` only shows cutecord what's in it. If anything here can't handle something, it stays as it is.
-use crate::{author, colors, copyfile, favorites, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
+use crate::{author, colors, copyfile, favorites, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::{collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::Duration};
@@ -38,6 +38,9 @@ pub struct App {
     /// WhoReacted: what's in the memory shared with Discord.
     pub reacted: Mutex<reacted::Shown>,
     pub copied: Mutex<copyfile::Copied>,
+    /// Where the memory shared with clicks.rs' and rawbar.rs' code is (0: not there).
+    pub clicks: AtomicUsize,
+    pub raw_button: AtomicUsize,
     /// MessageLogger: the deleted messages Discord draws in red.
     pub logged: Mutex<logged::Marks>,
     /// The messages only the logger still shows, for the code that offers less for them.
@@ -94,7 +97,7 @@ impl App {
         Ok(Arc::new(Self {
             pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), copied: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), copied: Default::default(), clicks: Default::default(), raw_button: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
@@ -238,6 +241,11 @@ impl App {
         self.show_message(ch, id);
     }
 
+    /// Tells ViewRaw's button about the settings and our icon.
+    pub fn raw_button(&self, s: &Settings, pid: u32) {
+        let icon = self.icons.lock().unwrap().as_ref().and_then(|t| t.number("raw"));
+        rawbar::tell(pid, self.raw_button.load(Ordering::Relaxed), icon, s);
+    }
     /// Has Discord draw a message again.
     pub fn redraw(&self, ch: &str, id: &str) {
         let g = self.st().channel_guild.get(ch).cloned();

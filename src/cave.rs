@@ -2266,6 +2266,7 @@ impl Table {
     /// The thread that hears about clicks.
     pub fn listener(&self, thread: u32) { self.write(self.base + CODE + 0x9f0, &thread.to_le_bytes()) }
     /// Discord took our own icons, the first with this number.
+    pub fn number(&self, name: &str) -> Option<u16> { self.numbers.get(name).copied() }
     pub fn own_icons(&mut self, first: usize) { for (i, x) in shapes::all().enumerate() { self.numbers.insert(x.0.into(), (first + i) as u16); } }
     /// Where an id's row is or will be: close to where its hash points, so that the code finds it.
     fn row(&mut self, id: u64) -> Option<usize> {

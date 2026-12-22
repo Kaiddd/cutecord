@@ -2,7 +2,7 @@
 //!
 //! Clicks come from Windows' accessibility events for Discord's window (no input hook, nothing global),
 //! and Discord's own accessibility tree says what was clicked. Its ids don't depend on the language.
-use crate::{cave, copyfile, launch, page, pop::{self, Show}, app::App, tools::{self, Node, Role}, voice};
+use crate::{cave, clicks, copyfile, rawbar, launch, page, pop::{self, Show}, app::App, tools::{self, Node, Role}, voice};
 use std::{cell::RefCell, sync::{atomic::Ordering, mpsc::{channel, Receiver, RecvTimeoutError, Sender}, Arc}, time::{Duration, Instant}};
 use windows::{core::*, Win32::{Foundation::*, System::{Com::*, Threading::GetCurrentThreadId, Variant::VARIANT}, UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
 
@@ -58,7 +58,7 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
     app.ui.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
     if let at @ 1.. = app.voice.load(Ordering::Relaxed) { launch::poke(pid, at, &unsafe { GetCurrentThreadId() }.to_le_bytes()) }
     if let Some(t) = &*app.icons.lock().unwrap() { t.listener(unsafe { GetCurrentThreadId() }) }
-    if let at @ 1.. = app.copied.lock().unwrap().at { launch::poke(pid, at, &unsafe { GetCurrentThreadId() }.to_le_bytes()) }
+    if let at @ 1.. = app.clicks.load(Ordering::Relaxed) { launch::poke(pid, at, &unsafe { GetCurrentThreadId() }.to_le_bytes()) }
     let (tx, rx) = channel();
     CLICKS.with(|c| *c.borrow_mut() = Some((tx, hwnd.0 as isize)));
     let (h, ui, a) = (hwnd.0 as isize, unsafe { GetCurrentThreadId() }, app.clone());
@@ -79,7 +79,8 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                 pop::SHOW if m.hwnd.is_invalid() => pop::receive(app, hwnd, m.lParam),
                 voice::CLICK if m.hwnd.is_invalid() => tools::save_shown(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
                 cave::CLICK if m.hwnd.is_invalid() => app.go_to_voice(m.wParam.0 as u64),
-                copyfile::CLICK if m.hwnd.is_invalid() => copyfile::pressed(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
+                clicks::COPY if m.hwnd.is_invalid() => copyfile::pressed(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
+                clicks::RAW if m.hwnd.is_invalid() => rawbar::pressed(app, m.wParam.0 as u64, m.lParam.0 == 1),
                 HIDE if m.hwnd.is_invalid() => { page::with(|p| p.hide()); }
                 WM_TIMER if m.hwnd.is_invalid() => if !IsWindow(Some(hwnd)).as_bool() || app.pid.load(Ordering::Relaxed) != pid { break },
                 _ => { DispatchMessageW(&m); }
