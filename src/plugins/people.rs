@@ -1,6 +1,8 @@
 //! ShowMeYourName, PlatformIndicators, UserVoiceShow, SortFriendRequests.
-use crate::{settings::Settings, state::{Json, State}};
+use crate::{cave::{self, Icon}, settings::Settings, state::{Json, State, VIEW_CHANNEL}};
 use serde_json::{json, Value};
+
+const CONNECT: u64 = 1 << 20;
 
 fn plain(s: &str) -> String { s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() }
 
@@ -56,38 +58,39 @@ pub fn seen(v: &Value, st: &mut State) {
     note(v.s("nickname"), who.or_else(|| id(v)));
 }
 
-fn platforms(cs: &Value) -> String {
-    [("desktop", "🖥️"), ("web", "🌐"), ("mobile", "📱"), ("embedded", "🎮"), ("vr", "🥽")].iter()
-        .filter(|(k, _)| cs.s(k).is_some_and(|x| x != "offline")).map(|(_, e)| *e).collect()
+/// PlatformIndicators, UserVoiceShow: remembers what the icons next to a name depend on.
+pub fn presence(v: &Value, st: &mut State) {
+    let Some(d) = v.get("client_status").filter(|d| d.is_object()) else { return };
+    let Some(id) = v.get("user").and_then(|u| u.s("id")).or(v.s("user_id")) else { return };
+    if id != st.me && st.devices.get(id) != Some(d) { st.devices.insert(id.into(), d.clone()); st.changed.insert(id.into()); }
 }
 
-pub fn presence(v: &mut Value, s: &Settings, st: &State) {
-    if !v.get("client_status").is_some_and(Value::is_object) || !v.get("activities").is_some_and(Value::is_array) { return }
-    let id = v.get("user").and_then(|u| u.s("id")).or(v.s("user_id")).unwrap_or("");
-    if id == st.me { return }
-    let mut tag = if s.plugins.platform_indicators { platforms(&v["client_status"]) } else { String::new() };
-    if s.plugins.user_voice_show {
-        if let Some(c) = st.voice.get(id).and_then(|c| st.channel_names.get(c)) { tag += &format!("🔊 {c}"); }
-    }
-    if tag.is_empty() { return }
-    let Some(acts) = v["activities"].as_array_mut() else { return };
-    match acts.iter_mut().find(|a| a["type"] == 4) {
-        Some(a) => { let old = a.s("state").unwrap_or("").to_string(); a["state"] = format!("{tag} {old}").trim_end().into() }
-        None => acts.push(json!({ "id": "custom", "name": "Custom Status", "type": 4, "state": tag, "created_at": 0 })),
-    }
+/// Your own devices come as sessions.
+pub fn sessions(list: &[Value], st: &mut State) {
+    let mut d = json!({});
+    for x in list { if let (Some(c), Some(s)) = (x["client_info"].s("client"), x.s("status").filter(|_| x.s("session_id") != Some("all"))) { d[c] = s.into() } }
+    st.devices.insert(st.me.clone(), d);
+    st.changed.insert(st.me.clone());
 }
 
-/// `GET /users/{id}/profile`
-pub fn profile(v: &mut Value, id: &str, s: &Settings, st: &State) {
-    if !s.plugins.user_voice_show { return }
-    let Some(ch) = st.voice.get(id) else { return };
-    let place = st.channel_guild.get(ch).and_then(|g| st.guilds.get(g)).map_or(String::new(), |g| format!(" in **{}**", g.name));
-    for k in ["user_profile", "user"] {
-        if let Some(p) = v.get_mut(k).filter(|p| p.get("bio").is_some()) {
-            let bio = p.s("bio").unwrap_or("").to_string();
-            p["bio"] = format!("🔊 <#{ch}>{place}\n{bio}").trim_end().into();
+/// The icons next to somebody's name.
+pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
+    let mut out = vec![];
+    if s.plugins.platform_indicators && !st.users.get(id).is_some_and(|u| u.bot) {
+        for (k, name) in [("desktop", "Screen"), ("web", "GlobeEarth"), ("mobile", "MobilePhone"), ("embedded", "GameController"), ("vr", "VrHeadset")] {
+            let color = match st.devices.get(id).and_then(|d| d.s(k)) { Some("online") => 0x45a366, Some("idle") => 0xffc04e, Some("dnd") => 0xda3e44, _ => continue };
+            out.push(Icon { name, places: cave::MEMBERS, size: if k == "mobile" { 14 } else { 17 }, color });
         }
     }
+    if s.plugins.user_voice_show {
+        if let Some(c) = st.voice.get(id) {
+            let locked = st.channel_guild.get(c).and_then(|g| { let x = st.guilds.get(g)?; Some(x.permissions(g, &st.me, x.channels.get(c)?) & (VIEW_CHANNEL | CONNECT) != VIEW_CHANNEL | CONNECT) }) == Some(true);
+            let name = match st.silent.get(id) { _ if locked => "VoiceLock", Some(true) => "HeadphonesSlash", Some(false) => "MicrophoneSlash", None => "VoiceNormal" };
+            // The member list already says "In voice", but not that somebody can't hear or talk.
+            if name != "VoiceNormal" { out.push(Icon { name, places: cave::MEMBERS, size: 16, color: cave::PLAIN }) }
+        }
+    }
+    out
 }
 
 pub fn sort_requests(d: &mut Value, s: &Settings) {
@@ -138,16 +141,20 @@ mod tests {
         assert_eq!(without_username("Other", "bob", &s), "Other");
     }
     #[test]
-    fn platforms_go_in_the_custom_status() {
+    fn a_device_is_an_icon_in_the_colour_of_its_status() {
         let (s, mut st) = (Settings::default(), st());
-        st.voice.insert("2".into(), "7".into());
-        st.channel_names.insert("7".into(), "Lounge".into());
-        let mut p = json!({ "user": { "id": "2" }, "client_status": { "desktop": "online", "mobile": "idle" }, "activities": [{ "type": 4, "state": "zzz" }] });
-        presence(&mut p, &s, &st);
-        assert_eq!(p["activities"][0]["state"], "🖥️📱🔊 Lounge zzz");
-        let mut p = json!({ "user": { "id": "1" }, "client_status": { "desktop": "online" }, "activities": [] });
-        presence(&mut p, &s, &st);
-        assert_eq!(p["activities"], json!([]));
+        presence(&json!({ "user": { "id": "2" }, "client_status": { "desktop": "dnd", "mobile": "idle", "web": "offline" }, "activities": [] }), &mut st);
+        assert!(st.changed.contains("2"));
+        assert_eq!(icons("2", &s, &st).iter().map(|i| (i.name, i.color)).collect::<Vec<_>>(), [("Screen", 0xda3e44), ("MobilePhone", 0xffc04e)]);
+        sessions(&[json!({ "session_id": "all", "status": "dnd", "client_info": { "client": "unknown" } }), json!({ "session_id": "a", "status": "online", "client_info": { "client": "web" } })], &mut st);
+        assert_eq!(icons("1", &s, &st).iter().map(|i| i.name).collect::<Vec<_>>(), ["GlobeEarth"]);
+        st.users.entry("2".into()).or_default().bot = true;
+        assert!(icons("2", &s, &st).is_empty());
+        let voice = |mute: bool| json!({ "user_id": "2", "channel_id": "7", "self_mute": mute });
+        st.note_voice(&voice(false));
+        assert!(icons("2", &s, &st).is_empty());
+        st.note_voice(&voice(true));
+        assert_eq!(icons("2", &s, &st)[0].name, "MicrophoneSlash");
     }
     #[test]
     fn newest_requests_first_without_moving_friends() {

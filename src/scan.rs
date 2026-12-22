@@ -121,6 +121,10 @@ impl Pe {
         Ok(out)
     }
 
+    pub fn is_code(&self, rva: usize) -> Result<bool> { let s = self.section(".text")?.0; Ok(rva >= s.rva && rva < s.rva + s.vsize) }
+    /// Where a pattern is in the code.
+    pub fn code_matches(&self, re: &regex::bytes::Regex) -> Result<Vec<usize>> { let (s, d) = self.section(".text")?; Ok(re.find_iter(d).map(|m| s.rva + m.start()).collect()) }
+
     pub fn text_start(&self) -> Result<usize> { Ok(self.section(".text")?.0.rva) }
 
     /// Lists of icon names, each in the order of the icon numbers.

@@ -1,6 +1,6 @@
 //! Has Discord's launcher start the client suspended, applies the verified patches in memory, and resumes it.
 //! The client's files are never modified, so Discord's updater and code signature are unaffected.
-use crate::{room::Room, scan::{Patch, Pe}, sidebar::Extension, win};
+use crate::{cave::{Cave, Table}, room::Room, scan::{Patch, Pe}, sidebar::Extension, win};
 use anyhow::{bail, Context, Result};
 use std::{collections::HashSet, ffi::{c_void, OsString}, os::windows::{io::AsRawHandle, process::CommandExt}, path::{Path, PathBuf}, process::Command, time::{Duration, Instant}};
 use windows_sys::Win32::{
@@ -50,8 +50,8 @@ fn near(h: *mut c_void, base: usize, len: usize) -> Option<*mut c_void> {
 }
 
 /// Puts something of cutecord's next to Discord's code. Everything is checked before anything
-/// changes, so when this fails Discord is as it was.
-fn extend(h: *mut c_void, base: usize, what: &str, len: usize, place: impl Fn(usize) -> Result<(Vec<u8>, Vec<Patch>)>) -> Result<()> {
+/// changes, so when this fails Discord is as it was. Its first part, `code`, is made executable.
+fn extend(h: *mut c_void, base: usize, what: &str, (len, code): (usize, usize), place: impl Fn(usize) -> Result<(Vec<u8>, Vec<Patch>)>) -> Result<usize> {
     unsafe {
         let at = near(h, base, len).with_context(|| format!("{what}: no free memory near Discord's code"))?;
         let (blob, patches) = place(at as usize)?;
@@ -60,8 +60,9 @@ fn extend(h: *mut c_void, base: usize, what: &str, len: usize, place: impl Fn(us
             if ReadProcessMemory(h, (base + p.rva) as _, cur.as_mut_ptr() as _, cur.len(), std::ptr::null_mut()) == 0 || cur != p.old { bail!("{what}: memory doesn't match the file") }
         }
         let mut prot = 0;
-        if WriteProcessMemory(h, at, blob.as_ptr() as _, blob.len(), std::ptr::null_mut()) == 0 || VirtualProtectEx(h, at, blob.len(), PAGE_EXECUTE_READ, &mut prot) == 0 { bail!("{what}: writing it failed") }
-        patches.iter().try_for_each(|p| apply(h, base, p)).map_err(|e| e.context(Half))
+        if WriteProcessMemory(h, at, blob.as_ptr() as _, blob.len(), std::ptr::null_mut()) == 0 || VirtualProtectEx(h, at, code, PAGE_EXECUTE_READ, &mut prot) == 0 { bail!("{what}: writing it failed") }
+        patches.iter().try_for_each(|p| apply(h, base, p)).map_err(|e| e.context(Half))?;
+        Ok(at as usize)
     }
 }
 /// Some of its patches are in and some aren't: Discord must not run like that.
@@ -203,10 +204,13 @@ pub fn direct(exe: &Path, args: &[OsString], env: &[(String, String)]) -> Result
 }
 
 /// Patches a client that hasn't started running, and lets it run.
-pub fn begin(p: &Proc, patches: &[Patch], section: Option<&Extension>, room: Option<(&Room, (f32, f32))>) -> Result<()> {
+pub fn begin(p: &Proc, patches: &[Patch], section: Option<&Extension>, room: Option<(&Room, (f32, f32))>, cave: Option<&Cave>) -> Result<Option<Table>> {
     let b = image_base(p.h)?;
     patches.iter().try_for_each(|x| apply(p.h, b, x))?;
-    let done = [section.map(|x| extend(p.h, b, "settings section", x.len(), |at| x.place(b, at))), room.map(|(x, n)| extend(p.h, b, "room under menus", x.len(), |at| x.place(b, at, n)))];
-    for r in done.into_iter().flatten() { match r { Err(e) if e.is::<Half>() => return Err(e), Err(e) => eprintln!("skipped: {e:#}"), Ok(()) => {} } }
-    resume(p.pid)
+    let ok = |r: Result<usize>| match r { Err(e) if e.is::<Half>() => Err(e), Err(e) => { eprintln!("skipped: {e:#}"); Ok(None) } Ok(at) => Ok(Some(at)) };
+    if let Some(x) = section { ok(extend(p.h, b, "settings section", (x.len(), x.len()), |at| x.place(b, at)))?; }
+    if let Some((x, n)) = room { ok(extend(p.h, b, "room under menus", (x.len(), x.len()), |at| x.place(b, at, n)))?; }
+    let table = match cave { Some(x) => ok(extend(p.h, b, "icons next to names", (Cave::LEN, Cave::CODE), |at| x.place(b, at)))?.map(|at| Table::new(p.h, at, x)), None => None };
+    resume(p.pid)?;
+    Ok(table)
 }
