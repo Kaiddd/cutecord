@@ -28,6 +28,7 @@ plugins! {
     disable_hardware_acceleration "DisableHardwareAcceleration" ["Client"] false restart "Decode videos and screenshares on the CPU. Discord removed this setting in its native client.";
     experiments "Experiments" ["Developers", "Utility"] true restart "Enable Access to Experiments & other dev-only features in Discord!";
     fake_nitro "FakeNitro" ["Emotes", "Chat"] true "Allows you to send fake emojis and stickers";
+    favorite_emoji_first "FavoriteEmojiFirst" ["Emotes", "Customisation"] true restart "Puts your favorite emoji first in the emoji autocomplete.";
     fix_images_quality "FixImagesQuality" ["Media", "Appearance"] true "Improves quality of images by loading them at their original resolution";
     force_owner_crown "ForceOwnerCrown" ["Roles", "Appearance", "Servers"] true "Force the owner crown next to usernames even if the server is large.";
     keep_current_channel "KeepCurrentChannel" ["Utility", "Organisation"] true "Attempt to navigate to the channel you were in before loading Discord.";

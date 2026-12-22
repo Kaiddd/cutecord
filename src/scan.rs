@@ -322,7 +322,7 @@ impl Pe {
     fn text_at(&self, rva: usize) -> Option<&[u8]> { self.bytes(self.u64_at(rva)?.checked_sub(self.base)?, self.u64_at(rva + 8).filter(|n| *n < 1024)?) }
 
     /// The functions that mention a source file (for their error messages).
-    fn users_of_file(&self, name: &str) -> Result<Vec<usize>> {
+    pub fn users_of_file(&self, name: &str) -> Result<Vec<usize>> {
         let (s, d) = self.section(".rdata")?;
         let (lo, hi) = (self.base + s.rva, self.base + s.rva + d.len());
         let q = |o: usize| u64::from_le_bytes(d[o..o + 8].try_into().unwrap()) as usize;

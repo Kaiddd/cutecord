@@ -1,6 +1,6 @@
 //! The loopback proxy between Discord and discord.com. Addresses carry a random key, so nothing else
 //! on this PC can use it. If anything here can't handle some traffic, that traffic passes unchanged.
-use crate::{codec::Codec, plugins::{access, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
+use crate::{codec::Codec, favorites, launch, plugins::{access, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
 use anyhow::Result;
 use axum::{body::Body, extract::{ws::{self, WebSocket}, FromRequestParts, Request, State as Ax, WebSocketUpgrade}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}, Router};
 use bytes::Bytes;
@@ -32,6 +32,8 @@ pub struct App {
     pub report: RwLock<(String, crate::Report)>,
     /// The settings Discord was started with.
     pub started: RwLock<Option<Settings>>,
+    /// FavoriteEmojiFirst: the memory shared with Discord, and how often it was written to.
+    pub favorites: Mutex<Option<(usize, usize)>>,
     /// Discord's own font files, from the installed client.
     pub fonts: RwLock<Vec<Vec<u8>>>,
     /// Where Discord's pictures are.
@@ -48,7 +50,7 @@ impl App {
         Ok(Arc::new(Self {
             settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), fonts: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), fonts: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.
@@ -105,6 +107,14 @@ impl App {
         rewrite(&mut m, &self.s(), &mut st, g.as_deref());
         drop(st);
         self.emit(json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }));
+    }
+
+    /// The account's favourite emojis, from the settings Discord syncs. `all`: these are all the settings.
+    fn note_favorites(&self, proto: &Value, all: bool) {
+        let Some(keys) = favorites::read(proto).or(all.then(Vec::new)) else { return };
+        let Some(m) = &mut *self.favorites.lock().unwrap() else { return };
+        for (o, b) in favorites::writes(&keys, m.1) { launch::poke(self.pid.load(Ordering::Relaxed), m.0 + o, &b) }
+        m.1 += 1;
     }
 
     /// A read-only lookup with the account's own session.
@@ -205,6 +215,7 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
 
     let mut bytes = axum::body::to_bytes(body, 1 << 30).await?;
     let mut changed = false;
+    if let (["users", "@me", "settings-proto", "2"], &Method::PATCH) = (segs, &method) { if let Ok(b) = serde_json::from_slice::<Value>(&bytes) { app.note_favorites(&b["settings"], false) } }
     match segs {
         ["channels", ch, "messages"] | ["channels", ch, "messages", _] if method == Method::POST || method == Method::PATCH => {
             if let Ok(mut b) = serde_json::from_slice::<Value>(&bytes) {
@@ -269,6 +280,7 @@ async fn api_response(app: &App, s: &Settings, method: &Method, segs: &[String],
             match &mut v { Value::Array(a) => a.iter_mut().filter(|m| messages::is_message(m)).for_each(|m| messages::add_mentions(m, &users)), m => messages::add_mentions(m, &users) }
         }
     }
+    if let ["users", "@me", "settings-proto", "2"] = segs[..] { app.note_favorites(&v["settings"], method == Method::GET) }
     guarded("api", || {
         let mut st = app.st();
         rewrite(&mut v, s, &mut st, None);
@@ -396,6 +408,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
     let st = &mut *st;
     let mut after = vec![];
     let gid = v["d"].s("guild_id").map(str::to_string);
+    if t == "USER_SETTINGS_PROTO_UPDATE" && v["d"]["settings"]["type"] == 2 { app.note_favorites(&v["d"]["settings"]["proto"], v["d"]["partial"] != true) }
     {
         let d = &mut v["d"];
         match t.as_str() {

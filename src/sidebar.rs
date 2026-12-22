@@ -26,13 +26,20 @@ enum To { Image(usize), Blob(usize) }
 
 /// Data to put near Discord's code, and the places that should use it. Final once both addresses are known.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
-pub struct Extension { blob: Vec<u8>, pointers: Vec<(usize, To)>, offsets: Vec<(usize, usize, usize)>, leas: Vec<(usize, Vec<u8>, usize)>, patches: Vec<Patch> }
+pub struct Extension { blob: Vec<u8>, #[serde(default)] memory: usize, pointers: Vec<(usize, To)>, offsets: Vec<(usize, usize, usize)>, leas: Vec<(usize, Vec<u8>, usize)>, patches: Vec<Patch> }
 
 impl Extension {
     pub fn len(&self) -> usize { self.blob.len() }
     pub fn changes(&self) -> usize { self.leas.len() + self.patches.len() }
     fn align(&mut self, n: usize) -> usize { self.blob.resize(self.blob.len().next_multiple_of(n), 0); self.blob.len() }
     fn text(&mut self, t: &str) -> usize { let at = self.blob.len(); self.blob.extend(t.bytes()); at }
+
+    /// Code to run before a function of Discord's, by changing one call of it. `memory`: where the address of the
+    /// shared memory goes in it. `next`: where the function's address goes, and the function.
+    pub fn hook(code: Vec<u8>, memory: usize, next: (usize, usize), call: Patch) -> Self {
+        Self { blob: code, memory, pointers: vec![(next.0, To::Image(next.1))], leas: vec![(call.rva, call.old, 0)], ..Default::default() }
+    }
+    pub fn share(&mut self, at: usize) { self.blob[self.memory..self.memory + 8].copy_from_slice(&(at as u64).to_le_bytes()) }
 
     /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`.
     pub fn place(&self, base: usize, at: usize) -> Result<(Vec<u8>, Vec<Patch>)> {
