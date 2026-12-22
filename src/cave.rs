@@ -648,6 +648,21 @@ const SPACING: usize = 0x60;
 /// What makes typing dots for text channels.
 const DOTS: usize = 0x910;
 
+/// A name with a tag gets a line of its own on profiles: a new box, its id, flex (mov byte [rax + ..], 1), items-center (2),
+/// may shrink (mov qword [rax + ..], 0), .., gap (mov [rax + ..], rcx twice), .., and the name put into it.
+/// Where that is, what puts something into a box, and [new, flex, center, shrink, gap]; each takes a box and returns it.
+pub fn lines(pe: &Pe) -> Result<Vec<(usize, usize, [usize; 5])>> {
+    let has = |f: usize, re: &str| -> Result<bool> { let (a, b) = pe.function_range(f)?; let re = Regex::new(re)?; Ok(b - a < 0x100 && pe.bytes(a, b - a).is_some_and(|b| re.is_match(b))) };
+    let mut found = vec![];
+    for tagged in pe.users_of(b"profile-card-name-tagged")? {
+        let (a, b) = pe.function_range(tagged)?;
+        let c: Vec<usize> = calls(pe, a, b).into_iter().map(|c| c.1).collect();
+        let [new, _, flex, center, shrink, _, _, gap, _, add, ..] = c[..] else { continue };
+        if !has(flex, r"(?s-u)\xc6\x80..\x00\x00\x01")? || !has(center, r"(?s-u)\xc6\x80..\x00\x00\x02")? || !has(shrink, r"(?s-u)\x48\xc7\x80..\x00\x00\x00\x00\x00\x00")? || !has(gap, r"(?s-u)\x48\xc1\xe1\x20\x48\x89\x88..\x00\x00\x48\x89\x88..\x00\x00")? { continue }
+        found.push((tagged, add, [new, flex, center, shrink, gap]));
+    }
+    Ok(found)
+}
 /// The only match in the code.
 fn only(pe: &Pe, re: &str, what: &str) -> Result<usize> {
     let v = pe.code_matches(&Regex::new(re)?)?;
@@ -885,18 +900,11 @@ impl Cave {
     pub fn profiles(&mut self, pe: &Pe) -> Result<()> {
         let push = self.push.as_ref().context("icons next to names: adding a child not found")?.0;
         if !self.functions.iter().any(|f| f.0 == SPACING) { bail!("{WHAT}: how to add icons not found") }
-        let has = |f: usize, re: &str| -> Result<bool> { let (a, b) = pe.function_range(f)?; let re = Regex::new(re)?; Ok(b - a < 0x100 && pe.bytes(a, b - a).is_some_and(|b| re.is_match(b))) };
         let names = pe.users_of(b"profile-name")?;
         let mut found = vec![];
-        // A name with a tag gets a line of its own: a new box, its id, flex (mov byte [rax + ..], 1), items-center (2),
-        // may shrink (mov qword [rax + ..], 0), .., gap (mov [rax + ..], rcx twice), .., and the name put into it.
-        for tagged in pe.users_of(b"profile-card-name-tagged")? {
-            let (a, b) = pe.function_range(tagged)?;
-            let c: Vec<usize> = calls(pe, a, b).into_iter().map(|c| c.1).collect();
-            let [new, _, flex, center, shrink, _, _, gap, _, add, ..] = c[..] else { continue };
+        for (tagged, add, [new, flex, center, shrink, gap]) in lines(pe)? {
             let (x, y) = pe.function_range(add)?;
             if !calls(pe, x, y).iter().any(|c| c.1 == push) { continue }
-            if !has(flex, r"(?s-u)\xc6\x80..\x00\x00\x01")? || !has(center, r"(?s-u)\xc6\x80..\x00\x00\x02")? || !has(shrink, r"(?s-u)\x48\xc7\x80..\x00\x00\x00\x00\x00\x00")? || !has(gap, r"(?s-u)\x48\xc1\xe1\x20\x48\x89\x88..\x00\x00\x48\x89\x88..\x00\x00")? { continue }
             for at in pe.callers(tagged)? { let f = pe.function_start(at)?; if names.contains(&f) { found.push((f, at, add, [new, flex, center, shrink, gap])) } }
         }
         let [(card, tagged, add, [new, flex, center, shrink, gap])] = found[..] else { bail!("{WHAT}: found {} profile names", found.len()) };

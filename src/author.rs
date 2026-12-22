@@ -37,10 +37,10 @@ core::arch::global_asm!(r#"
 cc_author:
     mov r10, [rip+cc_author_slots]
     mov rax, [rcx]
-    mov r11, [rip+cc_author_slots+104]
+    mov r11, [rip+cc_author_slots+112]
     mov r11, [rax+r11]
     mov [r10+0x18], r11
-    add rax, [rip+cc_author_slots+112]
+    add rax, [rip+cc_author_slots+120]
     mov r11, [rax]
     mov [r10+0x20], r11
     mov r11, [rax+8]
@@ -96,7 +96,7 @@ cc_author_child:
     push rsi
     push rdi
     sub rsp, 0x40
-    mov rax, [rip+cc_author_slots+120]
+    mov rax, [rip+cc_author_slots+128]
     mov edi, [rbx+rax]
     mov rbx, rcx
     mov [rsp+0x38], rdx
@@ -106,6 +106,8 @@ cc_author_child:
     call [rip+cc_author_slots+64]
     mov rcx, rax
     call [rip+cc_author_slots+96]
+    mov rcx, rax
+    call [rip+cc_author_slots+104]
     mov rcx, rax
     mov rdx, [rsp+0x38]
     call [rip+cc_author_slots+32]
@@ -321,7 +323,7 @@ cc_author_style2:
 5:  test esp, esp
     ret
 .p2align 3
-cc_author_slots: .fill 16, 8, 0
+cc_author_slots: .fill 17, 8, 0
 cc_author_end:
 "#);
 extern "C" {
@@ -330,17 +332,17 @@ extern "C" {
 }
 /// Our code by the slot of the function of Discord's it stands in for.
 const PARTS: [unsafe extern "C" fn(); 6] = [cc_author, cc_author_name, cc_author_text, cc_author_child, cc_author_style1, cc_author_style2];
-/// The other functions: a new element, what kind it is, its colour, a new text, memory for a name, and what makes it a line
-/// of things next to each other.
+/// The other functions: a new element, what kind it is, its colour, a new text, memory for a name, and what puts
+/// the things in an element next to each other, and in the middle of the line.
 const HELPERS: usize = 7;
 /// Where the name and the message are in a row, and the dimmed colour in the theme.
-const NUMBERS: usize = 13;
+const NUMBERS: usize = 14;
 
 fn at(p: *const u8) -> usize { p as usize - cc_author as *const () as usize }
 fn code() -> (Vec<u8>, usize) { unsafe { (std::slice::from_raw_parts(cc_author as *const () as *const u8, at(&raw const cc_author_end)).to_vec(), at(&raw const cc_author_slots)) } }
 
 /// The calls (which part of ours, where the call is), the helpers and the numbers.
-struct Header { calls: Vec<(usize, usize)>, helpers: [usize; 6], numbers: [usize; 3] }
+struct Header { calls: Vec<(usize, usize)>, helpers: [usize; 7], numbers: [usize; 3] }
 
 struct Look<'a> { pe: &'a Pe }
 impl<'a> Look<'a> {
@@ -409,15 +411,16 @@ impl<'a> Look<'a> {
         texts.sort(); texts.dedup();
         let [(smol, memory)] = texts[..] else { bail!("found {} ways to make a text", texts.len()) };
 
-        // A line in a text, with its things next to each other: lea rdx, [the style]; mov r8d, its length; mov rcx, rax; call
-        let style = b"display:inline-flex;align-items:baseline;";
-        let mut lines = pe.users_of(style)?;
-        lines.retain(|f| self.all(*f, &format!(r"\x48\x8d\x15....\x41\xb8{}\x48\x89\xc1\xe8", hex(style.len()))).is_ok_and(|v| v.len() == 1) && self.body(*f).is_ok_and(|b| b.1.len() < 0x80));
-        let line = one(&lines, "lines in a text")?;
+        // How the names and tags on profiles are next to each other. Those are the same elements as here: new ones come from
+        // one place. (Discord also has styles as text, like "display:inline-flex;", but what takes them does nothing.)
+        let new_one = self.target(new[0].0)?;
+        let through = |f: usize| match pe.bytes(f, 5) { Some([0xe9, to @ ..]) => (f + 5).wrapping_add(number(to) as i32 as isize as usize), _ => f };
+        // There can be copies of it, which do the same.
+        let [_, flex, center, ..] = crate::cave::lines(pe)?.into_iter().map(|l| l.2).find(|l| through(l[0]) == through(new_one)).context("no lines with names")?;
 
         let mut calls = vec![(2, text), (3, child), (3, styled), (4, first), (5, second)];
         calls.extend(by.into_iter().map(|c| (1, c)).chain(drawn.into_iter().map(|c| (0, c))));
-        Ok(Header { calls, helpers: [self.target(new[0].0)?, self.target(new[1].0)?, color, smol, self.target(memory)?, line], numbers: [offset, message, muted] })
+        Ok(Header { calls, helpers: [self.target(new[0].0)?, self.target(new[1].0)?, color, smol, self.target(memory)?, flex, center], numbers: [offset, message, muted] })
     }
 }
 fn number(b: &[u8]) -> usize { u32::from_le_bytes(b.try_into().unwrap()) as usize }
@@ -509,7 +512,7 @@ mod tests {
     .globl cc_author_call
     .p2align 4
     cc_author_stands:
-    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12
+    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13
     .p2align 4
         mov [rsp+16], rdx
         mov eax, \n
@@ -650,9 +653,9 @@ mod tests {
             use windows_sys::Win32::System::Memory::*;
             let (mut c, slots) = code();
             let room = vec![0u64; ROOM / 8];
-            let mut n = [0u64; 16];
+            let mut n = [0u64; 17];
             for (i, n) in n.iter_mut().enumerate() { *n = (&raw const cc_author_stands) as u64 + i as u64 * 16 }
-            (n[0], n[13], n[14], n[15]) = (room.as_ptr() as u64, 8, 32, 12);
+            (n[0], n[14], n[15], n[16]) = (room.as_ptr() as u64, 8, 32, 12);
             for (i, n) in n.iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&n.to_le_bytes()) }
             unsafe {
                 let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
@@ -711,11 +714,11 @@ mod tests {
             assert_eq!(r, 400);
             if seen.len() == 1 { assert_eq!((seen[0].0, &seen[0].1[..2]), (4, &[400, 500][..])) } else {
                 // A line (900) with the name (500) and then the second one (910), in what the name was for (400).
-                assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [7, 8, 12, 4, 7, 8, 9, 10, 3, 4, 4]);
-                assert_eq!([1, 2].map(|i| seen[i].1[0]), [900; 2]);
-                assert_eq!([3, 9, 10].map(|i| [seen[i].1[0], seen[i].1[1]]), [[900, 500], [900, 910], [400, 900]]);
-                assert_eq!((seen[5].1[0], seen[6].1[0], seen[6].1[1] as u32, seen[8].1[0]), (910, 910, MUTED, 910));
-                out += &format!("|{}", seen[8].2);
+                assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [7, 8, 12, 13, 4, 7, 8, 9, 10, 3, 4, 4]);
+                assert_eq!([1, 2, 3].map(|i| seen[i].1[0]), [900; 3]);
+                assert_eq!([4, 10, 11].map(|i| [seen[i].1[0], seen[i].1[1]]), [[900, 500], [900, 910], [400, 900]]);
+                assert_eq!((seen[6].1[0], seen[7].1[0], seen[7].1[1] as u32, seen[9].1[0]), (910, 910, MUTED, 910));
+                out += &format!("|{}", seen[9].2);
             }
             // Nothing is left for the next one.
             assert_eq!(self.call(3, a).1.len(), 1);
