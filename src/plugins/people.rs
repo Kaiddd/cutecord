@@ -67,9 +67,11 @@ pub fn presence(v: &Value, st: &mut State) {
     if id != st.me && st.devices.get(id) != Some(d) { st.devices.insert(id.into(), d.clone()); st.changed.insert(id.into()); }
 }
 
-/// Your own devices come as sessions.
+/// Your own devices come as sessions. Of several on one kind of device the most active one counts.
 pub fn sessions(list: &[Value], st: &mut State) {
     let mut d = json!({});
+    let mut list: Vec<&Value> = list.iter().collect();
+    list.sort_by_key(|x| match x.s("status") { Some("online") => 2, Some("idle") => 1, _ => 0 });
     for x in list { if let (Some(c), Some(s)) = (x["client_info"].s("client"), x.s("status").filter(|_| x.s("session_id") != Some("all"))) { d[c] = s.into() } }
     st.devices.insert(st.me.clone(), d);
     st.changed.insert(st.me.clone());
@@ -79,9 +81,11 @@ pub fn sessions(list: &[Value], st: &mut State) {
 pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
     let mut out = vec![];
     if s.plugins.platform_indicators && !st.users.get(id).is_some_and(|u| u.bot) {
-        for name in shapes::PLATFORMS.map(|p| p.0) {
+        // In the order Discord has them in.
+        for (name, status) in st.devices.get(id).and_then(|d| d.as_object()).into_iter().flatten() {
+            let Some(name) = shapes::PLATFORMS.iter().map(|p| p.0).find(|p| p == name) else { continue };
             let phone = name == "mobile";
-            let color = match st.devices.get(id).and_then(|d| d.s(name)) { Some("online") => 0x45a366, Some("idle") => 0xffc04e, Some("dnd") => 0xda3e44, _ => continue };
+            let color = match status.as_str() { Some("online") => 0x45a366, Some("idle") => 0xffc04e, Some("dnd") => 0xda3e44, Some("invisible") => 0x80848e, _ => continue };
             if s.platform_in_list { out.push(Icon { name, places: cave::MEMBERS | cave::DMS, size: if phone { 14 } else { 17 }, color }) }
             let places = if s.platform_in_messages { cave::MESSAGES } else { 0 } | if s.platform_as_badges { cave::BADGES } else { 0 };
             if places != 0 { out.push(Icon { name, places, size: if phone { 17 } else { 20 }, color }) }
@@ -90,11 +94,8 @@ pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
     if s.plugins.user_voice_show {
         // Vencord doesn't tell about channels you can't see without ShowHiddenChannels.
         if let Some(c) = st.voice.get(id).filter(|c| s.plugins.show_hidden_channels || !hidden(c, st)) {
-            let locked = st.channel_guild.get(c).and_then(|g| { let x = st.guilds.get(g)?; Some(x.permissions(g, &st.me, x.channels.get(c)?) & (VIEW_CHANNEL | CONNECT) != VIEW_CHANNEL | CONNECT) }) == Some(true);
-            let name = match st.silent.get(id) { _ if locked => "VoiceLock", Some(true) => "HeadphonesSlash", Some(false) => "MicrophoneSlash", None => "VoiceNormal" };
-            // The member list already says "In voice", but not that somebody can't hear or talk.
-            let places = if name == "VoiceNormal" { cave::DMS } else { cave::MEMBERS | cave::DMS };
-            if s.voice_in_member_list { out.push(Icon { name, places, size: 16, color: cave::PLAIN }) }
+            let name = match st.silent.get(id) { _ if locked(c, st) => "VoiceLock", Some(true) => "HeadphonesSlash", Some(false) => "MicrophoneSlash", None => "VoiceNormal" };
+            if s.voice_in_member_list { out.push(Icon { name, places: cave::MEMBERS | cave::DMS, size: 16, color: cave::PLAIN }) }
             if s.voice_in_profile { out.push(Icon { name, places: cave::PROFILE, size: 16, color: cave::PLAIN }) }
             if s.voice_in_messages { out.push(Icon { name, places: cave::MESSAGES, size: 20, color: cave::PLAIN }) }
         }
@@ -105,6 +106,11 @@ pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
 /// Whether it's a server's channel that you can't see.
 fn hidden(c: &str, st: &State) -> bool {
     st.channel_guild.get(c).and_then(|g| { let x = st.guilds.get(g)?; Some(x.permissions(g, &st.me, x.channels.get(c)?) & VIEW_CHANNEL == 0) }) == Some(true)
+}
+
+/// Whether it's a server's channel that you can't join.
+pub fn locked(c: &str, st: &State) -> bool {
+    st.channel_guild.get(c).and_then(|g| { let x = st.guilds.get(g)?; Some(x.permissions(g, &st.me, x.channels.get(c)?) & (VIEW_CHANNEL | CONNECT) != VIEW_CHANNEL | CONNECT) }) == Some(true)
 }
 
 /// UserVoiceShow: what the icon of somebody in a voice channel says about it. Empty when nobody is there anymore.
@@ -208,11 +214,16 @@ mod tests {
         s.platform_in_messages = true;
         sessions(&[json!({ "session_id": "all", "status": "dnd", "client_info": { "client": "unknown" } }), json!({ "session_id": "a", "status": "online", "client_info": { "client": "web" } })], &mut st);
         assert_eq!(icons("1", &s, &st).iter().map(|i| i.name).collect::<Vec<_>>(), ["web"; 2]);
+        let one = |c: &str, s: &str| json!({ "session_id": "a", "status": s, "client_info": { "client": c } });
+        for (all, want) in [(vec![one("web", "online"), one("desktop", "idle"), one("web", "dnd")], vec![("web", 0x45a366, 20), ("desktop", 0xffc04e, 20)]), (vec![one("mobile", "invisible")], vec![("mobile", 0x80848e, 17)])] {
+            sessions(&all, &mut st);
+            assert_eq!(list("1", cave::BADGES, &Settings { platform_as_badges: true, ..Default::default() }, &st), want);
+        }
         st.users.entry("2".into()).or_default().bot = true;
         assert!(icons("2", &s, &st).is_empty());
         let voice = |mute: bool| json!({ "user_id": "2", "channel_id": "7", "self_mute": mute });
         st.note_voice(&voice(false));
-        assert_eq!([cave::MEMBERS, cave::DMS, cave::MESSAGES].map(|p| list("2", p, &s, &st)), [vec![], vec![("VoiceNormal", cave::PLAIN, 16)], vec![("VoiceNormal", cave::PLAIN, 20)]]);
+        assert_eq!([cave::MEMBERS, cave::DMS, cave::MESSAGES].map(|p| list("2", p, &s, &st)), [vec![("VoiceNormal", cave::PLAIN, 16)], vec![("VoiceNormal", cave::PLAIN, 16)], vec![("VoiceNormal", cave::PLAIN, 20)]]);
         st.note_voice(&voice(true));
         for place in [cave::MEMBERS, cave::PROFILE] { assert_eq!(list("2", place, &s, &st), [("MicrophoneSlash", cave::PLAIN, 16)]) }
         s.voice_in_profile = false;
@@ -243,7 +254,7 @@ mod tests {
         s.plugins.show_hidden_channels = false;
         assert!(icons("2", &s, &st).is_empty());
         s.plugins.show_hidden_channels = true;
-        assert!(!icons("2", &s, &st).is_empty());
+        assert!(!icons("2", &s, &st).is_empty() && locked("7", &st) && !locked("8", &st));
         assert_eq!(about_voice("7", &st), "In a hidden voice channel\nGeneral (Server)\nAlice, Bobby");
         // Somebody who moves changes both channels.
         st.rooms.clear();

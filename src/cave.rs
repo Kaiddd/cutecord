@@ -36,8 +36,8 @@ const SLOTS: usize = TABLE + ROWS * ROW;
 const TEXTS: usize = 1 << 12;
 const HALF: usize = 1 << 19;
 const LEN: usize = SLOTS + TEXTS * 4 + HALF * 2;
-/// The texts of the platforms' icons, in the order of `shapes::PLATFORMS`, are the first ones.
-const PLATFORMS: [&str; 5] = ["Desktop", "Web", "Mobile", "Embedded (Console or Game)", "VR"];
+/// The first texts: those of the platforms' icons, in the order of `shapes::PLATFORMS`, and that of a hidden channel.
+const FIXED: [&str; 6] = ["Desktop", "Web", "Mobile", "Embedded (Console or Game)", "VR", "Hidden Channel"];
 /// The thread message of a click on somebody's voice channel, with who.
 pub const CLICK: u32 = 0x8000 + 63;
 
@@ -59,6 +59,8 @@ pub const PROFILE: u8 = 64;
 pub const SERVER: u8 = 128;
 /// Where somebody's badges start on their profile. The same as the one before: servers have rows of their own.
 pub const BADGES: u8 = SERVER;
+/// Whose icons are yours, for the popout over your panel, which doesn't say who you are.
+pub const OWN: u64 = 1;
 /// The colour of the text around the icon.
 pub const PLAIN: u32 = u32::MAX;
 
@@ -66,8 +68,10 @@ pub const PLAIN: u32 = u32::MAX;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Icon { pub name: &'static str, pub places: u8, pub size: u8, pub color: u32 }
 /// The lowest byte of an icon's colour in the table says what it shows when it's pointed at: the text of a platform
-/// (from 1), or that of the row (this one), which goes to the voice channel when it's clicked. 0xff is nothing.
-const VOICE: u32 = 6;
+/// (from 1), that the channel is hidden, with the mouse as something that does nothing, or that of the row (`VOICE`),
+/// which goes to the voice channel when it's clicked. 0xff is nothing.
+const HIDDEN: u32 = 6;
+const VOICE: u32 = 7;
 
 // The data page: +0 push (its first bytes, then on to the rest), +10 id, +18 the name's box, +20 the line it's in, +28 where this is.
 // Discord's functions, with the address for the result first: +30 new typing dots(name, length, colour), +38 dots to child(dots, source),
@@ -96,6 +100,9 @@ const VOICE: u32 = 6;
 // For the card of somebody in a voice channel, whose function has +ad8 the user's id and +ae0 where it's drawn from rbp:
 // +ae8 how many seconds ago something was, with news about it every second(where, id, milliseconds, paused, window, app),
 // +af0 one more than how long the one whose card is made has been there, +af8 whether times have letters.
+// For avatars that overlap: +d00 stacked avatars to child(result, what they are, source), +d08 picture(result, text with its address,
+// size as a float), +d10 what a handler can do that only keeps a click from what's behind.
+// For embeds of profiles: +d40 where the user's id is from rbp.
 std::arch::global_asm!(r#"
 .globl cute_cave
 .globl cute_cave_end
@@ -206,8 +213,9 @@ cute_cave_find:
 // The colour of the icon at rbx for Discord in ecx, 0 for that of the text around it, and in ax whether it has its own.
 .macro color
     mov ecx, [rbx + 4]
-    cmp cl, 6
-    jne 7f
+    lea eax, [rcx - 6]
+    cmp al, 1
+    ja 7f
     xor ecx, ecx
 7:  test ecx, ecx
     jz 7f
@@ -237,7 +245,7 @@ cute_cave_icons:
     jz 2f
     movzx eax, byte ptr [rbx + 4]
     dec eax
-    cmp eax, 6
+    cmp eax, 7
     jae 5f
     cmp qword ptr [rip + D + 0x9d0], 0
     jne 6f
@@ -503,7 +511,7 @@ cute_cave_tip:
     call cute_cave_id
     // The text: how long it is, and then the text itself.
     mov eax, edi
-    cmp edi, 6
+    cmp edi, 7
     jne 1f
     mov eax, [rsi + 16]
 1:  and eax, 0xfff
@@ -516,10 +524,14 @@ cute_cave_tip:
     add rdx, 4
     call cute_cave_says
 2:  cmp edi, 6
-    jne 3f
+    jb 3f
     mov rcx, r12
     call [rip + D + 0x9b8]
     mov rcx, [rip + D + 0x9c0]
+    // "OperationNotAllowed" and "PointingHand" in the list of the mouse's looks.
+    mov byte ptr [rax + rcx], 17
+    cmp edi, 6
+    je 3f
     mov byte ptr [rax + rcx], 5
     call [rip + D + 0x9d8]
     mov ecx, 0x18
@@ -576,14 +588,23 @@ cute_cave_people:
     jz 6f
     test dword ptr [rsi + 16], 0x2000
     jz 6f
-    // The avatars overlap by 4 pixels.
-    lea rcx, [rsp + 0xd0]
-    mov dl, -4
-    call cute_cave_line
     mov eax, [rdi + 4]
     lea r13, [rdi + rax + 8]
     mov eax, [r13]
     lea r12, [r13 + rax + 4]
+    cmp qword ptr [rip + D + 0xd00], 0
+    je 9f
+    lea rcx, [rsp + 0x40]
+    mov rdx, r12
+    mov eax, [rdi]
+    lea r8, [rdi + rax + 4]
+    mov r9, [rsi + 24]
+    call cute_cave_stack
+    jmp 8f
+    // Without Discord's own way, the avatars overlap by 4 pixels.
+9:  lea rcx, [rsp + 0xd0]
+    mov dl, -4
+    call cute_cave_line
 1:  mov eax, [rdi]
     lea rax, [rdi + rax + 4]
     cmp r12, rax
@@ -631,7 +652,7 @@ cute_cave_people:
     lea rdx, [rsp + 0xd0]
     call cute_cave_into
     // How many more there are, in Discord's text style "body-xs/medium".
-    cmp dword ptr [r13], 0
+8:  cmp dword ptr [r13], 0
     je 6f
     lea rcx, [rsp + 0xd0]
     lea rdx, [r13 + 4]
@@ -660,6 +681,151 @@ cute_cave_people:
     mov rdx, r12
     call [rip + D + 0x9b0]
     add rsp, 0x400
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+// Puts avatars into the line at rcx that overlap like Discord's, each cut out where the next one is. Their addresses are
+// from rdx to r8, each after its length, and r9 is a number for the id. A click on them doesn't reach the channel.
+// What Discord has for that is 98h bytes: a list of a picture and a name each (20h and 18h bytes), .., -1, +28 an id, +50 nothing
+// (ffh), +68 how many at most, +70 and +80 nothing, .., +97 the size (0 is 16 pixels).
+cute_cave_stack:
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push r14
+    sub rsp, 0x2e8
+    mov rbx, rcx
+    mov r12, rdx
+    mov r14, r8
+    mov r13, r9
+    xor esi, esi
+1:  cmp rdx, r14
+    jae 2f
+    mov eax, [rdx]
+    lea rdx, [rdx + rax + 4]
+    inc esi
+    jmp 1b
+2:  test esi, esi
+    jz 7f
+    call [rip + D + 0x9d8]
+    imul ecx, esi, 0x38
+    mov edx, 8
+    call [rip + D + 0x9e0]
+    test rax, rax
+    jz 7f
+    mov [rsp + 0x40], rsi
+    mov [rsp + 0x48], rax
+    mov qword ptr [rsp + 0x50], 0
+3:  cmp r12, r14
+    jae 6f
+    // The address as Discord keeps such texts: how many have it (this one), 1, and the text.
+    call [rip + D + 0x9d8]
+    mov ecx, [r12]
+    add rcx, 0x17
+    and rcx, -8
+    mov edx, 8
+    call [rip + D + 0x9e0]
+    test rax, rax
+    jz 6f
+    mov ecx, [r12]
+    lea rdx, [r12 + 4]
+    lea r12, [rdx + rcx]
+    mov byte ptr [rsp + 0x20], 0x19
+    mov [rsp + 0x28], rax
+    mov [rsp + 0x30], rcx
+    mov qword ptr [rax], 1
+    mov qword ptr [rax + 8], 1
+4:  dec rcx
+    js 5f
+    mov r8b, [rdx + rcx]
+    mov [rax + rcx + 0x10], r8b
+    jmp 4b
+5:  mov cl, 16
+    call [rip + D + 0x60]
+    movaps xmm2, xmm0
+    lea rcx, [rsp + 0xe0]
+    lea rdx, [rsp + 0x20]
+    // Only for addresses without "://" Discord would need the app here.
+    xor r9d, r9d
+    call [rip + D + 0xd08]
+    imul rcx, [rsp + 0x50], 0x38
+    add rcx, [rsp + 0x48]
+    inc qword ptr [rsp + 0x50]
+    movups xmm0, [rsp + 0xe0]
+    movups [rcx], xmm0
+    movups xmm0, [rsp + 0xf0]
+    movups [rcx + 0x10], xmm0
+    movups xmm0, [rsp + 0x20]
+    movups [rcx + 0x20], xmm0
+    mov rax, [rsp + 0x30]
+    mov [rcx + 0x30], rax
+    jmp 3b
+6:  xor eax, eax
+    mov [rsp + 0x58], rax
+    mov dword ptr [rsp + 0x60], -1
+    mov byte ptr [rsp + 0x68], 5
+    mov [rsp + 0x70], r13
+    mov byte ptr [rsp + 0x78], 0x18
+    lea rcx, [rip + D + 0xc0]
+    mov [rsp + 0x80], rcx
+    mov rcx, [rip + D + 0xa8]
+    mov [rsp + 0x88], rcx
+    mov byte ptr [rsp + 0x90], 0xff
+    mov [rsp + 0xa8], rsi
+    mov [rsp + 0xb0], rax
+    mov [rsp + 0xc0], rax
+    mov [rsp + 0xd0], rax
+    lea rcx, [rsp + 0xe0]
+    lea rdx, [rsp + 0x40]
+    lea r8, [rip + D + 0xa0]
+    call [rip + D + 0xd00]
+    // A box around them that takes the click.
+    lea rcx, [rsp + 0x120]
+    lea rdx, [rip + D + 0xa0]
+    call [rip + D + 0x48]
+    lea rcx, [rsp + 0x1b0]
+    lea rdx, [rsp + 0x120]
+    call [rip + D + 0x50]
+    lea rcx, [rsp + 0x1b0]
+    lea rdx, [rsp + 0xe0]
+    call [rip + D + 0x70]
+    lea r12, [rsp + 0x120]
+    mov rcx, r12
+    lea rdx, [rsp + 0x1b0]
+    mov r8, r13
+    btc r8, 62
+    call cute_cave_id
+    call [rip + D + 0x9d8]
+    mov ecx, 0x18
+    mov edx, 8
+    call [rip + D + 0x9e0]
+    test rax, rax
+    jz 8f
+    mov qword ptr [rax], 1
+    mov qword ptr [rax + 8], 1
+    mov [rax + 16], r13
+    mov [rsp + 0x100], rax
+    lea rax, [rip + D + 0xd10]
+    mov [rsp + 0x108], rax
+    mov qword ptr [rsp + 0x110], 0
+    lea rcx, [rsp + 0x240]
+    mov rdx, r12
+    lea r8, [rsp + 0x100]
+    call [rip + D + 0x9a0]
+    lea r12, [rsp + 0x240]
+8:  lea rcx, [rsp + 0x20]
+    mov rdx, r12
+    call [rip + D + 0x9b0]
+    mov rcx, rbx
+    lea rdx, [rsp + 0x20]
+    call [rip + D + 0x70]
+7:  add rsp, 0x2e8
+    pop r14
     pop r13
     pop r12
     pop rdi
@@ -1143,7 +1309,7 @@ cute_cave_fill:
     jz 2f
     movzx eax, byte ptr [rdi + 4]
     dec eax
-    cmp eax, 6
+    cmp eax, 7
     jae 5f
     cmp qword ptr [rip + D + 0x990], 0
     je 5f
@@ -1270,6 +1436,24 @@ cute_cave_after:
     pop rbx
     ret
 
+// A new line for things next to each other, cl pixels apart, that may shrink.
+cute_cave_side:
+    sub rsp, 0x28
+    call [rip + D + 0x60]
+    movss [rsp + 0x20], xmm0
+    call [rip + D + 0x960]
+    mov rcx, rax
+    call [rip + D + 0x968]
+    mov rcx, rax
+    call [rip + D + 0x970]
+    mov rcx, rax
+    call [rip + D + 0x978]
+    mov rcx, rax
+    movss xmm1, [rsp + 0x20]
+    call [rip + D + 0x980]
+    add rsp, 0x28
+    ret
+
 // Puts the box with a profile's name at rdx into the one at rcx with the function in r11, which returns that.
 // If there are icons for them, a line with the name and the icons goes there instead, made like Discord's for a name with a tag.
 // What it's made from is in rsi.
@@ -1292,18 +1476,7 @@ cute_cave_profile:
     mov r12, r10
     mov r13, r11
     mov cl, 6
-    call [rip + D + 0x60]
-    movss [rsp + 0x30], xmm0
-    call [rip + D + 0x960]
-    mov rcx, rax
-    call [rip + D + 0x968]
-    mov rcx, rax
-    call [rip + D + 0x970]
-    mov rcx, rax
-    call [rip + D + 0x978]
-    mov rcx, rax
-    movss xmm1, [rsp + 0x30]
-    call [rip + D + 0x980]
+    call cute_cave_side
     mov rcx, rax
     mov rdx, rdi
     call r13
@@ -1351,18 +1524,7 @@ cute_cave_badges:
     mov r12, r10
     mov r13, r11
     mov cl, 4
-    call [rip + D + 0x60]
-    movss [rsp + 0x48], xmm0
-    call [rip + D + 0x960]
-    mov rcx, rax
-    call [rip + D + 0x968]
-    mov rcx, rax
-    call [rip + D + 0x970]
-    mov rcx, rax
-    call [rip + D + 0x978]
-    mov rcx, rax
-    movss xmm1, [rsp + 0x48]
-    call [rip + D + 0x980]
+    call cute_cave_side
     mov [rsp + 0x48], rax
     lea rcx, [rax + 0x10]
     mov rdx, r12
@@ -1402,6 +1564,60 @@ cute_cave_badges:
     add rsp, 0x58
     pop r13
     pop r12
+    pop rdi
+    pop rbx
+    ret
+
+// Puts your username (rdx) into its box (rcx) in the popout over your panel: what comes out is a line with that box and
+// your platforms, which are in the table for the id 1. Discord's badges come behind it, if there are any.
+cute_cave_account:
+    push rbx
+    push rdi
+    sub rsp, 0x28
+    call r11
+    mov rbx, rax
+    mov r10d, 1
+    call cute_cave_find
+    mov eax, 128
+    call cute_cave_shown
+    test eax, eax
+    jz 1f
+    mov rdi, r10
+    mov cl, 4
+    call cute_cave_side
+    mov rcx, rax
+    mov rdx, rbx
+    call [rip + D + 0x918]
+    mov rbx, rax
+    lea rcx, [rax + 0x10]
+    mov rdx, rdi
+    mov r8d, 128
+    call cute_cave_icons
+1:  mov rax, rbx
+    add rsp, 0x28
+    pop rdi
+    pop rbx
+    ret
+
+// Puts the name into its line on a profile's embed, which leaves room between things, and the icons behind it.
+cute_cave_embed:
+    push rbx
+    push rdi
+    sub rsp, 0x28
+    mov rax, [rip + D + 0xd40]
+    mov r10, [rbp + rax]
+    call cute_cave_find
+    mov rdi, r10
+    call r11
+    mov rbx, rax
+    test rdi, rdi
+    jz 1f
+    lea rcx, [rax + 0x10]
+    mov rdx, rdi
+    mov r8d, 128
+    call cute_cave_icons
+1:  mov rax, rbx
+    add rsp, 0x28
     pop rdi
     pop rbx
     ret
@@ -1609,14 +1825,14 @@ cute_cave_look:
     ret
 cute_cave_end:
 "#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_end: u8;
+extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_end: u8;
     static cute_cave_click: u8; static cute_cave_draw: u8; static cute_cave_tree: u8; static cute_cave_nothing: u8; static cute_cave_gone: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
 fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
 
 /// Our code that runs instead of a function of Discord's.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges }
+enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed }
 /// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
@@ -1624,7 +1840,7 @@ struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
 /// that puts a child into a box (its address and first bytes), the one for servers' tooltips, what decides that
 /// people in voice channels without anything to show have no card, and the calls to change.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
-pub struct Cave { functions: Vec<(usize, usize)>, values: Vec<(usize, u64)>, push: Option<(usize, Vec<u8>)>, server: Option<(usize, Vec<u8>)>, pub bare: Option<(usize, Vec<u8>)>, calls: Vec<Call>, numbers: HashMap<String, u16>, pub shapes: Option<Shapes> }
+pub struct Cave { functions: Vec<(usize, usize)>, values: Vec<(usize, u64)>, push: Option<(usize, Vec<u8>)>, server: Option<(usize, Vec<u8>)>, bare: Option<(usize, Vec<u8>)>, calls: Vec<Call>, numbers: HashMap<String, u16>, pub shapes: Option<Shapes> }
 
 const SPACING: usize = 0x60;
 /// What makes typing dots for text channels.
@@ -1946,6 +2162,65 @@ impl Cave {
         self.calls.extend(two);
         Ok(())
     }
+    /// Your platforms in the popout over your panel.
+    pub fn account(&mut self, pe: &Pe) -> Result<()> {
+        const LOOKS: &str = "icons next to names: the popout over your panel looks different";
+        const ID: &[u8] = b"account-popout-badges";
+        self.lines()?;
+        let [f] = pe.users_of(ID)?[..] else { bail!(LOOKS) };
+        let (a, b) = pe.function_range(f)?;
+        let d = pe.bytes(a, b - a).context("code")?;
+        // mov rcx, rsi: the box; mov rdx, rbx: your username; call; nop; mov rsi, rax; mov [rbp + ..], rax; cmp qword [r14 + badges], -1; je;
+        // .. the length of the id; lea r9, [id]; call what makes the badges.
+        let re = Regex::new(r"(?s-u)\x48\x89\xf1\x48\x89\xda(\xe8)....\x90\x48\x89\xc6\x48\x89\x85....\x49\x83\x7e.\xff\x0f\x84.{4,64}?\x48\xc7\x44\x24\x20\x15\x00\x00\x00.{0,8}?\x4c\x8d\x0d(....)\xe8")?;
+        let found: Vec<_> = re.captures_iter(d).collect();
+        let [m] = &found[..] else { bail!(LOOKS) };
+        let id = a + m.get(2).context("code")?.end();
+        let id = id.wrapping_add_signed(i32::from_le_bytes(m[2].try_into()?) as isize);
+        if pe.bytes(id, ID.len()) != Some(ID) { bail!(LOOKS) }
+        let at = a + m.get(1).context("code")?.start();
+        let to = calls(pe, at, at + 5).first().context(LOOKS)?.1;
+        self.calls.push(call(pe, at, to, With::Account, 0)?);
+        Ok(())
+    }
+    /// Next to the name on embeds of profiles.
+    pub fn embeds(&mut self, pe: &Pe) -> Result<()> {
+        const LOOKS: &str = "icons next to names: embeds of profiles look different";
+        let (gap, shrink) = self.lines()?;
+        let push = self.push.as_ref().context(LOOKS)?.0;
+        let [f] = pe.users_of(b"profile-embed-display-name-row")?[..] else { bail!(LOOKS) };
+        let (a, b) = pe.function_range(f)?;
+        let d = pe.bytes(a, b - a).context("code")?;
+        let to = |at: usize| calls(pe, a + at, a + at + 5).first().map(|c| c.1);
+        // The line: .. gap; nop; ..; mov rcx, rax; call shrink; nop; mov [rbp + line], rax
+        let line = Regex::new(r"(?s-u)\x0f\x28\xc8(\xe8)....\x90(?:\x88\x9d....){0,3}\x48\x89\xc1(\xe8)....\x90\x48\x89\x85(....)")?;
+        let line: Vec<_> = line.captures_iter(d).filter(|m| [(1, gap), (2, shrink)].iter().all(|(i, f)| m.get(*i).and_then(|c| to(c.start())) == Some(*f))).collect();
+        let [line] = &line[..] else { bail!(LOOKS) };
+        // The name goes in: mov rcx, [rbp + line]; xor edx, edx; mov [rbp + ..], dl ..; mov rdx, rax; call
+        let after = line.get(0).context("code")?.end();
+        let add = Regex::new(r"(?s-u)\x48\x8b\x8d(....)\x31\xd2(?:\x88\x95....){0,3}\x48\x89\xc2(\xe8)")?;
+        let m = add.captures_iter(&d[after..]).find(|m| m[1] == line[3]).context(LOOKS)?;
+        let at = after + m.get(2).context("code")?.start();
+        let add = to(at).context(LOOKS)?;
+        let (x, y) = pe.function_range(add)?;
+        if at - after > 0x600 || !calls(pe, x, y).iter().any(|c| c.1 == push) { bail!(LOOKS) }
+        // Who it is: mov [rbp + id], rdx at the start. What the name is drawn from in between has it after the text:
+        // mov rcx, [rbp + id]; mov [rbp + from + 10h], rcx; movups [rbp + from], xmm0
+        let int = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap());
+        let first = Regex::new(r"(?s-u)\x48\x89\x95(....)")?;
+        let id = &first.captures(&d[..0x80]).context(LOOKS)?[1];
+        let from = Regex::new(r"(?s-u)\x48\x8b\x8d(....)\x48\x89\x8d(....)\x0f\x11\x85(....)")?;
+        if !from.captures_iter(&d[after..at]).any(|m| m[1] == *id && int(&m[2]) - int(&m[3]) == 16) { bail!(LOOKS) }
+        self.values.push((0xd40, int(id) as i64 as u64));
+        self.calls.push(call(pe, a + at, add, With::Embed, 0)?);
+        Ok(())
+    }
+    /// What makes lines, found with the profiles: the room between things, and that they may shrink.
+    fn lines(&self) -> Result<(usize, usize)> {
+        let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1);
+        let (Some(gap), Some(shrink), Some(_), Some(_)) = (has(0x980), has(0x978), has(0x918), has(SPACING)) else { bail!("{WHAT}: how to make lines not found") };
+        Ok((gap, shrink))
+    }
     /// Texts for icons that are pointed at, and clicks on them.
     pub fn tips(&mut self, pe: &Pe) -> Result<()> {
         let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1);
@@ -2055,6 +2330,33 @@ impl Cave {
         self.values.push((0xa88, size));
         Ok(())
     }
+    /// Avatars that overlap, each cut out where the next one is, like Discord has them next to each other.
+    pub fn stacks(&mut self, pe: &Pe) -> Result<()> {
+        if !self.functions.iter().any(|f| f.0 == 0xa80) || !self.functions.iter().any(|f| f.0 == 0x9a0) { bail!("{WHAT}: how to add avatars not found") }
+        let body = |f: usize| -> Result<&[u8]> { let (a, b) = pe.function_range(f)?; pe.bytes(a, b - a).context("code") };
+        let one = |mut v: Vec<usize>, what: &str| -> Result<usize> { v.sort(); v.dedup(); let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) }; Ok(x) };
+        // stacked avatars to child(result, 98h bytes, source): lea rcx, ..; mov r8d, 98h; call to copy; ..
+        let copies = Regex::new(r"(?s-u)^.{8,20}\x48\x8d\x8c\x24....\x41\xb8\x98\x00\x00\x00\xe8")?;
+        let add = one(pe.users_of(b"mana_gpui::components::stacked_avatars::StackedAvatars")?.into_iter().filter(|f| body(*f).is_ok_and(|b| b.len() < 0xc0 && copies.is_match(b))).collect(), "ways to add avatars next to each other")?;
+        // Who does it like us: 0 at +91, +95 and +18, -1 at +20, an id at +28, ffh at +50, at most at +68, 0 at +70, +80 and +90, 0 and a size at +96.
+        let made = Regex::new(r"(?s-u)\x31\xc0\x89\x82\x91\x00\x00\x00\x88\x82\x95\x00\x00\x00\x89\x42\x18\xc7\x42\x20\xff\xff\xff\xff\xc6\x42\x28..{20,40}\xc6\x42\x50\xff\x48\x89\x72\x68\x48\x89\x42\x70\x48\x89\x82\x80\x00\x00\x00\x88\x82\x90\x00\x00\x00\x66\xc7\x82\x96\x00\x00\x00\x00[\x00-\x03].{7,24}\xe8")?;
+        let like = pe.code_matches(&made)?;
+        let [like] = like[..] else { bail!("{WHAT}: avatars next to each other look different") };
+        if !calls(pe, like + 0x40, like + 0x80).iter().any(|c| c.1 == add) { bail!("{WHAT}: avatars next to each other look different") }
+        // The sizes, and how far they overlap.
+        let sizes: Vec<u8> = [16f32, 20., 24., 32., 4., 6., 8., 10.].iter().flat_map(|f| f.to_le_bytes()).collect();
+        if pe.lea_refs_any(pe.find_rdata(&sizes)?)?.is_empty() { bail!("{WHAT}: sizes of avatars not found") }
+        // One of them, from its picture (xmm0, xmm1) and name (xmm2, rcx): imul rax, rdx, 38h; mov rcx, ..; mov [list + rax + 30h], rcx; ..;
+        // movups [list + rax + 20h], xmm2; movups [list + rax + 10h], xmm1; movups [list + rax], xmm0
+        only(pe, r"(?s-u)\x48\x6b\xc2\x38\x48\x8b\x4d.\x49\x89\x4c\x04\x30\x0f\x28\x55.\x41\x0f\x11\x54\x04\x20\x41\x0f\x11\x4c\x04\x10\x41\x0f\x11\x04\x04", "lists of avatars")?;
+        // picture(result, text, size, app): mov rbx, r9; movaps xmm6, xmm2; mov rdi, rdx; mov rsi, rcx; ..; is there "://"? ..; mov byte [rsp + 30h], 0;
+        // mov byte [rsp + 28h], 1; mov byte [rsp + 20h], 2; mov rcx, rsi; mov rdx, rbx; movaps xmm2, xmm6; movaps xmm3, xmm6; call
+        let whole = Regex::new(r"(?s-u)^.{0,24}\x4c\x89\xcb\x0f\x28\xf2\x48\x89\xd7\x48\x89\xce.{1,60}\xba\x03\x00\x00\x00.{1,80}\xc6\x44\x24\x30\x00\xc6\x44\x24\x28\x01\xc6\x44\x24\x20\x02\x48\x89\xf1\x48\x89\xda\x0f\x28\xd6\x0f\x28\xde\xe8")?;
+        let near = pe.code_matches(&Regex::new(r"(?s-u)\xc6\x44\x24\x30\x00\xc6\x44\x24\x28\x01\xc6\x44\x24\x20\x02\x48\x89\xf1\x48\x89\xda\x0f\x28\xd6\x0f\x28\xde\xe8")?)?;
+        let picture = one(near.into_iter().filter_map(|m| pe.function_start(m).ok()).filter(|f| body(*f).is_ok_and(|b| b.len() < 0x100 && whole.is_match(b))).collect(), "ways to get a picture")?;
+        self.functions.extend([(0xd00, add), (0xd08, picture)]);
+        Ok(())
+    }
     /// What a server's tooltip has below the name.
     pub fn servers(&mut self, pe: &Pe) -> Result<()> {
         let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1);
@@ -2155,6 +2457,8 @@ impl Cave {
 
     pub const LEN: usize = LEN;
     pub const CODE: usize = CODE;
+    /// Cards for people in voice channels who have nothing else to show: jne to where there is something, always.
+    pub fn cards(&self) -> Vec<Patch> { self.bare.iter().map(|(at, old)| Patch { what: WHAT.into(), rva: *at, old: old.clone(), new: vec![0xeb, old[1]] }).collect() }
     pub fn changes(&self) -> usize { self.calls.len() + self.push.is_some() as usize + self.server.is_some() as usize }
     /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`.
     pub fn place(&self, base: usize, at: usize) -> Result<(Vec<u8>, Vec<Patch>)> {
@@ -2180,13 +2484,11 @@ impl Cave {
             b.extend(rel(base + push + start.len(), next)?);
             p.push(patch(*push, start, 0xe9, entry(with))?);
         }
-        // jne to where there is something: always.
-        if let Some((at, old)) = &self.bare { p.push(Patch { what: WHAT.into(), rva: *at, old: old.clone(), new: vec![0xeb, old[1]] }) }
         for c in &self.calls {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
             let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row,
-                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges };
+                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed };
             if matches!(c.with, With::Reason) { p.push(patch(c.at, &c.old, 0xe8, entry(with))?); continue }
             // lea r11, [to]; mov r10d, place; jmp with
             b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
@@ -2203,6 +2505,8 @@ impl Cave {
         let ours = |p: *const u8| entry(p) as u64;
         let (click, draw) = (ours(&raw const cute_cave_click), ours(&raw const cute_cave_draw));
         data.extend([0, 8, 8, click, click, click, ours(&raw const cute_cave_gone), 32, 8, ours(&raw const cute_cave_tree), draw, draw, ours(&raw const cute_cave_nothing)].into_iter().enumerate().map(|(i, v)| (0xa00 + i * 8, v)));
+        let nothing = ours(&raw const cute_cave_nothing);
+        data.extend([0, 8, 8, nothing, nothing, nothing].into_iter().enumerate().map(|(i, v)| (0xd10 + i * 8, v)));
         for (o, v) in data { b[CODE + o..][..8].copy_from_slice(&v.to_le_bytes()) }
         b[CODE + 0xc0..][..NAME.len()].copy_from_slice(NAME);
         for (i, v) in [0f32, 0., 0.65, 1.].iter().enumerate() { b[CODE + 0x90 + i * 4..][..4].copy_from_slice(&v.to_le_bytes()) }
@@ -2213,6 +2517,7 @@ impl Cave {
 /// An icon's colour as it is in the table, with what it does.
 fn look(x: &Icon) -> u32 {
     let does = shapes::PLATFORMS.iter().position(|p| p.0 == x.name).map_or(0xff, |i| i as u32 + 1);
+    if x.name == "EyeSlash" { return HIDDEN }
     if x.color != PLAIN { x.color << 8 | does } else if x.places & (MEMBERS | DMS | MESSAGES | PROFILE) != 0 { VOICE } else { 0 }
 }
 
@@ -2243,7 +2548,7 @@ impl Texts {
     }
     fn set(&mut self, id: u64, text: &str) -> Vec<(usize, Vec<u8>)> { self.put_in(id, text.into()) }
     fn put_in(&mut self, id: u64, text: Vec<u8>) -> Vec<(usize, Vec<u8>)> {
-        let next = PLATFORMS.len() + 1 + self.all.len();
+        let next = FIXED.len() + 1 + self.all.len();
         if self.all.get(&id).map_or(text.is_empty() || next >= TEXTS, |x| x.1 == text) { return vec![] }
         let x = self.all.entry(id).or_insert((next, vec![]));
         x.1 = text.clone();
@@ -2252,7 +2557,7 @@ impl Texts {
     }
     /// Everything, into the half that's next.
     fn start(&mut self) -> Vec<(usize, Vec<u8>)> {
-        let all: Vec<_> = PLATFORMS.iter().enumerate().map(|(i, t)| (i + 1, t.as_bytes().to_vec())).chain(self.all.values().cloned()).collect();
+        let all: Vec<_> = FIXED.iter().enumerate().map(|(i, t)| (i + 1, t.as_bytes().to_vec())).chain(self.all.values().cloned()).collect();
         all.into_iter().flat_map(|(i, t)| self.put(i, &t).unwrap_or_else(|| vec![(i * 4, vec![0; 4])])).collect()
     }
 }
@@ -2425,6 +2730,53 @@ mod tests {
         mov eax, 1
         mov edx, 65
         ret
+    // Memory that's new each time.
+    cave_test_more:
+        push rcx
+        mov eax, 10
+        sub rsp, 0x20
+        call cave_test_any
+        add rsp, 0x20
+        pop rcx
+        add rcx, 15
+        and rcx, -16
+        mov r8, [rip + cave_test_used]
+        lea rax, [rip + cave_test_heap]
+        add rax, r8
+        add r8, rcx
+        mov [rip + cave_test_used], r8
+        ret
+    // A picture: two numbers, and between them where the address is and how long.
+    cave_test_picture:
+        push rcx
+        mov r10, [rdx + 8]
+        mov [rcx + 8], r10
+        mov r10, [rdx + 16]
+        mov [rcx + 16], r10
+        mov qword ptr [rcx], 0x77
+        mov qword ptr [rcx + 24], 0x88
+        mov eax, 11
+        sub rsp, 0x20
+        call cave_test_any
+        add rsp, 0x20
+        pop rax
+        ret
+    // Keeps the 98h bytes at rdx.
+    cave_test_stack:
+        push rcx
+        lea r11, [rip + cave_test_kept]
+        xor r10d, r10d
+    1:  mov rax, [rdx + r10]
+        mov [r11 + r10], rax
+        add r10d, 8
+        cmp r10d, 0x98
+        jne 1b
+        mov eax, 12
+        sub rsp, 0x20
+        call cave_test_any
+        add rsp, 0x20
+        pop rax
+        ret
     cave_test_row:
         test spl, 15
         jz 9b
@@ -2442,12 +2794,16 @@ mod tests {
     cave_test_log: .quad 0
     cave_test_line: .quad 0
     cave_test_bytes: .skip 0x100
+    cave_test_used: .quad 0
+    cave_test_kept: .skip 0x98
+    .p2align 4
+    cave_test_heap: .skip 0x1000
     .text
     "#);
     extern "C" {
         fn cave_test_call(f: usize, args: *const u64, out: *mut u64) -> u32;
-        fn cave_test_row(); fn cave_test_1(); fn cave_test_2(); fn cave_test_3(); fn cave_test_4(); fn cave_test_5(); fn cave_test_6(); fn cave_test_7(); fn cave_test_8(); fn cave_test_9(); fn cave_test_room(); fn cave_test_seconds();
-        static mut cave_test_bytes: [u64; 32]; static mut cave_test_log: *mut u64; static mut cave_test_line: usize;
+        fn cave_test_row(); fn cave_test_1(); fn cave_test_2(); fn cave_test_3(); fn cave_test_4(); fn cave_test_5(); fn cave_test_6(); fn cave_test_7(); fn cave_test_8(); fn cave_test_9(); fn cave_test_room(); fn cave_test_seconds(); fn cave_test_more(); fn cave_test_picture(); fn cave_test_stack();
+        static mut cave_test_bytes: [u64; 32]; static mut cave_test_kept: [u64; 19]; static mut cave_test_log: *mut u64; static mut cave_test_line: usize;
     }
     /// Our code in this process, with stand-ins for Discord's functions.
     struct Here { at: usize, entries: Vec<usize>, log: Vec<u64> }
@@ -2626,6 +2982,29 @@ mod tests {
     }
 
     #[test]
+    fn your_popout_and_embeds_of_profiles_get_icons() {
+        let _one = ONE.lock().unwrap();
+        let id = 600_000_000_000_000_013;
+        let from = [0u64, 0, id];
+        // 5 makes the line, 7 puts the username's box into it, 3 is what makes that box, 4 what puts a name into its line.
+        let mut h = Here::new(&[(0, cave_test_1), (SPACING, cave_test_6), (0x918, cave_test_7), (0x960, cave_test_6), (0x968, cave_test_6), (0x970, cave_test_6), (0x978, cave_test_6), (0x980, cave_test_5)],
+            &[(0xd40, 16)], &[(With::Account, cave_test_3, 0), (With::Embed, cave_test_4, 0)]);
+        let entry = h.entries[1];
+        h.with_rbx(entry, from.as_ptr() as u64);
+        for (places, n) in [(BADGES, 2), (MESSAGES | PROFILE, 0)] {
+            for who in [OWN, id] { h.icons(who, &[(290, places, 20, 0x45a366ff), (291, places, 17, 0xda3e44ff), (292, MEMBERS, 16, 0)]) }
+            let got = |l: &[[u64; 8]]| l.iter().filter(|c| c[0] == 1).map(|c| c[1]).collect::<Vec<_>>();
+            let (r, l) = h.run(0, [0x1111, 0x2222, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(l[0][..3], [3, 0x1111, 0x2222]);
+            assert_eq!(r, if n > 0 { 7 << 12 } else { 3 << 12 });
+            assert_eq!(l.iter().filter(|c| c[0] == 7).map(|c| [c[1], c[2]]).collect::<Vec<_>>(), if n > 0 { vec![[5 << 12, 3 << 12]] } else { vec![] });
+            assert_eq!(got(&l), vec![(7 << 12) + 0x10; n]);
+            let (r, l) = h.run(2, [0x1111, 0x2222, 0, 0, 0, 0, 0, 0]);
+            assert!(r == 4 << 12 && l[0][..3] == [4, 0x1111, 0x2222]);
+            assert_eq!(got(&l), vec![(4 << 12) + 0x10; n]);
+        }
+    }
+    #[test]
     fn profiles_get_icons_before_the_badges() {
         let _one = ONE.lock().unwrap();
         let id = 600_000_000_000_000_012;
@@ -2678,25 +3057,26 @@ mod tests {
         let who = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).collect::<Vec<_>>();
         let said = |c: &[u64; 8]| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() };
         let room = || unsafe { std::ptr::read_volatile(&raw const cave_test_bytes) };
-        for (does, text) in [(3u64, "Mobile"), (VOICE as u64, "In Voice Chat")] {
+        for (does, text) in [(3u64, "Mobile"), (HIDDEN as u64, "Hidden Channel"), (VOICE as u64, "In Voice Chat")] {
             h.icons(id, &[(290, PROFILE, 16, 0x1234_5600 | does as u32)]);
-            h.put(TABLE - CODE + (id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize * ROW + ROW - 8, &[6 << 32]);
+            h.put(TABLE - CODE + (id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize * ROW + ROW - 8, &[7 << 32]);
             // On a profile: a child that draws itself, with notes that say whose it is and that they aren't to be kept.
             let (_, l) = h.run(1, [0x1111, 0x2222, 0, 0, 0, 0, 0, 0]);
             assert_eq!(who(&l), [1, 1, 1, 1, 1, 1, 9, 1, 10, 2, 7, 9]);
             let notes = room();
-            assert!(l[8][1..3] == [0x30, 8] && notes[..2] == [1, 2] && notes[2] >> 32 == 0x1234_5600 | does && notes[3..5] == [id, 6]);
+            assert!(l[8][1..3] == [0x30, 8] && notes[..2] == [1, 2] && notes[2] >> 32 == 0x1234_5600 | does && notes[3..5] == [id, 7]);
             // Drawn: the icon in a box with an id and a tooltip, which can be clicked if it's a voice channel.
             let notes = notes[2..6].to_vec();
             let mut out = [u64::MAX; 5];
             let (r, l) = h.run(2, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0, 0, 0, 0, 0]);
-            assert_eq!(who(&l), if does == 3 { vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 6] } else { vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 10, 1, 10, 5, 6] });
+            assert_eq!(who(&l), if does == 3 { vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 6] } else if does == 6 { vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 10, 6] } else { vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 10, 1, 10, 5, 6] });
             assert!(r == out.as_ptr() as u64 && unsafe { std::ptr::read_volatile(&out[4]) } as u8 == 0 && said(&l[6]) == text && l[7][5] >> 32 == 11f32.to_bits() as u64);
-            if does != 3 { assert!(l[11][1..3] == [0x18, 8] && room()[..3] == [1, 1, id] && room()[9] as u8 == 5) }
+            if does == 6 { assert_eq!(room()[9] as u8, 17) }
+            if does == 7 { assert!(l[11][1..3] == [0x18, 8] && room()[..3] == [1, 1, id] && room()[9] as u8 == 5) }
         }
         // Without a text there's no tooltip.
         say(&h, t.set(77, ""));
-        let notes = [290 | 6 << 32, id, 6, 1];
+        let notes = [290 | 7 << 32, id, 7, 1];
         let mut out = [0u64; 5];
         assert_eq!(who(&h.run(2, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0, 0, 0, 0, 0]).1), [1, 8, 1, 1, 7, 2, 10, 1, 10, 5, 6]);
         // A click tells the thread that listens, if there's one.
@@ -2754,6 +3134,28 @@ mod tests {
                 let b = unsafe { std::ptr::read_volatile(&raw const cave_test_bytes) };
                 assert!(b[..2] == [0, 1] && b[2].to_le_bytes() == *b"https://" && b[3].to_le_bytes()[..2] == *b"bb" && l.iter().find(|c| c[0] == 10).unwrap()[1..3] == [32, 8]);
             }
+        }
+        // With what Discord has for avatars that overlap: a list of them for it, in a box that takes the click.
+        h.put(0xd00, &[cave_test_stack as *const () as u64, cave_test_picture as *const () as u64]);
+        h.put(0x9a0, &[cave_test_5 as *const () as u64]);
+        h.put(0x9e0, &[cave_test_more as *const () as u64]);
+        (typing.more, typing.show) = (3, TYPING_AVATARS);
+        let mut w = t.start();
+        w.extend(t.put_in(id | 1 << 63, people(&typing)));
+        for (at, b) in w { unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), (h.at + SLOTS + at) as *mut u8, b.len()) } }
+        let what = t.all[&(id | 1 << 63)].0 as u64 | TYPING_AVATARS as u64;
+        let (notes, mut out) = ([0, id, what, id], [u64::MAX; 5]);
+        let (_, l) = h.run(2, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(who(&l), [10, 10, 11, 10, 11, 12, 7, 8, 10, 5, 9, 7, 6, 7, 7, 8, 6, 8, 9]);
+        let kept = unsafe { std::ptr::read_volatile(&raw const cave_test_kept) };
+        let bytes: Vec<u8> = kept.iter().flat_map(|x| x.to_le_bytes()).collect();
+        assert!(kept[0] == 2 && kept[2] == 2 && kept[3] == 0 && bytes[0x20..0x24] == [255; 4] && bytes[0x28] == 5 && kept[6] == id && bytes[0x38] == 0x18 && bytes[0x50] == 0xff && kept[13] == 2 && kept[14] == 0 && kept[16] == 0 && kept[18] == 0);
+        for (i, want) in typing.avatars.iter().enumerate() {
+            let x = unsafe { std::slice::from_raw_parts((kept[1] as usize + i * 0x38) as *const u64, 7) };
+            // The picture as Discord made it, and the address, which this one keeps.
+            assert!((x[0], x[3], x[4] as u8, x[1], x[2]) == (0x77, 0x88, 0x19, x[5], x[6]) && x[6] == want.len() as u64);
+            let text = unsafe { std::slice::from_raw_parts(x[5] as *const u8, 16 + want.len()) };
+            assert!(text[..16] == [[1u8, 0, 0, 0, 0, 0, 0, 0]; 2].concat() && &text[16..] == want.as_bytes());
         }
         // Without what's needed for that, they're Discord's dots.
         h.put(0xa80, &[0]);
@@ -2843,21 +3245,21 @@ mod tests {
         let mut put = |w: Vec<(usize, Vec<u8>)>| { let at: Vec<usize> = w.iter().map(|x| x.0).collect(); for (a, b) in w { m[a..][..b.len()].copy_from_slice(&b) } (m.clone(), at) };
         let read = |m: &[u8], i: usize| { let n = |a: usize| u32::from_le_bytes(m[a..][..4].try_into().unwrap()) as usize; let a = n(i * 4); if a == 0 { String::new() } else { String::from_utf8(m[a + 4..][..n(a)].into()).unwrap() } };
         let (now, _) = put(t.start());
-        assert_eq!((1..=5).map(|i| read(&now, i)).collect::<Vec<_>>(), PLATFORMS);
+        assert_eq!((1..=6).map(|i| read(&now, i)).collect::<Vec<_>>(), FIXED);
         assert!(put(t.set(1, "")).1.is_empty());
-        assert_eq!((read(&put(t.set(1, "one")).0, 6), read(&put(t.set(2, "two")).0, 7)), ("one".into(), "two".into()));
+        assert_eq!((read(&put(t.set(1, "one")).0, 7), read(&put(t.set(2, "two")).0, 8)), ("one".into(), "two".into()));
         // The same again is nothing to do; another one goes somewhere else.
         assert!(put(t.set(1, "one")).1.is_empty());
         let (mut last, long) = (0, "x".repeat(5000));
         for i in 0..300 {
             let (m, at) = put(t.set(1, &format!("{i}{long}")));
-            assert!(read(&m, 6) == format!("{i}{long}") && read(&m, 7) == "two" && read(&m, 5) == "VR" && at[0] != last);
+            assert!(read(&m, 7) == format!("{i}{long}") && read(&m, 8) == "two" && read(&m, 5) == "VR" && at[0] != last);
             last = at[0];
         }
-        assert_eq!(read(&put(t.set(1, "")).0, 6), "");
+        assert_eq!(read(&put(t.set(1, "")).0, 7), "");
         // What an icon does.
         let x = |name, places, color| look(&Icon { name, places, size: 16, color });
-        assert_eq!((x("VoiceNormal", DMS, PLAIN), x("VoiceNormal", END, PLAIN), x("Crown", DMS, 0xff)), (VOICE, 0, 0xffff));
+        assert_eq!((x("VoiceNormal", DMS, PLAIN), x("VoiceNormal", END, PLAIN), x("Crown", DMS, 0xff), x("EyeSlash", END, PLAIN)), (VOICE, 0, 0xffff, HIDDEN));
         for (i, p) in shapes::PLATFORMS.iter().enumerate() { assert_eq!(x(p.0, MEMBERS, 0x45a366), 0x45a3_6600 | (i as u32 + 1)) }
     }
 
@@ -2921,8 +3323,11 @@ mod tests {
         c.dms(&pe).unwrap();
         c.profiles(&pe).unwrap();
         c.badges(&pe).unwrap();
+        c.account(&pe).unwrap();
+        c.embeds(&pe).unwrap();
         c.tips(&pe).unwrap();
         c.avatars(&pe).unwrap();
+        c.stacks(&pe).unwrap();
         c.servers(&pe).unwrap();
         c.times(&pe).unwrap();
         println!("{:x?} {:x?}", c.functions, c.values);

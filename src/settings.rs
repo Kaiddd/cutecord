@@ -84,13 +84,13 @@ const fn opt(id: &'static str, plugin: &'static str, name: &'static str, kind: K
 const SIZES: Kind = Kind::Choice(&[("16", "16px"), ("32", "32px"), ("48", "48px"), ("56", "56px"), ("64", "64px"), ("96", "96px"), ("128", "128px"), ("160", "160px"), ("256", "256px"), ("512", "512px"), ("1024", "1024px")]);
 
 pub const OPTIONS: &[Opt] = &[
-    opt("timer_format", "call_timer", "Format", Kind::Choice(&[("stopwatch", "30d 23:00:42"), ("human", "30d 23h 00m 42s")]), "The timer format."),
+    opt("timer_format", "call_timer", "Format", Kind::Choice(&[("stopwatch", "30d 23:00:42"), ("human", "30d 23h 00m 42s")]), "The timer format. This can be any valid moment.js format"),
     opt("timer_in_card", "call_timer", "Show In Hover Card", Kind::Switch, "Show how long a user has been connected when hovering over them in a voice channel"),
-    opt("typing_mode", "typing_indicator", "Indicator Mode", Kind::Choice(&[("both", "Avatars and animated dots"), ("dots", "Animated dots"), ("avatars", "Avatars")]), "How should the indicator be displayed?"),
     opt("typing_in_current_channel", "typing_indicator", "Include Current Channel", Kind::Switch, "Whether to show the typing indicator for the currently selected channel"),
     opt("typing_in_muted_channels", "typing_indicator", "Include Muted Channels", Kind::Switch, "Whether to show the typing indicator for muted channels."),
     opt("typing_by_ignored_users", "typing_indicator", "Include Ignored Users", Kind::Switch, "Whether to show the typing indicator for ignored users."),
     opt("typing_by_blocked_users", "typing_indicator", "Include Blocked Users", Kind::Switch, "Whether to show the typing indicator for blocked users."),
+    opt("typing_mode", "typing_indicator", "Indicator Mode", Kind::Choice(&[("both", "Avatars and animated dots"), ("dots", "Animated dots"), ("avatars", "Avatars")]), "How should the indicator be displayed?"),
     opt("fake_nitro_emojis", "fake_nitro", "Enable Emoji Bypass", Kind::Switch, "Allows sending fake emojis (also bypasses missing permission to use custom emojis)"),
     opt("fake_nitro_emoji_size", "fake_nitro", "Emoji Size", SIZES, "Size of the emojis when sending"),
     opt("fake_nitro_transform_emojis", "fake_nitro", "Transform Emojis", Kind::Switch, "Whether to transform fake emojis into real ones"),
@@ -128,8 +128,8 @@ pub const OPTIONS: &[Opt] = &[
     opt("free_will_lockout", "permission_free_will", "Lockout", Kind::Switch, "Bypass the permission lockout prevention (\"Pretty sure you don't want to do this\")"),
     opt("free_will_onboarding", "permission_free_will", "Onboarding", Kind::Switch, "Bypass the onboarding requirements (\"Making this change will make your server incompatible [...]\")"),
     opt("platform_in_list", "platform_indicators", "List", Kind::Switch, "Show indicators in the member list"),
-    opt("platform_in_messages", "platform_indicators", "Messages", Kind::Switch, "Show indicators inside messages"),
     opt("platform_as_badges", "platform_indicators", "Badges", Kind::Switch, "Show indicators in user profiles, as badges"),
+    opt("platform_in_messages", "platform_indicators", "Messages", Kind::Switch, "Show indicators inside messages"),
     opt("color_mobile_indicator", "platform_indicators", "Color Mobile Indicator", Kind::Switch, "Whether to make the mobile indicator match the color of the user status."),
     opt("reply_ping_users", "no_reply_mention", "User List", Kind::Ids, "List of user ids to allow or exempt pings for (separated by commas or spaces)"),
     opt("reply_ping_roles", "no_reply_mention", "Role List", Kind::Ids, "List of role ids to allow or exempt pings for (separated by commas or spaces)"),
@@ -337,12 +337,14 @@ impl Settings {
     pub fn colored_messages(&self) -> bool { self.plugins.role_color_everywhere && self.role_messages }
     /// CallTimer: people in voice channels have a card even without anything to show there.
     pub fn times_on_cards(&self) -> bool { self.plugins.call_timer && self.timer_in_card }
+    /// PlatformIndicators: phones on avatars in the colour of the status.
+    pub fn colored_phones(&self) -> bool { self.plugins.platform_indicators && self.color_mobile_indicator }
     /// Options that only matter when Discord starts, as text. Those of plugins that are off don't count.
     pub fn at_start(&self) -> String {
         let p = &self.plugins;
         let q = p.loading_quotes.then_some((self.loading_preset_quotes, self.loading_discord_quotes, &self.loading_quotes));
-        format!("{q:?} {} {} {:?} {} {} {} {:?} {:?} {:?} {}", p.platform_indicators && self.color_mobile_indicator, p.sort_friend_requests && self.request_dates, p.fake_nitro.then_some(self.fake_nitro_stream_quality), p.message_logger, self.red_deletes(), self.colored_messages(), p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier),
-            p.show_hidden_things.then_some((self.show_timeouts, self.show_invites_paused, self.show_mod_view)), self.times_on_cards())
+        format!("{q:?} {} {:?} {} {} {} {:?} {:?} {:?}", p.sort_friend_requests && self.request_dates, p.fake_nitro.then_some(self.fake_nitro_stream_quality), p.message_logger, self.red_deletes(), self.colored_messages(), p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier),
+            p.show_hidden_things.then_some((self.show_timeouts, self.show_invites_paused, self.show_mod_view)))
     }
     /// Replaces everything with a file made by Export.
     pub fn import(text: &str) -> anyhow::Result<Self> {

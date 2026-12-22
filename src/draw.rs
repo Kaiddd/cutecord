@@ -37,7 +37,8 @@ pub enum Shape { Text(Ink), Card, Warning, Chip, Line, Switch(bool), Button(bool
     /// Picture n, with rounded corners.
     Image(usize, f32), Select, Entry(bool),
     /// The line under an open tab; something to click without a look of its own.
-    Mark, Hit,
+    Mark, Hit, /// The lock on a hidden channel's page. / A round picture's stand-in with the first letter of a name. / A tag with fully round ends.
+    Lock, Initial, Pill,
     /// MemberCount's: a dot, a ring, a microphone, and text, each in its colour.
     Dot([f32; 3]), Ring([f32; 3]), Mic([f32; 3]), Tint([f32; 3]) }
 pub struct Item { pub shape: Shape, pub act: Option<Act>, pub layout: Option<IDWriteTextLayout>, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub dim: bool }
@@ -177,6 +178,19 @@ impl Draw {
         }
     }
 
+    /// One line whose digits all have the same width.
+    pub fn digits(&self, t: &str, size: f32, weight: i32, w: f32) -> Result<(IDWriteTextLayout, f32, f32)> {
+        let (l, ..) = self.text(t, size, weight, w, 1)?;
+        unsafe {
+            let y = self.dw.CreateTypography()?;
+            y.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
+            l.SetTypography(&y, DWRITE_TEXT_RANGE { startPosition: 0, length: t.encode_utf16().count() as u32 })?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            l.GetMetrics(&mut m)?;
+            Ok((l, m.width, m.height))
+        }
+    }
+
     /// An SVG path made of absolute M, L, H, V, C and Z.
     pub fn outline(&self, path: &str) -> Result<ID2D1PathGeometry> {
         unsafe {
@@ -265,6 +279,22 @@ impl Draw {
                         rt.SetTransform(&Matrix3x2 { M11: k, M12: 0., M21: 0., M22: k, M31: x, M32: y });
                         rt.FillGeometry(&g, &brush(c, 1.)?, None);
                         rt.SetTransform(&old);
+                    }
+                    Shape::Lock => {
+                        // Drawn in a box of 120 x 90.
+                        let k = i.w / 120.;
+                        let b = |a: f32, b: f32, w: f32, h: f32, r: f32| round(x + a * k, y + b * k, w * k, h * k, r * k);
+                        let dot = |a: f32, b: f32, r: f32| D2D1_ELLIPSE { point: Vector2 { X: x + a * k, Y: y + b * k }, radiusX: r * k, radiusY: r * k };
+                        rt.DrawRoundedRectangle(&b(42., 8., 36., 60., 18.), &brush([0.27, 0.46, 0.97], 1.)?, 10. * k, None);
+                        rt.FillRoundedRectangle(&b(27., 38., 66., 48., 9.), &brush([1., 0.74, 0.07], 1.)?);
+                        rt.FillRoundedRectangle(&b(27., 74., 66., 12., 9.), &brush([0.95, 0.62, 0.], 1.)?);
+                        rt.FillEllipse(&dot(60., 57., 6.5), &brush([0.24, 0.17, 0.05], 1.)?);
+                        rt.FillRoundedRectangle(&b(57., 58., 6., 16., 3.), &brush([0.24, 0.17, 0.05], 1.)?);
+                        for (a, b, r, c) in [(10., 22., 3.5, [0.47, 0.42, 1.]), (109., 30., 4., [0.27, 0.46, 0.97]), (100., 11., 2.5, [1., 0.74, 0.07]), (15., 58., 2.5, [1., 0.74, 0.07]), (107., 66., 3., [0.47, 0.42, 1.])] { rt.FillEllipse(&dot(a, b, r), &brush(c, 1.)?) }
+                    }
+                    Shape::Initial | Shape::Pill => {
+                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.h / 2.), &brush(ink, 0.12)?);
+                        if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, 0.7)?) }
                     }
                     Shape::Tint(c) => if let Some(t) = &i.layout { put(t, x, y, &brush(c, 1.)?) },
                     Shape::Code => rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 6.), &brush([0.; 3], if light { 0.05 } else { 0.22 })?),
