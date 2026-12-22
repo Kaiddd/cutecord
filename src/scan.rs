@@ -533,6 +533,24 @@ impl Pe {
         self.one("mod view", r"(?s-u)\x48\xb9\x2e\x00\x00\x18\x00\x01\x00\x00\x48\x85\xc8\x0f\x95\xc0\x48\x83\xc4.\xc3", 13, &[0x0f, 0x95, 0xc0], &[0xb0, 1, 0x90])
     }
 
+    /// ShowHiddenThings: the same button on your own profile. `own | busy; jne none`, and where Discord then takes for granted
+    /// that it isn't your own.
+    pub fn own_mod_view_patch(&self) -> Result<Vec<Patch>> {
+        const WHAT: &str = "mod view on yourself";
+        // mov dil, [own]; mov eax, esi; or al, dil; test al, 1; jne none; cmp [server], 1; jne no server
+        let v = self.code_matches(&regex::bytes::Regex::new(r"(?s-u)\x40\x8a\xb9....\x89\xf0\x40\x08\xf8\xa8\x01\x0f\x85....\x41\x83\x7d\x00\x01\x0f\x85")?)?;
+        let [at] = v[..] else { bail!("{WHAT}: found {} checks", v.len()) };
+        let to = |i: usize| Some((at + i + 4).checked_add_signed(i32::from_le_bytes(self.bytes(at + i, 4)?.try_into().ok()?) as isize)?);
+        let (Some(none), Some(no_server)) = (to(16), to(27)) else { bail!("{WHAT}: no code") };
+        // Without a server: xor edi, edi; xor esi, esi; then what `none` does, [the button] = 0.
+        if none != no_server + 4 || self.bytes(no_server, 6) != Some(&[0x31, 0xff, 0x31, 0xf6, 0xc7, 0x85]) { bail!("{WHAT}: another end") }
+        // With one: the same, after the permission was asked for, and nothing before that changes edi.
+        let d = self.bytes(at + 31, no_server.saturating_sub(at + 31).min(0x100)).context("no code")?;
+        let Some(i) = d.windows(7).position(|w| w == [0x31, 0xff, 0x31, 0xf6, 0x48, 0x8b, 0x8d]) else { bail!("{WHAT}: another way") };
+        let patch = |rva: usize, old: &[u8]| Patch { what: WHAT.into(), rva, old: old.into(), new: vec![0x90; old.len()] };
+        Ok(vec![patch(at + 9, &[0x40, 0x08, 0xf8]), patch(at + 31 + i, &[0x31, 0xff]), patch(no_server, &[0x31, 0xff])])
+    }
+
     /// NoUnblockToJump: the code that jumps to a message asks "is the author blocked", then either opens
     /// "Unblock to jump" or goes on. Make it always go on.
     pub fn unblock_to_jump_patch(&self) -> Result<Vec<Patch>> {

@@ -103,7 +103,7 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     add("force_owner_crown", &|| pe.crown_patch());
     if s.show_timeouts { add("show_hidden_things", &|| pe.timeout_patch()) }
     if s.show_invites_paused { add("show_hidden_things", &|| pe.invites_paused_patch()) }
-    if s.show_mod_view { add("show_hidden_things", &|| pe.mod_view_patch()) }
+    if s.show_mod_view { add("show_hidden_things", &|| pe.mod_view_patch()); add("show_hidden_things", &|| pe.own_mod_view_patch()) }
     add("color_sighted", &|| pe.status_patches());
     if s.color_mobile_indicator { add("platform_indicators", &|| if safe::allowed() { pe.phone_patches(s.plugins.color_sighted) } else { bail!(safe::WHY) }) }
     add("no_onboarding_delay", &|| pe.onboarding_patch());
