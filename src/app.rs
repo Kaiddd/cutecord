@@ -716,6 +716,8 @@ fn api_response(app: &App, s: &Settings, method: &str, segs: &[&str], query: &st
         app.recolor(&mut st);
         if let (["users", "@me", "settings-proto", "1"], true) = (segs, s.plugins.fake_nitro && st.premium != 2) { gradient::incoming(&mut v["settings"], app.s().gradient, method == "GET") }
         match segs {
+            // One's own account, after changing something about it.
+            ["users", "@me"] if v.s("id") == Some(&st.me) => { if let Some(p) = v["premium_type"].as_u64() { st.premium = p } pretend(app, s, &st, &mut v) }
             ["users", id, "profile"] => badges::profile(&mut v, id),
             ["users", "@me", "settings-proto", ..] if s.plugins.volume_booster => volume::incoming(&mut v["settings"], &app.s().boosted_volumes),
             _ => {}
@@ -748,10 +750,12 @@ fn client_frame(app: &App, text: &str) -> Option<String> {
     }
 }
 
-/// FakeNitro: an account without Nitro looks like it has it.
+/// FakeNitro: an account without Nitro looks like it has it, which also unlocks the app icons. The client keeps the
+/// chosen one in its own settings. If Discord lists what an account may do, the client goes by that and not by its
+/// kind of Nitro; without the list, the kind decides.
 fn pretend(app: &App, s: &Settings, st: &State, user: &mut Value) {
     let on = s.plugins.fake_nitro && st.premium == 0;
-    if on { user["premium_type"] = 2.into() }
+    if on { user["premium_type"] = 2.into(); user.as_object_mut().map(|u| u.remove("perks")); }
     app.stream.lock().unwrap().set(app.pid.load(Ordering::Relaxed), on);
 }
 
@@ -1239,6 +1243,31 @@ mod tests {
         // The first login asks for everything, as without a cache.
         let l = app.outgoing(json!({ "op": 2, "d": { "token": "t", "properties": { "a": 1 }, "client_state": { "guild_versions": { "3": 1 } } } }).to_string().as_bytes()).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&l).unwrap(), json!({ "op": 2, "d": { "token": "t", "properties": { "a": 1 }, "client_state": { "guild_versions": {} } } }));
+    }
+    #[tokio::test]
+    async fn an_account_without_nitro_looks_like_it_has_it() {
+        let app = App::new(quiet()).unwrap();
+        app.settings.write().unwrap().plugins.experiments = false;
+        let list = |mask: &str| json!({ "active_perks_bitmask": mask, "config_by_perk": {}, "rules_version": 1 });
+        let user = |kind: u64, perks: Value| json!({ "id": "1", "username": "me", "premium_type": kind, "perks": perks });
+        let fake = json!({ "id": "1", "username": "me", "premium_type": 2 });
+        let ready = |u: Value| dispatch(&app, &app.s(), json!({ "op": 0, "t": "READY", "d": { "user": u } }))[0]["d"]["user"].clone();
+        let update = |u: Value| dispatch(&app, &app.s(), json!({ "op": 0, "t": "USER_UPDATE", "d": u }))[0]["d"].clone();
+        let answer = |u: Value| api_response(&app, &app.s(), "PATCH", &["users", "@me"], "", u).unwrap();
+        // Before the login it isn't known whose account it is.
+        assert_eq!(answer(user(0, list("0"))), user(0, list("0")));
+        for f in [&ready as &dyn Fn(Value) -> Value, &update, &answer] {
+            assert_eq!((f(user(0, list("0"))), app.st().premium), (fake.clone(), 0));
+            assert_eq!(f(user(0, Value::Null)), fake);
+            // Those that pay keep what they have.
+            for kind in 1..4 { assert_eq!((f(user(kind, list("134217728"))), app.st().premium), (user(kind, list("134217728")), kind)) }
+        }
+        // Someone else's account is left alone, and so is one's own without the plugin.
+        ready(user(0, Value::Null));
+        let other = json!({ "id": "2", "premium_type": 0, "perks": list("0") });
+        assert_eq!((answer(other.clone()), update(other.clone())), (other.clone(), other));
+        app.settings.write().unwrap().plugins.fake_nitro = false;
+        assert_eq!((ready(user(0, list("0"))), answer(user(0, list("0")))), (user(0, list("0")), user(0, list("0"))));
     }
     #[tokio::test]
     async fn ready_and_delete_flow() {
