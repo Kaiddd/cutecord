@@ -42,8 +42,10 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
             if e.last().is_none_or(|l| l.text != old.text) { e.push(old) }
         }
     }
+    // What a reply answered is known from before it was deleted.
+    if let (true, Some(q)) = (s.plugins.message_logger && quotes(m).is_some() && m["referenced_message"].is_null(), st.messages.get(&id).map(|c| &c.msg["referenced_message"]).filter(|q| q.is_object())) { m["referenced_message"] = q.clone() }
     st.cache_message(m);
-    if s.plugins.valid_reply && m.get("referenced_message").map_or(m["type"] == 19, Value::is_null) {
+    if (s.plugins.valid_reply || s.plugins.message_logger) && m.get("referenced_message").map_or(m["type"] == 19, Value::is_null) {
         let r = m.get("message_reference").and_then(|r| r.s("message_id")).and_then(|r| st.messages.get(r)).map(|c| c.msg.clone());
         // Left undecorated: the tree walk reaches it next and treats it like any other message.
         // Null, for one that's gone, makes Discord say it was deleted.
@@ -171,6 +173,21 @@ pub fn deleted(d: &Value, s: &Settings, st: &mut State) -> (Vec<Value>, Vec<Stri
         keep.push(m);
     }
     (keep, gone)
+}
+
+/// The message that one answers or, as the start of a thread, belongs to. Forwarding isn't that.
+fn quotes(m: &Value) -> Option<&str> { m["message_reference"].s("message_id").filter(|_| m["message_reference"]["type"].as_u64().unwrap_or(0) == 0) }
+/// Discord takes a message that's gone out of the replies to it. In Vencord they go on saying what it said, so these are
+/// the replies to show again after that, with it in them (not decorated yet).
+pub fn quoting(ids: &[String], st: &mut State) -> Vec<Value> {
+    let mut l: Vec<(u64, String, Value)> = st.messages.iter().filter_map(|(i, c)| {
+        let to = quotes(&c.msg).filter(|t| ids.iter().any(|x| x == t))?;
+        let q = st.messages.get(to).map(|q| &q.msg).or(Some(&c.msg["referenced_message"]).filter(|q| q.is_object()))?;
+        (!st.local.contains_key(i)).then(|| (i.parse().unwrap_or(0), i.clone(), q.clone()))
+    }).collect();
+    l.sort_unstable_by_key(|x| std::cmp::Reverse(x.0));
+    l.truncate(50);
+    l.into_iter().filter_map(|(_, i, q)| { let m = &mut st.messages.get_mut(&i)?.msg; m["referenced_message"] = q; Some(m.clone()) }).collect()
 }
 
 /// The user deleted a message that only the logger still shows.
@@ -358,6 +375,23 @@ mod tests {
         st.plain.insert("100".into());
         assert_eq!(text(&mut st), "original");
         assert!(dismiss("100", &mut st) && st.plain.is_empty());
+    }
+    #[test]
+    fn replies_go_on_saying_what_a_deleted_message_said() {
+        let (mut s, mut st) = (Settings::default(), State::default());
+        s.plugins.valid_reply = false;
+        let reply = |id: u64, kind: u64, how: u64| { let mut m = msg(id, "x", false); m["type"] = kind.into(); m["message_reference"] = json!({ "type": how, "message_id": "100", "channel_id": "9" }); if how == 0 { m["referenced_message"] = msg(100, "said", false) } m };
+        for mut m in [msg(100, "said", false), reply(101, 19, 0), reply(102, 21, 0), reply(103, 0, 1), msg(104, "y", false)] { crate::plugins::rewrite(&mut m, &s, &mut st, None) }
+        let ids = |l: Vec<Value>| l.iter().map(|m| (m["id"].as_str().unwrap().to_string(), m["referenced_message"]["content"] == "said")).collect::<Vec<_>>();
+        assert_eq!(ids(quoting(&["100".into()], &mut st)), [("102".into(), true), ("101".into(), true)]);
+        assert!(quoting(&["104".into()], &mut st).is_empty());
+        // Also when Discord sends the reply again, and the message itself was forgotten.
+        st.messages.remove("100");
+        let again = |s: &Settings, st: &mut State| { let mut m = reply(101, 19, 0); m["referenced_message"] = Value::Null; incoming(&mut m, s, st); m["referenced_message"]["content"] == "said" };
+        assert!(again(&s, &mut st) && again(&s, &mut st));
+        assert_eq!(quoting(&["100".into()], &mut st).len(), 2);
+        s.plugins.message_logger = false;
+        assert!(!again(&s, &mut st));
     }
     #[test]
     fn replies_that_were_not_loaded_are_filled_in() {

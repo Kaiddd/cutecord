@@ -183,10 +183,11 @@ impl App {
         {
             let mut st = self.st();
             let g = st.channel_guild.get(ch).cloned();
-            if st.local.remove(id).is_some() || messages::dismiss(id, &mut st) {
+            if st.local.remove(id).is_some() {
                 drop(st);
                 return self.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } }));
             }
+            if let Some(e) = self.dismiss(ch, id, &mut st) { drop(st); return self.emit_all(e) }
             // Also what an app of yours said when you used it.
             let mine = st.messages.get(id).is_some_and(|m| [&m.msg["author"]["id"], &m.msg["interaction_metadata"]["authorizing_integration_owners"]["1"]].iter().any(|i| i.as_str() == Some(&st.me)));
             let manage = g.as_ref().and_then(|g| Some((g, st.guilds.get(g)?))).is_some_and(|(id, g)| g.channels.get(ch).is_some_and(|c| g.permissions(id, &st.me, c) & 1 << 13 != 0));
@@ -286,11 +287,20 @@ impl App {
         None
     }
 
+    /// Drops a deleted message that was still shown, if it's one: what to tell Discord then. Replies go on quoting it.
+    fn dismiss(&self, ch: &str, id: &str, st: &mut State) -> Option<Vec<Value>> {
+        if !st.deleted.contains_key(id) { return None }
+        let g = st.channel_guild.get(ch).cloned();
+        let quotes = messages::quoting(&[id.into()], st);
+        messages::dismiss(id, st);
+        let gone = json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } });
+        let quotes = quotes.into_iter().map(|mut m| { rewrite(&mut m, &self.s(), st, g.as_deref()); json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }) });
+        Some(std::iter::once(gone).chain(quotes).collect())
+    }
     /// Shows a message as Discord has it: without its edits, or not at all if it's deleted.
     pub fn forget_message(&self, ch: &str, id: &str) {
         let mut st = self.st();
-        let g = st.channel_guild.get(ch).cloned();
-        if messages::dismiss(id, &mut st) { drop(st); return self.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } })) }
+        if let Some(e) = self.dismiss(ch, id, &mut st) { drop(st); return self.emit_all(e) }
         st.edits.remove(id);
         st.lost.remove(id);
         drop(st);
@@ -536,12 +546,7 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
                 let e = e.rsplit(|c: char| !c.is_ascii_digit()).next().unwrap_or("");
                 if st.locked_emojis.contains(e) && st.messages.get(*id).is_some_and(|m| !m.msg.list("reactions").iter().any(|r| r["emoji"].s("id") == Some(e))) { return Reply::Local(400, json!({ "message": "Unknown Emoji", "code": 10014 }).to_string().into_bytes()) }
             }
-            if method == "DELETE" && more.is_empty() && messages::dismiss(id, &mut st) {
-                let g = st.channel_guild.get(*ch).cloned();
-                drop(st);
-                app.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } }));
-                return NOTHING;
-            }
+            if method == "DELETE" && more.is_empty() { if let Some(e) = app.dismiss(ch, id, &mut st) { drop(st); app.emit_all(e); return NOTHING } }
         }
     }
 
@@ -781,6 +786,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                     let mut d = json!({ "channel_id": v["d"]["channel_id"], "guild_id": v["d"]["guild_id"] });
                     if t == "MESSAGE_DELETE" { d["id"] = gone[0].clone().into() } else { d["ids"] = json!(gone) }
                     out.push(json!({ "op": 0, "t": t, "d": d }));
+                    for mut m in messages::quoting(&gone, st) { rewrite(&mut m, s, st, gid.as_deref()); out.push(json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m })) }
                 }
                 for o in &mut out { o["s"] = seq.clone() }
                 return out;
@@ -1022,6 +1028,21 @@ mod tests {
         let gone = json!({ "op": 0, "s": 3, "t": "MESSAGE_DELETE", "d": { "id": "9", "channel_id": "3" } });
         let r = dispatch(&app, &s, gone);
         assert!(r.len() == 1 && r[0]["t"] == "MESSAGE_UPDATE" && r[0]["s"] == 3 && r[0]["d"]["content"].as_str().unwrap().starts_with("hey\n-# deleted <t:"));
+        // A reply goes on quoting it, also after it's cleared, and one to a bot's, which isn't logged.
+        for (id, to) in [("10", "9"), ("12", "11")] {
+            let quoted = json!({ "id": to, "channel_id": "3", "content": format!("I'm {to}"), "author": { "id": to, "username": "x", "bot": to == "11" }, "mentions": [] });
+            if to == "11" { dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_CREATE", "d": quoted })); }
+            let r = json!({ "id": id, "channel_id": "3", "type": 19, "content": "yes", "author": { "id": "2", "username": "bob" }, "message_reference": { "message_id": to, "channel_id": "3" }, "referenced_message": quoted, "mentions": [] });
+            dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_CREATE", "d": r }));
+        }
+        let r = dispatch(&app, &s, json!({ "op": 0, "s": 4, "t": "MESSAGE_DELETE", "d": { "id": "11", "channel_id": "3" } }));
+        let kinds = |r: &[Value]| r.iter().map(|e| format!("{} {} {}", e["t"].as_str().unwrap(), e["d"]["id"].as_str().unwrap(), e["d"]["referenced_message"]["content"].as_str().unwrap_or("-"))).collect::<Vec<_>>();
+        assert_eq!(kinds(&r), ["MESSAGE_DELETE 11 -", "MESSAGE_UPDATE 12 I'm 11"]);
+        app.told.lock().unwrap().clear();
+        app.forget_message("3", "9");
+        assert_eq!(kinds(&app.told.lock().unwrap()), ["MESSAGE_DELETE 9 -", "MESSAGE_UPDATE 10 hey"]);
+        dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_CREATE", "d": m }));
+        dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": "9", "channel_id": "3" } }));
         // A server Discord sends only the changes of is whole again for the plugins and the client.
         app.servers.lock().unwrap().arrived(&mut json!({ "id": "50", "version": 1, "data_mode": "full", "properties": { "name": "S" }, "roles": [{ "id": "50" }], "channels": [{ "id": "51", "name": "a", "type": 0 }], "threads": [] }));
         let r = dispatch(&app, &s, json!({ "op": 0, "t": "GUILD_CREATE", "d": { "id": "50", "version": 2, "data_mode": "partial", "threads": [], "partial_updates": { "channels": [{ "id": "52", "name": "b", "type": 0 }] } } }));
