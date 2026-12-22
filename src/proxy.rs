@@ -1,6 +1,6 @@
 //! The loopback proxy between Discord and discord.com. Addresses carry a random key, so nothing else
 //! on this PC can use it. If anything here can't handle some traffic, that traffic passes unchanged.
-use crate::{codec::Codec, colors, favorites, launch, logged, reacted, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
+use crate::{author, codec::Codec, colors, favorites, launch, logged, reacted, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
 use anyhow::Result;
 use axum::{body::Body, extract::{ws::{self, WebSocket}, FromRequestParts, Request, State as Ax, WebSocketUpgrade}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}, Router};
 use bytes::Bytes;
@@ -41,6 +41,8 @@ pub struct App {
     /// MessageLogger: the deleted messages Discord draws in red.
     pub logged: Mutex<logged::Marks>,
     pub colors: Mutex<colors::Colors>,
+    /// ShowMeYourName: the names Discord knows.
+    pub author: Mutex<author::Names>,
     /// Discord's own font files, from the installed client.
     pub fonts: RwLock<Vec<Vec<u8>>>,
     /// The icons next to names, in Discord's memory.
@@ -62,7 +64,7 @@ impl App {
         Ok(Arc::new(Self {
             up: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), colors: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), colors: Default::default(), author: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.
@@ -118,13 +120,17 @@ impl App {
 
     /// RoleColorEverywhere: mentions have the colours of this server.
     fn on_screen(&self, g: Option<String>, st: &mut State) { st.screen = g.unwrap_or_default(); self.recolor(st) }
-    fn recolor(&self, st: &mut State) { self.colors.lock().unwrap_or_else(|e| e.into_inner()).update(st) }
+    fn recolor(&self, st: &mut State) {
+        self.colors.lock().unwrap_or_else(|e| e.into_inner()).update(st);
+        self.author.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());
+    }
 
     /// KeepCurrentChannel: remembers which channel is open.
     pub fn note_open(&self, ch: &str) {
         let mut st = self.st();
         if st.open.as_deref() == Some(ch) { return }
         st.open = Some(ch.into());
+        st.dm = st.dms.contains(ch);
         let g = st.channel_guild.get(ch).cloned();
         self.on_screen(g.clone(), &mut st);
         drop(st);
@@ -320,7 +326,7 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
         ["guilds", _, "members", u] if method == Method::PATCH => {
             if let Ok(mut b) = serde_json::from_slice::<Value>(&bytes) {
                 let name = app.st().users.get(*u).map(|u| u.username.clone());
-                if let (Some(n), Some(name)) = (b.s("nick"), name) { let n = people::without_username(n, &name, &s); b["nick"] = n.into(); bytes = serde_json::to_vec(&b)?.into(); changed = true }
+                if let (true, Some(n), Some(name)) = (app.st().names_everywhere, b.s("nick"), name) { let n = people::without_username(n, &name, &s); b["nick"] = n.into(); bytes = serde_json::to_vec(&b)?.into(); changed = true }
             }
         }
         _ => {}
@@ -377,7 +383,7 @@ async fn api_response(app: &App, s: &Settings, method: &Method, segs: &[String],
     if let ["users", "@me", "settings-proto", "2"] = segs[..] { app.note_favorites(&v["settings"], method == Method::GET) }
     guarded("api", || {
         let mut st = app.st();
-        if let (["channels", ch, "messages"], &Method::GET) = (&segs[..], method) { st.screen = st.channel_guild.get(*ch).cloned().unwrap_or_default() }
+        if let (["channels", ch, "messages"], &Method::GET) = (&segs[..], method) { st.screen = st.channel_guild.get(*ch).cloned().unwrap_or_default(); st.dm = st.dms.contains(*ch) }
         rewrite(&mut v, s, &mut st, None);
         app.recolor(&mut st);
         match &segs[..] {
@@ -471,7 +477,7 @@ fn client_frame(app: &App, text: &str) -> Option<String> {
         2 => { let c = v.get_mut("d")?.get_mut("client_state")?; c["guild_versions"] = json!({}); Some(v.to_string()) }
         14 | 36 | 37 => {
             let mut st = app.st();
-            if let Some((g, _)) = v["d"]["subscriptions"].as_object().and_then(|s| s.iter().find(|(_, x)| x["channels"].as_object().is_some_and(|c| !c.is_empty()))) { st.subscribed = Some(g.clone()); app.on_screen(Some(g.clone()), &mut st) }
+            if let Some((g, _)) = v["d"]["subscriptions"].as_object().and_then(|s| s.iter().find(|(_, x)| x["channels"].as_object().is_some_and(|c| !c.is_empty()))) { st.subscribed = Some(g.clone()); st.dm = false; app.on_screen(Some(g.clone()), &mut st) }
             channels::strip_hidden(v.get_mut("d")?, &st);
             Some(v.to_string())
         }
@@ -483,13 +489,16 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let (users, auth) = (std::mem::take(&mut st.users), std::mem::take(&mut st.auth));
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, shown: old.shown, auth, open: old.open, red: old.red, messages: old.messages, order: old.order, deleted: old.deleted, deleted_by_channel: old.deleted_by_channel, edits: old.edits, local: old.local, unknown_users: old.unknown_users, ..Default::default() };
+    *st = State { users, shown: old.shown, auth, open: old.open, red: old.red, names_everywhere: old.names_everywhere, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, deleted_by_channel: old.deleted_by_channel, edits: old.edits, local: old.local, unknown_users: old.unknown_users, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
     let g = &d["user_guild_settings"];
     for e in g.as_array().unwrap_or(&g["entries"].as_array().unwrap_or(&vec![])) { channels::note_muted(e, st) }
+    // Friends may have lost their nicknames meanwhile.
+    for id in std::mem::take(&mut st.nicknames).into_keys() { st.renamed.insert(id); }
     for r in d.list("relationships") { st.note_relation(r) }
+    st.dms = d.list("private_channels").iter().filter_map(|c| c.s("id").map(Into::into)).collect();
     if let Some(u) = d.s("resume_gateway_url") { st.resume_host = Some(u.trim_end_matches('/').into()); d["resume_gateway_url"] = format!("ws://127.0.0.1:{}/{}/resume", app.port, app.key).into() }
     let mine: Vec<Vec<String>> = d.list("merged_members").iter().map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).map(role_ids).unwrap_or_default()).collect();
     if let Some(gs) = d.get_mut("guilds").and_then(Value::as_array_mut) {
@@ -532,6 +541,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "GUILD_CREATE" => { st.note_guild(d); channels::guild(d, s, st) }
             "GUILD_UPDATE" => st.note_guild(d),
             "GUILD_DELETE" => { if d["unavailable"] != true { if let Some(id) = d.s("id") { st.guilds.remove(id); } } }
+            "CHANNEL_CREATE" if gid.is_none() => if let Some(id) = d.s("id") { st.dms.insert(id.into()); },
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" => if let (Some(g), Some(id)) = (&gid, d.s("id").map(str::to_string)) {
                 st.channel_guild.insert(id.clone(), g.clone());
                 if let Some(n) = d.s("name") { st.channel_names.insert(id.clone(), n.into()); }
@@ -557,7 +567,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             }
             "USER_GUILD_SETTINGS_UPDATE" => channels::note_muted(d, st),
             "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => st.note_relation(d),
-            "RELATIONSHIP_REMOVE" => if let Some(id) = d.s("id") { st.relations.remove(id); },
+            "RELATIONSHIP_REMOVE" => if let Some(id) = d.s("id") { st.relations.remove(id); st.call(id, None) },
             "VOICE_STATE_UPDATE" => st.note_voice(d),
             "SESSIONS_REPLACE" => people::sessions(d.as_array().map_or(&[], |a| a), st),
             "TYPING_START" => channels::typing_start(d, st),
@@ -620,20 +630,25 @@ mod tests {
     }
     #[tokio::test]
     async fn ready_and_delete_flow() {
-        let app = App::new(Settings { plugins: crate::settings::Plugins { experiments: true, ..Default::default() }, ..Default::default() }, 1).unwrap();
+        let app = App::new(Settings { plugins: crate::settings::Plugins { experiments: true, keep_current_channel: false, ..Default::default() }, ..Default::default() }, 1).unwrap();
         let s = app.s();
         let r = dispatch(&app, &s, json!({ "op": 0, "s": 1, "t": "READY", "d": { "user": { "id": "1", "username": "me", "premium_type": 0, "flags": 0 }, "users": [{ "id": "2", "username": "bob" }], "resume_gateway_url": "wss://x.discord.gg", "guilds": [{ "id": "175928847299117063", "roles": [], "channels": [], "properties": { "owner_id": "2" }, "member_count": 3 }], "merged_members": [[{ "user_id": "1", "roles": ["8"] }, { "user_id": "2", "nick": "B" }]] } }));
         let d = &r[0]["d"];
         assert_eq!((&d["user"]["premium_type"], &d["user"]["flags"]), (&json!(2), &json!(1)));
-        assert!(d.s("resume_gateway_url").unwrap().starts_with("ws://127.0.0.1:1/") && d["merged_members"][0][1]["nick"] == "B (bob)");
+        assert!(d.s("resume_gateway_url").unwrap().starts_with("ws://127.0.0.1:1/") && d["merged_members"][0][1]["nick"] == "B");
         assert_eq!(app.st().premium, 0);
         let m = json!({ "id": "9", "channel_id": "3", "content": "hey", "author": { "id": "2", "username": "bob" }, "mentions": [] });
         dispatch(&app, &s, json!({ "op": 0, "s": 2, "t": "MESSAGE_CREATE", "d": m }));
         let gone = json!({ "op": 0, "s": 3, "t": "MESSAGE_DELETE", "d": { "id": "9", "channel_id": "3" } });
         let r = dispatch(&app, &s, gone);
         assert!(r.len() == 1 && r[0]["t"] == "MESSAGE_UPDATE" && r[0]["s"] == 3 && r[0]["d"]["content"].as_str().unwrap().starts_with("hey\n-# deleted <t:"));
-        // A new session keeps the log.
+        // A new session keeps the log, and whether names are changed here.
+        app.st().names_everywhere = true;
         dispatch(&app, &s, json!({ "op": 0, "s": 1, "t": "READY", "d": { "user": { "id": "1", "username": "me" } } }));
-        assert!(app.st().deleted.contains_key("9"));
+        assert!(app.st().deleted.contains_key("9") && app.st().names_everywhere);
+        // Whether a private channel is on screen.
+        dispatch(&app, &s, json!({ "op": 0, "t": "CHANNEL_CREATE", "d": { "id": "70", "type": 1 } }));
+        let on = |ch: &str| { app.note_open(ch); app.st().dm };
+        assert!(on("70") && !on("3"));
     }
 }

@@ -84,6 +84,8 @@ pub fn target(of: Of, nodes: &[Node], (x, y): (i32, i32), st: &State) -> Option<
             for c in under {
                 let l = people(st, &c.name);
                 if let Some(p) = near.iter().find(|p| l.contains(*p)) { return Some(Target::User(p.to_string())) }
+                // ShowMeYourName may show the author's username.
+                if m["author"].s("username") == Some(c.name.trim()) { return Some(Target::User(author.into())) }
                 if let [one] = l[..] { return Some(Target::User(one.into())) }
                 // Somebody is named here, but it isn't clear who.
                 if !l.is_empty() || c.name.starts_with('@') { return None }
@@ -349,6 +351,12 @@ mod tests {
         assert_eq!(target(Of::Message, &chat, (200, 40), &st), Some(Target::Message { channel: "5".into(), id: "77".into() }));
         assert_eq!((user(20, 30), user(80, 20), user(100, 40)), (Some(Target::User("2".into())), Some(Target::User("2".into())), Some(Target::User("3".into()))));
         assert_eq!(target(Of::Message, &chat, (200, 90), &st), None);
+        // The author's names as ShowMeYourName draws them, while somebody else is called like that.
+        let mut st = state();
+        st.note_shown("Boss", "2");
+        st.note_shown("bob", "8");
+        let chat = [n(Role::Other, "chat-messages-5-77", "bob\u{a0}(Boss) , hi", 0, 10, 500, 48), n(Role::Row, "", "bob\u{a0}(Boss)", 70, 12, 90, 20), n(Role::Text, "", "bob", 70, 12, 40, 20), n(Role::Text, "", "\u{a0}(Boss)", 110, 12, 50, 20)];
+        for x in [80, 120] { assert_eq!(target(Of::User, &chat, (x, 20), &st), Some(Target::User("2".into()))) }
     }
     #[test]
     fn lists_and_servers() {

@@ -48,7 +48,7 @@ plugins! {
     server_info "ServerInfo" ["Servers", "Utility"] true "Allows you to view info about a server";
     show_hidden_channels "ShowHiddenChannels" ["Servers", "Utility"] true "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings.";
     show_hidden_things "ShowHiddenThings" ["Servers", "Utility"] true restart "Displays various hidden & moderator-only things regardless of permissions.";
-    show_me_your_name "ShowMeYourName" ["Appearance", "Customisation"] true "Display usernames next to nicks, or no nicks at all";
+    show_me_your_name "ShowMeYourName" ["Appearance", "Customisation"] true restart "Display usernames next to nicks, or no nicks at all";
     sort_friend_requests "SortFriendRequests" ["Friends", "Organisation"] true "Sorts friend requests by date of receipt";
     text_replace "TextReplace" ["Chat", "Customisation", "Utility"] true "Replace text in your messages.";
     typing_indicator "TypingIndicator" ["Notifications", "Appearance", "Servers"] true "Adds an indicator if someone is typing on a channel.";
@@ -126,7 +126,9 @@ pub const OPTIONS: &[Opt] = &[
     opt("role_voice_users", "role_color_everywhere", "Voice Users", Kind::Switch, "Show role colors in the voice chat user list"),
     opt("role_reactors_list", "role_color_everywhere", "Reactors List", Kind::Switch, "Show role colors in the reactors list"),
     opt("role_poll_results", "role_color_everywhere", "Poll Results", Kind::Switch, "Show role colors in the poll results"),
-    opt("name_format", "show_me_your_name", "Mode", Kind::Choice(&[("{nick} ({username})", "Nickname (Username)"), ("{username} ({nick})", "Username (Nickname)"), ("{username}", "Username only")]), "How to display usernames and nicks"),
+    opt("name_mode", "show_me_your_name", "Mode", Kind::Choice(&[("user-nick", "Username then nickname"), ("nick-user", "Nickname then username"), ("user", "Username only"), ("nick", "Nickname only")]), "How to display usernames and nicks"),
+    opt("friend_nicknames", "show_me_your_name", "Friend Nicknames", Kind::Choice(&[("dms", "Show friend nicknames only in direct messages"), ("always", "Prefer friend nicknames over server nicknames"), ("fallback", "Prefer server nicknames over friend nicknames")]), "How to prioritise friend nicknames over server nicknames"),
+    opt("display_names", "show_me_your_name", "Display Names", Kind::Switch, "Use display names in place of usernames"),
     opt("channel_filter", "show_hidden_channels", "Channel Filter", Kind::Choice(&[("all", "All hidden channels"), ("voice", "Only voice and stage channels"), ("voice_with_users", "Only voice and stage channels with users connected")]), "Which hidden channels to show. Other hidden channels only show their name and topic if Discord didn't hide them, but in voice channels you can still see who's connected."),
     opt("show_mode", "show_hidden_channels", "Show Mode", Kind::Choice(&[("lock", "Plain style with Lock Icon instead"), ("eye", "Muted style with hidden eye icon on the right")]), "The mode used to display hidden channels."),
     opt("show_timeouts", "show_hidden_things", "Show Timeouts", Kind::Switch, "Show member timeout icons in chat."),
@@ -155,8 +157,11 @@ pub struct Rule { pub find: String, pub replace: String, pub regex: bool, pub on
 #[serde(default)]
 pub struct Settings {
     pub plugins: Plugins,
-    /// `{nick}` and `{username}` are filled in.
-    pub name_format: String,
+    /// Used to be `name_format`, a text like `{nick} ({username})`.
+    #[serde(alias = "name_format", deserialize_with = "mode")]
+    pub name_mode: String,
+    pub friend_nicknames: String,
+    pub display_names: bool,
     pub timer_format: String,
     pub channel_filter: String,
     pub show_mode: String,
@@ -223,10 +228,16 @@ pub struct Settings {
     pub boosted_volumes: crate::volume::Boosts,
 }
 
+/// ShowMeYourName's mode, also from what it was before.
+fn mode<'a, D: serde::Deserializer<'a>>(d: D) -> Result<String, D::Error> {
+    let t = String::deserialize(d)?;
+    Ok(match (t.find("{username}"), t.find("{nick}")) { (Some(u), Some(n)) if n < u => "nick-user", (Some(_), Some(_)) => "user-nick", (Some(_), None) => "user", (None, Some(_)) => "nick", _ => &t }.into())
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "note".into(), log_deletes: true, log_edits: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
+            plugins: Default::default(), name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "note".into(), log_deletes: true, log_edits: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
             channel_filter: "all".into(), show_mode: "lock".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
@@ -345,6 +356,13 @@ mod tests {
     }
     #[test]
     fn plugins_are_sorted_and_described() { for w in PLUGINS.windows(2) { assert!(w[0].name.to_lowercase() < w[1].name.to_lowercase(), "{}", w[1].name) } }
+    #[test]
+    fn old_name_formats_become_modes() {
+        let load = |t: &str| toml::from_str::<Settings>(t).unwrap().name_mode;
+        assert_eq!(load(""), "user-nick");
+        for (old, new) in [("{nick} ({username})", "nick-user"), ("{username} ({nick})", "user-nick"), ("{username}", "user"), ("{nick}", "nick"), ("{username} aka {nick}", "user-nick")] { assert_eq!(load(&format!("name_format = \"{old}\"")), new) }
+        assert_eq!(load("name_mode = \"nick\""), "nick");
+    }
     #[test]
     fn restart_only_when_it_matters() {
         let (a, mut b) = (Settings::default(), Settings::default());

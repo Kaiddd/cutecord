@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+mod author;
 mod cave;
 mod codec;
 mod install;
@@ -100,7 +101,7 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, cave: Option<cave::Cave>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
-    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
+    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     safe::starting(exe);
@@ -123,8 +124,9 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let mut new = |on: bool, name: &str, find| hook(on, name, if safe::allowed() { find } else { |_| bail!(safe::WHY) });
     let logged = new(s.red_deletes(), "MessageLogger", logged::find);
     let colors = new(s.plugins.role_color_everywhere, "RoleColorEverywhere", colors::find);
+    let author = new(s.plugins.show_me_your_name, "ShowMeYourName", author::find);
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
-    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, colors, video };
+    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, colors, author, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -140,6 +142,16 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
     rt.spawn(async move { axum::serve(listener, router).await });
     let env = vec![("LIBDISCORD_API_BASE".to_string(), format!("http://{base}/api/v9")), ("LIBDISCORD_GATEWAY_URL".into(), format!("ws://{base}/gw"))];
     install::keep(root.clone());
+    // ShowMeYourName hides usernames in streamer mode.
+    let (a, prefs) = (Arc::clone(&app), root.join("phoenix").join("device_prefs.json"));
+    std::thread::spawn(move || {
+        let mut last = None;
+        loop {
+            let now = std::fs::metadata(&prefs).and_then(|m| m.modified()).ok();
+            if now != last { last = now; let (on, s) = (author::streaming(&prefs), a.s()); a.author.lock().unwrap().streamer(on, &s) }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
 
     // KeepCurrentChannel: opens Discord with a link to the last channel, unless it was opened for something else.
     let last = |args: &mut Vec<OsString>| {
@@ -171,6 +183,13 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             let colors = colors::Colors::new(hook(f.colors.take(), colors::ROOM)?.unwrap_or(0), p.pid);
             colors.style(&s);
             *app.colors.lock().unwrap() = colors;
+            let author = author::Names::new(hook(f.author.take(), author::ROOM)?.unwrap_or(0), p.pid);
+            {
+                let mut st = app.st();
+                st.names_everywhere = s.plugins.show_me_your_name && !author.on();
+                st.renamed = st.users.keys().cloned().collect();
+            }
+            *app.author.lock().unwrap() = author;
             let room = f.room.as_ref().map(|r| (r, pop::room(tools::most(&s.plugins))));
             *app.icons.lock().unwrap() = launch::begin(&p, &f.patches, f.section.as_ref(), room, f.cave.as_ref())?;
             Ok(f)
@@ -227,7 +246,7 @@ fn main() {
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
             match video_module(&e) { Ok((n, p)) => println!("  video decoders: {} in {n}", p.len()), Err(e) => println!("  {e:#}") }
-            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("RoleColorEverywhere", colors::find)] {
+            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find)] {
                 match scan::Pe::open(&e).and_then(|pe| find(&pe)) { Ok(x) => println!("  {name}: {}", x.changes()), Err(e) => println!("  {e:#}") }
             }
             println!("  rollout experiments: {}", scan::Pe::open(&e)?.rollout_experiments().unwrap_or_default().join(", "));
