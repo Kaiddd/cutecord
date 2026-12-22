@@ -423,6 +423,15 @@ mod tests {
         }
     }
 
+    /// Needs a real client: `CUTECORD_TEST_EXE=...\Discord.exe cargo test`.
+    #[test]
+    fn real_client() {
+        let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
+        let mut x = find(&Pe::open(std::path::Path::new(&p)).unwrap()).unwrap();
+        x.share(0);
+        let b = x.place(0, 0).unwrap().0;
+        assert_eq!(b[at(&raw const cc_copy_slots) + 128], 1, "the preview's text moved");
+    }
     #[test]
     fn the_right_file_is_found() {
         let m = serde_json::json!({ "attachments": [{ "id": "7", "n": 0 }, { "id": "8", "n": 1 }], "message_snapshots": [{ "message": { "attachments": [{ "id": "9", "n": 2 }] } }] });
