@@ -114,6 +114,9 @@ pub const OPTIONS: &[Opt] = &[
     opt("reply_ping_listed", "no_reply_mention", "Should Ping Listed", Kind::Choice(&[("false", "Do not ping the listed users / roles"), ("true", "Only ping the listed users / roles")]), "Behaviour"),
     opt("name_format", "show_me_your_name", "Mode", Kind::Choice(&[("{nick} ({username})", "Nickname (Username)"), ("{username} ({nick})", "Username (Nickname)"), ("{username}", "Username only")]), "How to display usernames and nicks"),
     opt("text_replace", "text_replace", "Rules", Kind::Rules, "Find, what to put instead, and the text a message must contain for the rule to apply (optional)"),
+    opt("raw_in_message_menu", "view_raw", "Message Context Menu", Kind::Switch, "Show in message context menu"),
+    opt("raw_sort", "view_raw", "Sort Keys", Kind::Switch, "Alphabetically sort the keys of the raw data."),
+    opt("raw_strip", "view_raw", "Strip Sensitive Data", Kind::Switch, "Remove sensitive data from the raw data, such as your email and phone number."),
     opt("icon_format", "view_icons", "Format", Kind::Choice(&[("webp", "webp"), ("png", "png"), ("jpg", "jpg")]), "Choose the image format to use for non-animated images. Animated images will always use .webp"),
     opt("volume_multiplier", "volume_booster", "Volume Multiplier", Kind::Choice(&[("1.0", "1"), ("1.5", "1.5"), ("2.0", "2"), ("2.5", "2.5"), ("3.0", "3"), ("3.5", "3.5"), ("4.0", "4"), ("4.5", "4.5"), ("5.0", "5")]), "How far above the default maximum of 200% volumes can go"),
     opt("icon_size", "view_icons", "Image Size", Kind::Choice(&[("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024"), ("2048", "2048"), ("4096", "4096")]), "The image size to use"),
@@ -162,6 +165,10 @@ pub struct Settings {
     pub fake_nitro_links: bool,
     pub fake_nitro_link_text: String,
     pub text_replace: Vec<Rule>,
+    /// Off in Vencord, which also has a button on messages. This is the only way to it here.
+    pub raw_in_message_menu: bool,
+    pub raw_sort: bool,
+    pub raw_strip: bool,
     pub icon_format: String,
     pub icon_size: u32,
     /// WhoReacted's, for the avatars in reactions. Not on the settings page while those are off.
@@ -185,7 +192,7 @@ impl Default for Settings {
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
             fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
-            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, fake_nitro_emoji_size: 48, text_replace: vec![], icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., boosted_volumes: Default::default(),
+            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, fake_nitro_emoji_size: 48, text_replace: vec![], raw_in_message_menu: true, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., boosted_volumes: Default::default(),
         }
     }
 }
