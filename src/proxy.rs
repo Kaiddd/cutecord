@@ -500,7 +500,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             },
             "GUILD_ROLE_DELETE" => if let Some(g) = &gid { if let (Some(x), Some(id)) = (st.guilds.get_mut(g), d.s("role_id")) { x.roles.remove(id); } after = channels::refresh(g, s, st) },
             "GUILD_MEMBER_UPDATE" if d["user"].s("id") == Some(&st.me) => if let Some(g) = &gid { if let Some(x) = st.guilds.get_mut(g) { x.my_roles = role_ids(d) } after = channels::refresh(g, s, st) },
-            "GUILD_MEMBER_LIST_UPDATE" => channels::member_list(d, s, st),
+            "GUILD_MEMBER_LIST_UPDATE" => channels::member_list(d, st),
             "GUILD_EMOJIS_UPDATE" => if let Some(g) = &gid { for e in d.list("emojis") { if let Some(i) = e.s("id") { st.emojis.insert(i.into(), g.clone()); } } },
             "USER_UPDATE" if d.s("id") == Some(&st.me) => {
                 if let Some(p) = d["premium_type"].as_u64() { st.premium = p }

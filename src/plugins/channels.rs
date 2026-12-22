@@ -127,34 +127,14 @@ pub fn typing(s: &Settings, st: &mut State) -> Option<(Vec<u64>, Vec<Value>)> {
     Some((st.dots.iter().filter_map(|c| c.parse().ok()).collect(), changed.iter().filter_map(|c| channel_event(c, s, st)).collect()))
 }
 
-/// GUILD_MEMBER_LIST_UPDATE: counts, the owner's crown, and timeouts.
-pub fn member_list(d: &mut Value, s: &Settings, st: &mut State) {
+/// GUILD_MEMBER_LIST_UPDATE: counts.
+pub fn member_list(d: &Value, st: &mut State) {
     let Some(g) = d.s("guild_id").and_then(|g| st.guilds.get_mut(g)) else { return };
     if let Some(n) = d["member_count"].as_u64() { g.members = n }
     if let Some(n) = d["online_count"].as_u64() { g.online = n }
     // How many of them can see the open channel.
     let groups = d.list("groups");
     if !groups.is_empty() { g.listed = Some(groups.iter().filter(|g| g.s("id") != Some("offline")).filter_map(|g| g["count"].as_u64()).sum()) }
-    let owner = g.owner_id.clone();
-    fn members(v: &mut Value, f: &mut dyn FnMut(&mut Value)) {
-        match v {
-            Value::Array(a) => a.iter_mut().for_each(|x| members(x, f)),
-            Value::Object(o) => for (k, x) in o.iter_mut() { if k == "member" && x.get("user").is_some() { f(x) } else if matches!(k.as_str(), "item" | "items") { members(x, f) } },
-            _ => {}
-        }
-    }
-    let now = iso_from_secs(now_secs());
-    if let Some(ops) = d.get_mut("ops") {
-        members(ops, &mut |m| {
-            let u = &m["user"];
-            let mut marks = String::new();
-            if s.plugins.force_owner_crown && u.s("id") == Some(&owner) { marks += " 👑" }
-            if s.plugins.show_hidden_things && m.s("communication_disabled_until").is_some_and(|t| t > now.as_str()) { marks += " ⏳" }
-            if marks.is_empty() { return }
-            let name = m.s("nick").or(u.s("global_name")).or(u.s("username")).unwrap_or("").to_string();
-            m["nick"] = (name + &marks).into();
-        });
-    }
 }
 
 /// The messages of a hidden channel: what Discord told about it.
@@ -291,15 +271,13 @@ mod tests {
         assert_eq!(d["subscriptions"][G]["channels"].as_object().unwrap().keys().collect::<Vec<_>>(), ["175928847299117100"]);
     }
     #[test]
-    fn member_list_counts_and_marks() {
-        let (s, mut st, _) = setup();
-        let mut d = json!({ "guild_id": G, "member_count": 20000, "online_count": 4, "groups": [{ "id": "2", "count": 1 }, { "id": "online", "count": 1 }, { "id": "offline", "count": 7 }], "ops": [{ "op": "SYNC", "items": [{ "group": { "id": "online" } }, { "member": { "user": { "id": "9", "username": "own" }, "nick": null } }, { "member": { "user": { "id": "3", "username": "x" }, "nick": "N", "communication_disabled_until": "2999-01-01" } }] }] });
+    fn member_list_counts() {
+        let (_, mut st, _) = setup();
+        let d = json!({ "guild_id": G, "member_count": 20000, "online_count": 4, "groups": [{ "id": "2", "count": 1 }, { "id": "online", "count": 1 }, { "id": "offline", "count": 7 }], "ops": [] });
         assert_eq!(counts(G, &st).unwrap(), ["?", "12,345", ""]);
-        member_list(&mut d, &s, &mut st);
+        member_list(&d, &mut st);
         // Only voice channels the account can see count.
         for (u, c) in [("7", "175928847299117100"), ("8", "175928847299117200")] { st.voice.insert(u.into(), c.into()); }
         assert_eq!(counts(G, &st).unwrap(), ["2", "20,000", "1"]);
-        assert_eq!(d["ops"][0]["items"][1]["member"]["nick"], "own 👑");
-        assert_eq!(d["ops"][0]["items"][2]["member"]["nick"], "N ⏳");
     }
 }
