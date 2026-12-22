@@ -70,6 +70,8 @@ pub enum Kind {
     Choice(&'static [(&'static str, &'static str)]),
     /// Ids, separated by commas.
     Ids,
+    /// Text or a number.
+    Text,
     Rules, Lines,
 }
 pub struct Opt { pub id: &'static str, pub plugin: &'static str, pub name: &'static str, pub kind: Kind, pub about: &'static str }
@@ -95,6 +97,9 @@ pub const OPTIONS: &[Opt] = &[
     opt("reply_ping_users", "no_reply_mention", "User List", Kind::Ids, "User IDs that replies may still ping, separated by commas"),
     opt("name_format", "show_me_your_name", "Mode", Kind::Choice(&[("{nick} ({username})", "Nickname (Username)"), ("{username} ({nick})", "Username (Nickname)"), ("{username}", "Username only")]), "How to display usernames and nicks"),
     opt("text_replace", "text_replace", "Rules", Kind::Rules, "Find, what to put instead, and the text a message must contain for the rule to apply (optional)"),
+    opt("reaction_limit", "who_reacted", "Reaction Limit", Kind::Choice(&[("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8"), ("9", "9"), ("10", "10")]), "Only show for messages with at most this many reactions"),
+    opt("reactor_limit", "who_reacted", "Reactor Limit", Kind::Text, "Only show for reactions with at most this many users who reacted (0 to always show)"),
+    opt("who_reacted_not_read_only", "who_reacted", "Disable Read Only Channels", Kind::Switch, "Disable showing for messages sent in channels that you cannot send messages, such as announcement channels"),
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -125,6 +130,9 @@ pub struct Settings {
     pub fake_nitro_stickers: bool,
     pub fake_nitro_emoji_size: u32,
     pub text_replace: Vec<Rule>,
+    pub reaction_limit: u32,
+    pub reactor_limit: u32,
+    pub who_reacted_not_read_only: bool,
     pub loading_quotes: Vec<String>,
     /// VolumeBooster's volumes above 200%, which Discord isn't told about.
     pub boosted_volumes: crate::volume::Boosts,
@@ -140,7 +148,7 @@ impl Default for Settings {
             plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, log_deletes: true, log_edits: true, logger_ignore_bots: false, logger_ignore_self: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, fake_nitro_emojis: true, fake_nitro_stickers: true,
-            reply_ping_users: vec![], fake_nitro_emoji_size: 48, text_replace: vec![], loading_quotes: q.map(Into::into).into(), boosted_volumes: Default::default(),
+            reply_ping_users: vec![], fake_nitro_emoji_size: 48, text_replace: vec![], reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_quotes: q.map(Into::into).into(), boosted_volumes: Default::default(),
         }
     }
 }

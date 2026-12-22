@@ -179,7 +179,10 @@ impl Page {
         let (x, y) = (x - l.x, y - l.y + l.scroll);
         l.items.iter().rev().filter(|i| i.act.is_some()).find(|i| i.has(x, y)).and_then(|i| i.act)
     }
-    fn change(&mut self, f: impl FnOnce(&mut Settings)) { let mut s = self.app.settings.write().unwrap(); f(&mut s); s.save(); }
+    fn change(&mut self, f: impl FnOnce(&mut Settings)) {
+        { let mut s = self.app.settings.write().unwrap(); f(&mut s); s.save(); }
+        crate::reacted::refresh(&self.app);
+    }
     fn act(&mut self, a: Act, x: f32) {
         if a != Act::CopyReport { if let Act::Edit(k) = a { return self.focus(k, x) } }
         self.edit = None;
@@ -526,7 +529,7 @@ impl Build<'_> {
             self.text(o.about, 14., 400, Ink::Muted, 8.)?;
             match o.kind {
                 Kind::Choice(c) => { let v = self.s.text(o.id); let now = c.iter().find(|c| c.0 == v).map_or(v.as_str(), |c| c.1).to_string(); self.select(Act::Choose(o.id), &now, self.x, self.w)?; self.y += 40. + 20. }
-                Kind::Ids => { self.field(Key::Option(o.id), "Enter a value", self.x, self.w)?; self.y += 40. + 20. }
+                Kind::Ids | Kind::Text => { self.field(Key::Option(o.id), "Enter a value", self.x, self.w)?; self.y += 40. + 20. }
                 Kind::Lines => {
                     for n in 0..self.s.loading_quotes.len() {
                         self.field(Key::Line(n), "Quote", self.x, self.w - 36.)?;
