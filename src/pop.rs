@@ -494,10 +494,11 @@ impl Pop {
     fn tick(&mut self) -> Result<()> {
         let human = self.app.settings.read().is_ok_and(|s| s.timer_format == "human");
         let (w, h) = (self.w as f32 / self.d.scale, self.h as f32 / self.d.scale);
-        let (t, tw, th) = self.d.text(&duration(crate::state::now_secs().saturating_sub(self.since), human), 12., 500, 200., 1)?;
+        // Digits of the same width, so that it doesn't move, in the colour of Discord's "Voice Connected".
+        let (t, tw, th) = self.d.digits(&duration(crate::state::now_secs().saturating_sub(self.since), human), 12., 500, 200.)?;
         let x = (self.name + 8.).min(w - tw - 8.).max(0.);
         self.up = x < self.name;
-        self.body = Layer { items: vec![item(Shape::Text(Ink::Muted), None, Some(t), x, (h - th) / 2., tw, th)], height: h, scroll: 0., x: 0., y: 0., w, view: h };
+        self.body = Layer { items: vec![item(Shape::Tint([0x45 as f32 / 255., 0xa3 as f32 / 255., 0x66 as f32 / 255.]), None, Some(t), x, (h - th) / 2., tw, th)], height: h, scroll: 0., x: 0., y: 0., w, view: h };
         Ok(())
     }
     /// The text field: where it is, and its text as it's drawn.

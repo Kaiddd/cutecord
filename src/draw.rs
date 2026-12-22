@@ -178,6 +178,19 @@ impl Draw {
         }
     }
 
+    /// One line whose digits all have the same width.
+    pub fn digits(&self, t: &str, size: f32, weight: i32, w: f32) -> Result<(IDWriteTextLayout, f32, f32)> {
+        let (l, ..) = self.text(t, size, weight, w, 1)?;
+        unsafe {
+            let y = self.dw.CreateTypography()?;
+            y.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
+            l.SetTypography(&y, DWRITE_TEXT_RANGE { startPosition: 0, length: t.encode_utf16().count() as u32 })?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            l.GetMetrics(&mut m)?;
+            Ok((l, m.width, m.height))
+        }
+    }
+
     /// An SVG path made of absolute M, L, H, V, C and Z.
     fn outline(&self, path: &str) -> Result<ID2D1PathGeometry> {
         unsafe {
