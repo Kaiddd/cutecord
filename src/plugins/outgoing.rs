@@ -93,14 +93,14 @@ fn space(next: Option<char>) -> &'static str { if next.is_none_or(char::is_white
 
 fn nitro(b: &mut Value, channel: &str, s: &Settings, st: &State) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
-    // An escaped emoji (`\<:x:1>`) is text the user wants to see.
     let re = RE.get_or_init(|| Regex::new(r"(\\?)<(a?):(\w{2,32}):(\d{17,20})>").unwrap());
     let here = st.channel_guild.get(channel);
     if let Some(c) = b.s("content") {
         let n = re.replace_all(c, |m: &regex::Captures| {
             let from = st.emojis.get(&m[4]);
             let usable = !st.locked_emojis.contains(&m[4]) && if st.premium > 0 || st.has_role_emoji(&m[4]) { from.is_none() || from == here || st.can(channel, EXTERNAL_EMOJIS) } else { &m[2] != "a" && here.is_some() && from == here };
-            if usable || !m[1].is_empty() { return m[0].to_string() }
+            // An escaped emoji (`\<:x:1>`) is text the user wants to see, and so is one that doesn't exist.
+            if usable || !m[1].is_empty() || from.is_none() && !st.partly { return m[0].to_string() }
             let all = m.get(0).unwrap();
             let l = link(&format!("https://cdn.discordapp.com/emojis/{}.{}", &m[4], if &m[2] == "a" { "gif" } else { "webp" }), s.fake_nitro_emoji_size, &m[3], s);
             format!("{}{l}{}", space(c[..all.start()].chars().next_back()), space(c[all.end()..].chars().next()))
@@ -142,7 +142,8 @@ fn add(m: &mut Value, stickers: impl IntoIterator<Item = Value>) {
 }
 
 /// Turns FakeNitro's links back into emojis and stickers, only in what this client gets to see.
-pub fn unfake(m: &mut Value, s: &Settings, known: &HashMap<String, Sticker>) {
+pub fn unfake(m: &mut Value, s: &Settings, st: &State) {
+    let known = &st.stickers;
     if s.fake_nitro_transform_stickers { animated(m, known) }
     static RE: OnceLock<[Regex; 3]> = OnceLock::new();
     let [any, emoji, sticker] = RE.get_or_init(|| [r"\[[^\]\n]+\]\((<?)(https?://[^\s<>)]+)>?\)|(<?)(https?://[^\s<>)]+)>?", r"/emojis/(\d+)\.(png|webp|gif)", r"/stickers/(\d+)\."].map(|r| Regex::new(r).unwrap()));
@@ -162,7 +163,7 @@ pub fn unfake(m: &mut Value, s: &Settings, known: &HashMap<String, Sticker>) {
             return String::new();
         }
         let Some(x) = emoji.captures(url).filter(|_| s.fake_nitro_transform_emojis) else { return l[0].to_string() };
-        let name: String = param("name").unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(32).collect();
+        let name: String = st.emoji_names.get(&x[1]).cloned().or_else(|| param("name")).unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(32).collect();
         done.push(format!("/emojis/{}.", &x[1]));
         format!("<{}:{}:{}>", if &x[2] == "gif" || param("animated").as_deref() == Some("true") { "a" } else { "" }, if name.len() < 2 { "FakeNitroEmoji" } else { &name }, &x[1])
     }).trim().to_string();
@@ -207,7 +208,9 @@ mod tests {
     fn emoji_links_only_where_needed() {
         let (s, mut st) = (Settings::default(), State::default());
         st.channel_guild.insert("2".into(), "g".into());
-        st.emojis.insert("11111111111111111".into(), "g".into());
+        let named = |id: &str| json!({ "id": id, "name": "x", "available": true });
+        st.note_emojis(&[named("11111111111111111")], "g");
+        st.note_emojis(&[named("22222222222222222")], "other");
         let mut b = json!({ "content": r"<:ok:11111111111111111> <a:ok:11111111111111111> <:no:22222222222222222> \<:no:22222222222222222>" });
         message(&mut b, "2", false, &s, &st);
         assert_eq!(b["content"], r"<:ok:11111111111111111> [ok](https://cdn.discordapp.com/emojis/11111111111111111.gif?size=48&name=ok&lossless=true) [no](https://cdn.discordapp.com/emojis/22222222222222222.webp?size=48&name=no&lossless=true) \<:no:22222222222222222>");
@@ -215,6 +218,14 @@ mod tests {
         let mut b = json!({ "content": "<a:ok:11111111111111111>" });
         message(&mut b, "2", false, &s, &st);
         assert_eq!(b["content"], "<a:ok:11111111111111111>");
+        // Emojis that aren't there (anymore) stay what was typed, unless not all are known.
+        st.premium = 0;
+        let sent = |st: &State| { let mut b = json!({ "content": "<:no:22222222222222222>" }); (message(&mut b, "2", false, &s, st), b["content"] == "<:no:22222222222222222>") };
+        assert_eq!(sent(&st), (true, false));
+        st.note_emojis(&[], "other");
+        assert_eq!((sent(&st), st.emojis.len(), st.emoji_names.len()), ((false, true), 1, 1));
+        st.partly = true;
+        assert_eq!(sent(&st), (true, false));
     }
     #[test]
     fn emojis_of_roles_are_usable_and_locked_ones_are_not() {
@@ -229,11 +240,12 @@ mod tests {
         st.premium = 2;
         assert_eq!([a, b, c].map(|i| sent(i, &st)), [true, true, false]);
         st.note_emojis(&[e(c, json!({}))], "g");
-        assert!(sent(c, &st));
+        assert!(sent(c, &st) && !st.role_emojis.contains_key(a));
     }
     #[test]
     fn asks_before_links_without_a_picture() {
         let (s, mut st) = (Settings::default(), State::default());
+        st.emojis.insert("22222222222222222".into(), "g".into());
         let sent = |c: &str| message(&mut json!({ "content": c }), "2", false, &s, &st);
         assert!(sent("<:no:22222222222222222>") && !sent(r"hi \<:no:22222222222222222>") && !sent("teh"));
         assert!(!stickers(&mut json!({ "sticker_ids": ["3"] }), "2", &s, &st));
@@ -255,7 +267,8 @@ mod tests {
     }
     #[test]
     fn fake_links_stand_apart_and_follow_the_options() {
-        let (mut s, st) = (Settings::default(), State::default());
+        let (mut s, mut st) = (Settings::default(), State::default());
+        st.emojis.insert("22222222222222222".into(), "g".into());
         s.fake_nitro_link_text = "e: {{NAME}}".into();
         let sent = |s: &Settings| { let mut b = json!({ "content": "a<:no:22222222222222222>b" }); message(&mut b, "2", false, s, &st); b["content"].as_str().unwrap().to_string() };
         assert_eq!(sent(&s), "a [e: no](https://cdn.discordapp.com/emojis/22222222222222222.webp?size=48&name=no&lossless=true) b");
@@ -283,7 +296,7 @@ mod tests {
         let mut s = Settings::default();
         let e = "[ok](https://cdn.discordapp.com/emojis/11111111111111111.gif?size=48&name=ok&lossless=true)";
         let x = "[a cat](https://media.discordapp.net/stickers/3.png?size=160&name=a+cat&lossless=true)";
-        let seen = |c: &str, s: &Settings| { let mut m = json!({ "content": c, "embeds": [{ "type": "image", "url": c.split_once("](").map_or("", |x| x.1.trim_end_matches(')')) }, { "type": "rich" }] }); unfake(&mut m, s, &HashMap::new()); m };
+        let seen = |c: &str, s: &Settings| { let mut m = json!({ "content": c, "embeds": [{ "type": "image", "url": c.split_once("](").map_or("", |x| x.1.trim_end_matches(')')) }, { "type": "rich" }] }); unfake(&mut m, s, &State::default()); m };
         assert_eq!(seen(e, &s), json!({ "content": "<a:ok:11111111111111111>", "embeds": [{ "type": "rich" }] }));
         assert_eq!(seen(x, &s), json!({ "content": "", "embeds": [{ "type": "rich" }], "sticker_items": [{ "id": "3", "name": "a cat", "format_type": 1 }] }));
         assert_eq!(seen("https://cdn.discordapp.com/emojis/1.webp?size=48&animated=true", &s)["content"], "<a:FakeNitroEmoji:1>");
@@ -298,7 +311,9 @@ mod tests {
     #[test]
     fn animated_stickers_come_as_files() {
         let mut s = Settings::default();
-        let known = HashMap::from([("3".to_string(), Sticker { name: "a cat".into(), ..Default::default() })]);
+        let mut known = State::default();
+        known.stickers.insert("3".into(), Sticker { name: "a cat".into(), ..Default::default() });
+        known.emoji_names.insert("5".into(), "real".into());
         let gif = |name: &str| json!({ "id": "1", "filename": name, "content_type": "image/gif" });
         let m = json!({ "content": "look at this", "attachments": [gif("3.gif"), gif("4.gif"), gif("cat.gif")] });
         let mut seen = m.clone();
@@ -313,6 +328,9 @@ mod tests {
         let mut l = json!({ "content": "https://media.discordapp.net/stickers/3.png?name=other" });
         unfake(&mut l, &s, &known);
         assert_eq!(l["sticker_items"][0]["name"], "a cat");
+        let mut l = json!({ "content": "https://cdn.discordapp.com/emojis/5.webp?name=other" });
+        unfake(&mut l, &s, &known);
+        assert_eq!(l["content"], "<:real:5>");
     }
     #[test]
     fn text_rules() {

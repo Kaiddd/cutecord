@@ -2,13 +2,19 @@
 //!
 //! Made like that button, with the same functions of Discord's. A click on it is one of Discord's own message
 //! actions with a mark of ours; clicks.rs tells cutecord about it, which copies the file and then has the button show
-//! a check mark for two seconds.
+//! a check mark for two seconds. The text is the one in the preview, kept in shared memory when the button is made:
+//! like in Vencord, nothing is downloaded for it.
 use crate::{clicks, launch, app::App, scan::{Patch, Pe}, sidebar::Extension, state::*, tools};
 use anyhow::{bail, Context, Result};
 use std::{sync::{atomic::Ordering, Arc}, time::Duration};
 
-/// Shared memory, after 8 bytes: the message and file that were just copied.
-pub const ROOM: usize = 0x1000;
+/// Shared memory, after 8 bytes: the message and file that were just copied, and how many texts were kept. From 40h on
+/// the last `KEPT` of those: message, file, length and text.
+pub const ROOM: usize = (0x40 + KEPT * EACH + 0xfff) & !0xfff;
+const KEPT: usize = 16;
+const EACH: usize = 0xc400;
+/// Discord loads 50000 bytes for a preview.
+const LONGEST: usize = EACH - 0x18;
 
 // It replaces the call that adds the "whole file" button (rcx: where to, rdx: three pointers, to whether
 // there's one, whether it's invisible, and what it's made of; rbp: the caller's variables).
@@ -55,7 +61,47 @@ cc_copy:
     mov rdx, [rdi+0x18]
     mov rdx, [rdx]
     mov [rsp+0x60], rdx
-    xor ebx, ebx
+    // The preview (tag, .., text at 18h, length at 20h), if all of the file is in it and it isn't kept yet.
+    cmp qword ptr [rip+cc_copy_slots+128], 0
+    je 8f
+    mov r10, [rip+cc_copy_slots+96]
+    mov r10, [rbp+r10]
+    cmp dword ptr [r10], 1
+    je 8f
+    mov r8, [r10+0x20]
+    lea rax, [r8-1]
+    cmp rax, {longest}
+    jae 8f
+    mov r9, [rip+cc_copy_slots+88]
+    lea r11, [r9+0x40]
+    mov eax, {kept}
+7:  cmp [r11], rcx
+    jne 6f
+    cmp [r11+8], rdx
+    je 8f
+6:  add r11, {each}
+    dec eax
+    jne 7b
+    mov eax, 1
+    lock xadd [r9+0x18], rax
+    and eax, {kept}-1
+    imul rax, rax, {each}
+    lea r11, [r9+rax+0x40]
+    mov qword ptr [r11+0x10], 0
+    mov [r11], rcx
+    mov [r11+8], rdx
+    mov r9, rsi
+    mov rax, rdi
+    mov rsi, [r10+0x18]
+    lea rdi, [r11+0x18]
+    mov rcx, r8
+    rep movsb
+    mov rsi, r9
+    mov rdi, rax
+    mov [r11+0x10], r8
+    mov rcx, [rsp+0x58]
+    mov rdx, [rsp+0x60]
+8:  xor ebx, ebx
     lea rax, [rip+22f]
     mov r8d, 18
     movzx r9d, word ptr [rip+cc_copy_slots+112]
@@ -132,14 +178,14 @@ cc_copy:
 .p2align 3
 25: .ascii "cutecopy"
 .p2align 3
-cc_copy_slots: .fill 16, 8, 0
+cc_copy_slots: .fill 17, 8, 0
 cc_copy_end:
-"#);
+"#, kept = const KEPT, each = const EACH, longest = const LONGEST);
 extern "C" { fn cc_copy(); static cc_copy_slots: u8; static cc_copy_end: u8; }
 
 /// What the instructions read, in this order: functions (box, size, set size, id, flex, invisible, button, action,
-/// finish, add, "whole file" button), the shared memory, and numbers (where the caller keeps what's in the preview, where the colour is, the icons, the action).
-struct Slots { functions: [usize; 11], numbers: [usize; 4] }
+/// finish, add, "whole file" button), the shared memory, and numbers (where the caller keeps what's in the preview, where the colour is, the icons, the action, whether that has the text where it was).
+struct Slots { functions: [usize; 11], numbers: [usize; 5] }
 
 fn at(p: *const u8) -> usize { p as usize - cc_copy as *const () as usize }
 impl Slots {
@@ -192,15 +238,29 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let shown = regex(r"\x48\x8b\x8d(....)\x48\x83\x39\xff\x0f\x95\xc1\x41\x20\xce\x44\x88\xb5.{20,80}\x48\x89\xc1\xe8$")?.captures(&d[..call + 1 - from]).context("file previews: another place")?;
     let patch = |call: usize| Ok::<_, anyhow::Error>(Patch { what: "file previews".into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("file previews: no call")?.into(), new: vec![] });
 
+    // The preview's text is compared with one from before: mov rax, [rbp+n]; mov rdx, [rax+18h]; mov r8, [rax+20h]
+    let n = &shown[1];
+    let text = d.windows(15).any(|w| w[..3] == [0x48, 0x8b, 0x85] && w[3..7] == *n && w[7..] == [0x48, 0x8b, 0x50, 0x18, 0x4c, 0x8b, 0x40, 0x20]);
     let action = clicks::first_action(pe, to(10))?;
     let functions = [to(1), to(2), to(3), to(4), to(5), to(6), button, to(10), to(11), to(12), whole];
-    Ok(Slots { functions, numbers: [int(&shown[1]), int(&c[9]), icons, action] }.fill(vec![(patch(call)?, 0)]))
+    Ok(Slots { functions, numbers: [int(&shown[1]), int(&c[9]), icons, action, text as usize] }.fill(vec![(patch(call)?, 0)]))
 }
 
 /// Where the shared memory is (0: there's no button), and what was copied last.
 #[derive(Default)]
 pub struct Copied { pub at: usize, last: [u64; 2] }
 impl Copied { pub fn new(at: usize) -> Self { Self { at, last: [0; 2] } } }
+/// The text of the preview with this button, if it was kept. `read`: some of the shared memory.
+fn kept(what: [u64; 2], read: impl Fn(usize, usize) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let head = |at| Some(read(at, 24)?.chunks(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect::<Vec<_>>());
+    (0..KEPT).map(|i| 0x40 + i * EACH).find_map(|at| {
+        let h = head(at)?;
+        if h[..2] != what || h[2] == 0 || h[2] > LONGEST as u64 { return None }
+        let t = read(at + 24, h[2] as usize)?;
+        // Another one may have taken its place by now.
+        (head(at)? == h).then_some(t)
+    })
+}
 
 /// The file a button belongs to: by its id, or its place in the message.
 fn file(m: &serde_json::Value, a: u64) -> Option<&serde_json::Value> {
@@ -215,7 +275,14 @@ pub fn pressed(app: &Arc<App>, [message, a]: [u64; 2]) {
     let app = app.clone();
     app.rt.clone().spawn(async move {
         let m = app.st().messages.get(&message.to_string()).map(|c| c.msg.clone());
-        let r = match m.as_ref().and_then(|m| file(m, a)) { Some(f) => tools::copy_attachment(&app, f).await, None => Err("This message isn't loaded anymore".into()) };
+        let (pid, at) = (app.pid.load(Ordering::Relaxed), app.copied.lock().unwrap().at);
+        let r = match m.as_ref().and_then(|m| file(m, a)) {
+            Some(f) => match kept([message, a], |o, n| launch::peek(pid, at + o, n)).filter(|t| f["size"].as_u64() == Some(t.len() as u64)).and_then(|t| String::from_utf8(t).ok()) {
+                Some(t) => { crate::win::copy(&t); Ok("Copied to clipboard!".into()) }
+                None => tools::copy_attachment(&app, f).await,
+            },
+            None => Err("This message isn't loaded anymore".into()),
+        };
         let done = r.is_ok();
         crate::pop::send(&app, tools::told(r));
         if !done { return }
@@ -297,14 +364,15 @@ mod tests {
 
     #[test]
     fn the_button_is_added() {
-        let mut mem = [0u64; 3];
+        let mut mem = vec![0u64; ROOM / 8];
         let shared = mem.as_mut_ptr();
+        let words = "fn main() {}\n\u{fc}";
         let functions = [cc_copy_div as *const () as usize, cc_copy_flex as *const () as usize, cc_copy_set_size as *const () as usize, cc_copy_id as *const () as usize, cc_copy_flex as *const () as usize, cc_copy_hide as *const () as usize, cc_copy_button as *const () as usize, cc_copy_action as *const () as usize, cc_copy_finish as *const () as usize, cc_copy_add as *const () as usize, cc_copy_whole as *const () as usize];
-        let mut x = Slots { functions, numbers: [8, 16, 1 | 2 << 16 | 3 << 32, 0x93] }.fill(vec![]);
+        let mut x = Slots { functions, numbers: [8, 16, 1 | 2 << 16 | 3 << 32, 0x93, 1] }.fill(vec![]);
         x.share(shared as usize);
         let theme = [0u64, 0, 0xc0102];
-        let (message, a) = (1234u64, 5678u64);
-        let made = [0, theme.as_ptr() as u64, &message as *const _ as u64, &a as *const _ as u64];
+        let (message, mut a) = (1234u64, 5678u64);
+        let made = [0, theme.as_ptr() as u64, &message as *const _ as u64, &mut a as *mut _ as u64];
         let took = || std::mem::take(&mut *DID.lock().unwrap());
         unsafe {
             let p = VirtualAlloc(std::ptr::null(), x.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
@@ -322,7 +390,8 @@ mod tests {
             };
             let draw = |shown: u8, hidden: u8, tag: i64| {
                 let args = [&shown as *const _ as u64, &hidden as *const _ as u64, made.as_ptr() as u64];
-                let frame = [0, &tag as *const _ as u64];
+                let preview = [tag as u64, 0, 99, words.as_ptr() as u64, words.len() as u64];
+                let frame = [0, preview.as_ptr() as u64];
                 assert_eq!(call(0, &[(2, 9), (3, args.as_ptr() as u64), (6, frame.as_ptr() as u64)]), 9);
                 let mut d = took();
                 assert_eq!(d.remove(0), format!("whole {:x}", args.as_ptr() as usize));
@@ -330,12 +399,22 @@ mod tests {
             };
             let end = |click: bool| [format!("button, click {click}"), "add 7 to 100".into(), "add 100 to 9".into()];
             let like = |l: &[&str], click| l.iter().map(|s| s.to_string()).chain(end(click)).collect::<Vec<_>>();
-            assert!(draw(0, 0, 2).is_empty());
+            let read = |o: usize, n: usize| Some(std::slice::from_raw_parts((shared as *const u8).add(o), n).to_vec());
+            assert!(draw(0, 0, 2).is_empty() && kept([message, a], read).is_none());
+            draw(1, 0, 1);
+            assert!(kept([message, a], read).is_none(), "only some of it is loaded");
             assert_eq!(draw(1, 0, 2), like(&["text-copy-box", "text-copy 1 Copy File Contents"], true));
             assert_eq!(draw(1, 1, 0), like(&["text-copy-box", "hide", "text-copy 1 Copy File Contents"], true));
             assert_eq!(draw(1, 0, 1), like(&["text-copy-box", "text-copy 3 File too large to copy"], false));
             let mark = u64::from_le_bytes(*b"cutecopy");
             assert_eq!(ACTION.lock().unwrap()[..5], [0x93, message, a, mark, mark]);
+            // The text is kept once.
+            assert_eq!((kept([message, a], read).unwrap(), shared.add(3).read_volatile()), (words.as_bytes().to_vec(), 1));
+            assert!(kept([message, 1], read).is_none());
+            // Later ones take the place of the first.
+            for i in 0..KEPT as u64 { *(made[3] as *mut u64) = i; draw(1, 0, 0); assert!(kept([message, i], read).is_some()) }
+            assert!(kept([message, 5678], read).is_none());
+            *(made[3] as *mut u64) = 5678;
             // Another file, then this one was copied.
             shared.add(1).write_volatile(message);
             assert_eq!(draw(1, 0, 2)[1], "text-copy 1 Copy File Contents");

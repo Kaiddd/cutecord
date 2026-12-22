@@ -657,6 +657,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
         for (i, g) in gs.iter_mut().enumerate() {
             let mut old = app.servers.lock().unwrap().arrived(g);
             let g = old.as_mut().unwrap_or(g);
+            st.partly |= g["data_mode"] == "partial";
             st.note_guild(g);
             if let (Some(r), Some(e)) = (mine.get(i), g.s("id").and_then(|id| st.guilds.get_mut(id))) { if !r.is_empty() { e.my_roles = r.clone() } }
             channels::guild(g, s, st);
@@ -700,9 +701,9 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             }
             "READY_SUPPLEMENTAL" => { for g in d.list("guilds") { for x in g.list("voice_states") { st.voice(x, false) } } if s.plugins.role_color_everywhere || s.plugins.show_hidden_channels { colors::merged(d, st) } }
             "USER_SETTINGS_PROTO_UPDATE" if s.plugins.volume_booster => volume::incoming(&mut d["settings"]["proto"], &s.boosted_volumes),
-            "GUILD_CREATE" => { let mut old = app.servers.lock().unwrap().arrived(d); let d = old.as_mut().unwrap_or(d); st.note_guild(d); channels::guild(d, s, st) }
+            "GUILD_CREATE" => { let mut old = app.servers.lock().unwrap().arrived(d); let d = old.as_mut().unwrap_or(d); st.partly |= d["data_mode"] == "partial"; st.note_guild(d); channels::guild(d, s, st) }
             "GUILD_UPDATE" => st.note_guild(d),
-            "GUILD_DELETE" => { if d["unavailable"] != true { if let Some(id) = d.s("id") { st.guilds.remove(id); } } }
+            "GUILD_DELETE" => { if d["unavailable"] != true { if let Some(id) = d.s("id") { st.guilds.remove(id); st.forget_emojis(id) } } }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" if gid.is_none() => if let Some(id) = d.s("id") { st.dms.insert(id.into()); st.with.extend(other(&d)); if d["type"] == 3 { st.groups.insert(id.into(), d.clone()); } },
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" => if let (Some(g), Some(id)) = (&gid, d.s("id").map(str::to_string)) {
                 st.channel_guild.insert(id.clone(), g.clone());
