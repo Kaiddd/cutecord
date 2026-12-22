@@ -47,6 +47,14 @@ impl Extension {
         x.pointers.extend(addresses.iter().chain(own).map(|(o, to)| (*o, To::Blob(*to))));
         x
     }
+    /// Replaces the first byte of six by a call to a part of ours at `to`, instead of what they do.
+    pub fn instead(&mut self, pe: &Pe, at: usize, to: usize) -> Result<()> {
+        let old = pe.bytes(at, 6).context("code")?;
+        let one = |i: usize, new: u8| Patch { what: WHAT.into(), rva: at + i, old: vec![old[i]], new: vec![new] };
+        self.patches.extend([one(0, 0xe8), one(5, 0x90)]);
+        self.leas.push((at + 1, old[1..5].into(), to));
+        Ok(())
+    }
     pub fn share(&mut self, at: usize) { self.blob[self.memory..self.memory + 8].copy_from_slice(&(at as u64).to_le_bytes()) }
 
     /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`.
