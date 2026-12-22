@@ -23,7 +23,7 @@ const TABLE: usize = CODE + 0x1000;
 const TYPING: usize = CODE + 0x100;
 const MOST: usize = 256;
 const ROWS: usize = 1 << 14;
-/// An id and up to 15 icons.
+/// An id, up to 14 icons, and an end.
 const ROW: usize = 128;
 const LEN: usize = TABLE + ROWS * ROW;
 
@@ -35,6 +35,10 @@ pub const CHANNEL: u8 = 2;
 pub const END: u8 = 4;
 /// Not a place: the channel looks muted.
 pub const MUTED: u8 = 8;
+/// Next to who wrote a message.
+pub const MESSAGES: u8 = 16;
+/// Next to whom a direct message is with.
+pub const DMS: u8 = 32;
 /// The colour of the text around the icon.
 pub const PLAIN: u32 = u32::MAX;
 
@@ -49,6 +53,9 @@ pub struct Icon { pub name: &'static str, pub places: u8, pub size: u8, pub colo
 // +c0 a name, +d0 the table's row of the channel being made, +d8 where a channel's id is in what its row is made from, +e0 its icon, +e8 whether it's muted,
 // +f0 icon to child(icon, source), +100 the channels with dots.
 // For the rows of text channels: +910 new typing dots(key, colour, size, opacity) -> box, +918 add box(box, box) -> box, +920 the channel if it gets dots.
+// For messages: +930 where the message is in what the line after the name is made from, +938 where its author is, +940 their id,
+// +958 where what a direct message's row is made from is in its function,
+// +948 where the last reason to make that line is, +950 where the author is from the message's start.
 std::arch::global_asm!(r#"
 .globl cute_cave
 .globl cute_cave_end
@@ -197,6 +204,196 @@ cute_cave_icons:
     pop rbx
     ret
 
+// Whether the table's row at r10 (or 0) has an icon for the place in al. Changes only rax.
+cute_cave_shown:
+    push r10
+    test r10, r10
+    jz 2f
+1:  add r10, 8
+    cmp word ptr [r10], 0
+    jz 2f
+    test [r10 + 2], al
+    jz 1b
+    pop r10
+    mov eax, 1
+    ret
+2:  pop r10
+    xor eax, eax
+    ret
+
+// Makes a line at rcx for things next to each other, dl pixels apart.
+cute_cave_line:
+    push rbx
+    push rsi
+    sub rsp, 0xb8
+    mov rbx, rcx
+    mov esi, edx
+    lea rcx, [rsp + 0x20]
+    lea rdx, [rip + D + 0xa0]
+    call [rip + D + 0x48]
+    mov rcx, rbx
+    lea rdx, [rsp + 0x20]
+    call [rip + D + 0x50]
+    lea rcx, [rsp + 0x20]
+    mov rdx, rbx
+    call [rip + D + 0x58]
+    mov ecx, esi
+    call [rip + D + 0x60]
+    movaps xmm2, xmm0
+    mov rcx, rbx
+    lea rdx, [rsp + 0x20]
+    call [rip + D + 0x68]
+    add rsp, 0xb8
+    pop rsi
+    pop rbx
+    ret
+
+// Puts the icons in the table's row at rdx that belong into the place in r8 into the line at rcx.
+cute_cave_fill:
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    sub rsp, 0x88
+    mov rbx, rcx
+    mov rdi, rdx
+    mov esi, r8d
+    mov r12d, 15
+1:  add rdi, 8
+    cmp word ptr [rdi], 0
+    jz 3f
+    test [rdi + 2], sil
+    jz 2f
+    // An icon: no id, then the same as in `cute_cave_icons`.
+    mov cl, [rdi + 3]
+    call [rip + D + 0x60]
+    xorps xmm1, xmm1
+    movups [rsp + 0x20], xmm1
+    movups [rsp + 0x30], xmm1
+    movups [rsp + 0x40], xmm1
+    movups [rsp + 0x50], xmm1
+    mov qword ptr [rsp + 0x20], 2
+    mov dword ptr [rsp + 0x40], 6
+    movss [rsp + 0x44], xmm0
+    mov ecx, [rdi + 4]
+    mov [rsp + 0x48], ecx
+    mov ax, [rdi]
+    mov [rsp + 0x58], ax
+    mov eax, 0x100
+    test ecx, ecx
+    mov edx, 1
+    cmovz eax, edx
+    mov [rsp + 0x5a], ax
+    lea rcx, [rsp + 0x60]
+    lea rdx, [rsp + 0x20]
+    lea r8, [rip + D + 0xa0]
+    call [rip + D + 0xf0]
+    mov rcx, rbx
+    lea rdx, [rsp + 0x60]
+    call [rip + D + 0x70]
+2:  dec r12d
+    jnz 1b
+3:  add rsp, 0x88
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+
+// In place of `or dl, [rbp + ..]`, the last reason to make what follows the author's name; our icons are another one.
+// Changes nothing else. The message is in r12.
+cute_cave_reason:
+    push rax
+    push r10
+    mov rax, [rip + D + 0x948]
+    or dl, [rbp + rax]
+    mov rax, [rip + D + 0x950]
+    mov r10, [r12 + rax]
+    add r10, [rip + D + 0x940]
+    mov r10, [r10]
+    call cute_cave_find
+    mov eax, 16
+    call cute_cave_shown
+    or dl, al
+    pop r10
+    pop rax
+    ret
+
+// Puts the first thing after the author's name (or none) into its line with the function in r11, then our icons.
+// What the line is made from is in rbx.
+cute_cave_message:
+    mov rax, [rip + D + 0x930]
+    mov rax, [rbx + rax]
+    add rax, [rip + D + 0x938]
+    mov r10, [rax]
+    add r10, [rip + D + 0x940]
+    mov r10, [r10]
+    mov eax, 16
+    jmp cute_cave_after
+
+// Puts a direct message's name into its line with the function in r11, then our icons for whom it's with.
+// What the row is made from is at a place from rbp, and starts with whether it's with one person, and who.
+cute_cave_dm:
+    mov rax, [rip + D + 0x958]
+    mov rax, [rbp + rax]
+    mov r10, [rax + 8]
+    cmp dword ptr [rax], 1
+    mov eax, 32
+    je cute_cave_after
+    jmp r11
+
+// Puts something into a line with the function in r11, then the icons of r10 for the place in al, if there are any.
+cute_cave_after:
+    push rax
+    call cute_cave_find
+    mov eax, [rsp]
+    call cute_cave_shown
+    test eax, eax
+    pop rax
+    jnz 1f
+    jmp r11
+1:  push rbx
+    push rsi
+    push rdi
+    sub rsp, 0x160
+    mov edi, eax
+    mov rsi, rcx
+    mov rbx, r10
+    call r11
+    lea rcx, [rsp + 0x20]
+    mov dl, 2
+    call cute_cave_line
+    // Two empty boxes: 4 pixels between the name and the icons.
+    .rept 2
+    lea rcx, [rsp + 0xb0]
+    lea rdx, [rip + D + 0xa0]
+    call [rip + D + 0x48]
+    lea rcx, [rsp + 0x140]
+    lea rdx, [rsp + 0xb0]
+    lea r8, [rip + D + 0xa0]
+    call [rip + D + 0x78]
+    lea rcx, [rsp + 0x20]
+    lea rdx, [rsp + 0x140]
+    call [rip + D + 0x70]
+    .endr
+    lea rcx, [rsp + 0x20]
+    mov rdx, rbx
+    mov r8d, edi
+    call cute_cave_fill
+    lea rcx, [rsp + 0x140]
+    lea rdx, [rsp + 0x20]
+    lea r8, [rip + D + 0xa0]
+    call [rip + D + 0x78]
+    mov rcx, rsi
+    lea rdx, [rsp + 0x140]
+    call [rip + D + 0x70]
+    mov rax, rsi
+    add rsp, 0x160
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+
 // Whether somebody is typing in the channel r10. Changes only rax.
 cute_cave_typing:
     push rdx
@@ -324,64 +521,20 @@ cute_cave_end_of_row:
     mov rsi, [rip + D + 0x80]
     add rsi, rbx
     // A line for them all.
-    lea rcx, [rsp + 0xa0]
-    lea rdx, [rip + D + 0xa0]
-    call [rip + D + 0x48]
     lea rcx, [rsp + 0x130]
-    lea rdx, [rsp + 0xa0]
-    call [rip + D + 0x50]
-    lea rcx, [rsp + 0xa0]
-    lea rdx, [rsp + 0x130]
-    call [rip + D + 0x58]
-    mov cl, 6
-    call [rip + D + 0x60]
-    movaps xmm2, xmm0
-    lea rcx, [rsp + 0x130]
-    lea rdx, [rsp + 0xa0]
-    call [rip + D + 0x68]
+    mov dl, 6
+    call cute_cave_line
     cmp qword ptr [rsi], 0
     je 2f
     lea rcx, [rsp + 0x130]
     mov rdx, rsi
     call [rip + D + 0x70]
-2:  mov rdi, [rip + D + 0xd0]
-    test byte ptr [rip + D + 0x88], 2
+2:  test byte ptr [rip + D + 0x88], 2
     jz 5f
-    mov r12d, 15
-3:  add rdi, 8
-    cmp word ptr [rdi], 0
-    jz 5f
-    test byte ptr [rdi + 2], 4
-    jz 4f
-    // An icon: no id, then the same as in `cute_cave_icons`.
-    mov cl, [rdi + 3]
-    call [rip + D + 0x60]
-    xorps xmm1, xmm1
-    movups [rsp + 0x30], xmm1
-    movups [rsp + 0x40], xmm1
-    movups [rsp + 0x50], xmm1
-    movups [rsp + 0x60], xmm1
-    mov qword ptr [rsp + 0x30], 2
-    mov dword ptr [rsp + 0x50], 6
-    movss [rsp + 0x54], xmm0
-    mov ecx, [rdi + 4]
-    mov [rsp + 0x58], ecx
-    mov ax, [rdi]
-    mov [rsp + 0x68], ax
-    mov eax, 0x100
-    test ecx, ecx
-    mov edx, 1
-    cmovz eax, edx
-    mov [rsp + 0x6a], ax
-    lea rcx, [rsp + 0x80]
-    lea rdx, [rsp + 0x30]
-    lea r8, [rip + D + 0xa0]
-    call [rip + D + 0xf0]
     lea rcx, [rsp + 0x130]
-    lea rdx, [rsp + 0x80]
-    call [rip + D + 0x70]
-4:  dec r12d
-    jnz 3b
+    mov rdx, [rip + D + 0xd0]
+    mov r8d, 4
+    call cute_cave_fill
 5:  test byte ptr [rip + D + 0x88], 1
     jz 6f
     lea rcx, [rsp + 0x30]
@@ -411,13 +564,13 @@ cute_cave_end_of_row:
     ret
 cute_cave_end:
 "#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_end: u8; }
+extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_end: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
 fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
 
 /// Our code that runs instead of a function of Discord's.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-enum With { Name, Row, EndOfRow, TextRow, TextLine }
+enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm }
 /// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
@@ -582,6 +735,74 @@ impl Cave {
         self.functions.extend([(DOTS, dots), (0x918, add)]);
         Ok(())
     }
+
+    /// Next to who wrote a message: Discord makes a line with role icons and the like there, if there is a reason to.
+    pub fn messages(&mut self, pe: &Pe) -> Result<()> {
+        if !self.functions.iter().any(|f| f.0 == 0xf0) { bail!("{WHAT}: how to add icons not found") }
+        let small = |b: &[u8]| -> Result<u64> { Ok(match b.len() { 1 => b[0] as u64, _ => u32::from_le_bytes(b.try_into()?) as u64 }) };
+        // The line: what calls the maker of role icons, and adds each of the things in it with the same function.
+        // mov rbx, rdx: what it's made from; mov r8, [rbx + message]; add r8, header, for the role icon.
+        let message = Regex::new(r"(?s-u)\x4c\x8b\x43(.)\x49\x83\xc0(.)")?;
+        let mut lines = vec![];
+        for role in pe.users_of(b"author-role-icon")? { for c in pe.callers(role)? {
+            let (a, b) = pe.function_range(pe.function_start(c)?)?;
+            let d = pe.bytes(a, b - a).context("code")?;
+            let Some(m) = message.captures(&d[(c - a).saturating_sub(0x30)..c - a]).filter(|_| memchr::memmem::find(&d[..0x40.min(d.len())], &[0x48, 0x89, 0xd3]).is_some()) else { continue };
+            let inside = calls(pe, a, b);
+            let mut n: HashMap<usize, usize> = HashMap::new();
+            for (_, t) in &inside { *n.entry(*t).or_default() += 1 }
+            if let Some((add, _)) = n.into_iter().max_by_key(|n| n.1).filter(|n| n.1 > 4) { lines.push((role, small(&m[1])?, small(&m[2])?, inside.iter().find(|c| c.1 == add).context("code")?.0, add)) }
+        } }
+        let [(role, message, header, first, add)] = lines[..] else { bail!("{WHAT}: found {} lines with a role icon", lines.len()) };
+        // mov rcx, [r15 + author]; mov r8, [rcx + id], for the picture of the role.
+        let (a, b) = pe.function_range(role)?;
+        let who = Regex::new(r"(?s-u)\x49\x8b\x8f(..\x00\x00)\x4c\x8b\x41(.)\x4c\x89\xe1")?;
+        let m = who.captures(pe.bytes(a, b - a).context("code")?).context("icons next to names: a message's author not found")?;
+        let (author, id) = (small(&m[1])?, small(&m[2])?);
+        // or dl, [rbp + ..]; cmp dl, 1; mov [rbp + ..], r15; jne: whether that line is made at all. Then the message goes there:
+        // lock inc [r12], and mov [rcx + message], r12.
+        let v: Vec<usize> = pe.code_matches(&Regex::new(r"(?s-u)\x0a\x95....\x80\xfa\x01\x4c\x89\xbd....\x75")?)?;
+        let [reason] = v[..] else { bail!("{WHAT}: found {} reasons for a message's line", v.len()) };
+        let d = pe.bytes(reason, 0x140).context("code")?;
+        let takes = [0x4c, 0x89, 0x61, message as u8];
+        if memchr::memmem::find(d, &[0xf0, 0x49, 0xff, 0x04, 0x24]).is_none() || memchr::memmem::find(d, &takes).is_none() { bail!("{WHAT}: a message's line looks different") }
+        // The same author, from there.
+        let (a, b) = pe.function_range(reason)?;
+        let mut same = vec![0x49, 0x8b, 0x84, 0x24];
+        same.extend(((header + author) as u32).to_le_bytes());
+        if memchr::memmem::find(pe.bytes(a, b - a).context("code")?, &same).is_none() { bail!("{WHAT}: a message's author looks different") }
+        self.values.extend([(0x930, message), (0x938, header + author), (0x940, id), (0x948, u32::from_le_bytes(d[2..6].try_into()?) as u64), (0x950, header + author)]);
+        self.calls.push(Call { at: reason, old: d[..6].into(), to: 0, with: With::Reason, place: 0 });
+        self.calls.push(call(pe, first, add, With::Message, 0)?);
+        Ok(())
+    }
+    /// Next to the names in the list of direct messages.
+    pub fn dms(&mut self, pe: &Pe) -> Result<()> {
+        let child = self.functions.iter().find(|f| f.0 == 0x70).context("icons next to names: how to add icons not found")?.1;
+        let frames = pe.users_of(b"dm-row-frame")?;
+        let rows: Vec<usize> = pe.users_of(b"dm-tag")?.into_iter().filter(|f| frames.contains(f)).collect();
+        let [row] = rows[..] else { bail!("{WHAT}: found {} rows of direct messages", rows.len()) };
+        let (a, b) = pe.function_range(row)?;
+        let d = pe.bytes(a, b - a).context("code")?;
+        // call: the name into its line; nop; mov rax, [rbp + from]; cmp byte [rax + ..], 2: whether the name gets something behind it.
+        let line = Regex::new(r"(?s-u)\xe8....\x90\x48\x8b\x85(....)\x80\xb8....\x02\x48\x8d\x85....\x0f\x95\x00")?;
+        let v: Vec<_> = line.captures_iter(d).collect();
+        let [m] = &v[..] else { bail!("{WHAT}: found {} lines with a direct message's name", v.len()) };
+        let at = a + m.get(0).context("code")?.start();
+        let to = calls(pe, at, at + 5).first().context("icons next to names: line of a direct message not found")?.1;
+        let (x, y) = pe.function_range(to)?;
+        if y - x > 0x100 || !calls(pe, x, y).iter().any(|c| c.1 == child) { bail!("{WHAT}: line of a direct message looks different") }
+        // mov rax, [rbp + from]; mov r12, [rax]; mov rcx, [rax + 8]; mov [rbp + who], rcx. With r12 it decides if there is somebody,
+        // and gives `who` to what makes the avatar: mov rdx, [rbp + who]; xor r8d, r8d; call.
+        let from = &m[1];
+        let who = Regex::new(r"(?s-u)\x48\x8b\x85(....)\x4c\x8b\x20\x48\x8b\x48\x08\x48\x89\x8d(....)")?;
+        let who = who.captures(d).filter(|w| &w[1] == from).context("icons next to names: whom a direct message is with not found")?;
+        let avatar: Vec<u8> = [&[0x48, 0x8b, 0x95], &who[2], &[0x45, 0x31, 0xc0, 0xe8]].concat();
+        if memchr::memmem::find(d, &avatar).is_none() || memchr::memmem::find(d, &[0x4d, 0x85, 0xe4]).is_none() { bail!("{WHAT}: whom a direct message is with looks different") }
+        self.values.push((0x958, u32::from_le_bytes(from.try_into()?) as u64));
+        self.calls.push(call(pe, at, to, With::Dm, 0)?);
+        Ok(())
+    }
     /// The names in the member list.
     pub fn names(&mut self, pe: &Pe) -> Result<()> {
         // A list with room for one 32-byte child inside: "if full, grow", then append.
@@ -632,7 +853,8 @@ impl Cave {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
             let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row,
-                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line };
+                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm };
+            if matches!(c.with, With::Reason) { p.push(patch(c.at, &c.old, 0xe8, entry(with))?); continue }
             // lea r11, [to]; mov r10d, place; jmp with
             b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
             b.extend([0x41, 0xba, c.place, 0, 0, 0, 0xe9]); b.extend(rel(entry(with), s + 18)?);
@@ -676,7 +898,7 @@ impl Table {
         if id == 0 || icons.is_empty() && !self.rows.contains_key(&id) { return }
         let Some(r) = self.row(id) else { return };
         let mut b = [0u8; ROW];
-        for (i, (n, x)) in icons.iter().filter_map(|x| Some((*self.numbers.get(x.name)?, x))).take(15).enumerate() {
+        for (i, (n, x)) in icons.iter().filter_map(|x| Some((*self.numbers.get(x.name)?, x))).take(14).enumerate() {
             b[8 + i * 8..][..8].copy_from_slice(&(n as u64 | (x.places as u64) << 16 | (x.size as u64) << 24 | (if x.color == PLAIN { 0 } else { x.color << 8 | 0xff } as u64) << 32).to_le_bytes());
         }
         b[..8].copy_from_slice(&id.to_le_bytes());
@@ -811,6 +1033,14 @@ mod tests {
             let v: Vec<u64> = std::iter::once(id).chain(icons.iter().map(|i| i.0 as u64 | (i.1 as u64) << 16 | (i.2 as u64) << 24 | (i.3 as u64) << 32)).chain([0]).collect();
             self.put(TABLE - CODE + (id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize * ROW, &v);
         }
+        /// `run` can't set rbx and rbp: another entry that does, to the same, around one of ours.
+        fn with_rbx(&mut self, entry: usize, v: u64) {
+            let mut b = vec![0x53, 0x55, 0x48, 0xbb]; b.extend(v.to_le_bytes()); // push rbx; push rbp; mov rbx, v
+            b.extend([0x48, 0x89, 0xdd, 0x48, 0x83, 0xec, 0x28, 0x48, 0xb8]); b.extend((entry as u64).to_le_bytes()); // mov rbp, rbx; sub rsp, 40; mov rax, entry
+            b.extend([0xff, 0xd0, 0x48, 0x83, 0xc4, 0x28, 0x5d, 0x5b, 0xc3]); // call rax; add rsp, 40; pop rbp; pop rbx; ret
+            use windows_sys::Win32::System::Memory::*;
+            unsafe { let m = VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8; std::ptr::copy_nonoverlapping(b.as_ptr(), m, b.len()); self.entries.push(m as usize) }
+        }
         /// Runs one entry; what it returned, and what was called.
         fn run(&mut self, entry: usize, args: [u64; 8]) -> (u64, Vec<[u64; 8]>) {
             self.log.fill(0);
@@ -854,6 +1084,97 @@ mod tests {
         h.put(DOTS, &[0]);
         assert_eq!(who(&h.run(0, a).1), [100, 2, 4, 3, 100]);
     }
+    /// Runs code that has things in registers which our code reads: rbx and rbp are the first argument, r12 the second,
+    /// rdx the third. Returns rdx, and checks that nothing else changed.
+    fn with_registers(entry: usize, rbp: *const u64, r12: *const u64, rdx: u64) -> u64 {
+        let (out, same): (u64, u64);
+        unsafe { std::arch::asm!("push rbp", "push r12", "push rbx", "mov rbp, rsi", "mov rbx, rsp", "and rsp, -16", "mov r12, rdi",
+            "mov rcx, 1", "mov r8, 2", "mov r9, 3", "mov r10, 4", "mov r11, 5", "mov rsi, 6", "mov rdi, 7", "call rax",
+            "sub rcx, 1", "sub r8, 2", "sub r9, 3", "sub r10, 4", "sub r11, 5", "sub rsi, 6", "sub rdi, 7",
+            "or rcx, r8", "or rcx, r9", "or rcx, r10", "or rcx, r11", "or rcx, rsi", "or rcx, rdi",
+            "mov rsp, rbx", "pop rbx", "pop r12", "pop rbp",
+            inout("rax") entry => _, inout("rsi") rbp => _, inout("rdi") r12 => _, inout("rdx") rdx => out, out("rcx") same, out("r8") _, out("r9") _, out("r10") _, out("r11") _) }
+        assert_eq!(same, 0, "registers changed");
+        out
+    }
+
+    #[test]
+    fn messages_get_icons_after_the_name() {
+        let _one = ONE.lock().unwrap();
+        let id = 600_000_000_000_000_003;
+        // A message whose author is at 0x40 (their id at 8), and what the line is made from, with the message at 0x18.
+        let author = [0u64, id];
+        let mut message = [0u64; 16];
+        message[8] = author.as_ptr() as u64;
+        let line = [0, 0, 0, message.as_ptr() as u64, 0];
+        let mut h = Here::new(&[(0x48, cave_test_1), (0x50, cave_test_2), (0x58, cave_test_3), (0x60, cave_test_4), (0x68, cave_test_5), (0x70, cave_test_6), (0x78, cave_test_7), (0xf0, cave_test_8)],
+            &[(0x930, 0x18), (0x938, 0x40), (0x940, 8), (0x948, 0x20), (0x950, 0x40)], &[(With::Reason, cave_test_9, 0), (With::Message, cave_test_9, 0)]);
+        let reason = |h: &Here, own: u64, before: u64| { let mut frame = line; frame[4] = own; with_registers(h.entries[0], frame.as_ptr(), message.as_ptr(), before) };
+        let entry = h.entries[1];
+        h.with_rbx(entry, line.as_ptr() as u64);
+        let a = [0x1111, 0x2222, 0x3333, 0, 0, 0, 0, 0];
+        // Nobody we know, or somebody with icons only elsewhere: as without us.
+        for icons in [None, Some(MEMBERS | END)] {
+            if let Some(p) = icons { h.icons(id, &[(290, p, 20, 0)]) }
+            assert_eq!((reason(&h, 0, 0x500), reason(&h, 1, 0x500), reason(&h, 0, 0x501)), (0x500, 0x501, 0x501));
+            let (r, l) = h.run(2, a);
+            assert!(r == 9 << 12 && l.len() == 1 && l[0][..4] == [9, 0x1111, 0x2222, 0x3333]);
+        }
+        // Two icons for here, one for elsewhere.
+        h.icons(id, &[(290, MEMBERS, 17, 0), (291, MESSAGES, 20, 0x45a366ff), (292, MESSAGES | MEMBERS, 20, 0)]);
+        assert_eq!((reason(&h, 0, 0x500), reason(&h, 1, 0x500)), (0x501, 0x501));
+        let (r, l) = h.run(2, a);
+        assert_eq!(l.iter().map(|c| c[0]).collect::<Vec<_>>(), [9, 1, 2, 3, 4, 5, 1, 7, 6, 1, 7, 6, 4, 8, 6, 4, 8, 6, 7, 6]);
+        // Discord's own first, and all of ours goes into what that returned.
+        assert!(r == 0x1111 && l[0][..4] == [9, 0x1111, 0x2222, 0x3333] && l[19][1] == 0x1111 && l[4][1] as u8 == 2 && l[12][1] as u8 == 20);
+        let ours = l[8][1];
+        assert!(l[5][1] == ours && [11, 14, 17].iter().all(|i| l[*i][1] == ours) && l[18][2] == ours && l[19][2] == l[18][1]);
+    }
+
+    #[test]
+    fn direct_messages_get_icons_after_the_name() {
+        let _one = ONE.lock().unwrap();
+        let id = 600_000_000_000_000_005;
+        let mut from = [1u64, id];
+        let frame = [0, 0, from.as_ptr() as u64];
+        let mut h = Here::new(&[(0x48, cave_test_1), (0x50, cave_test_2), (0x58, cave_test_3), (0x60, cave_test_4), (0x68, cave_test_5), (0x70, cave_test_6), (0x78, cave_test_7), (0xf0, cave_test_8)],
+            &[(0x958, 0x10)], &[(With::Dm, cave_test_9, 0)]);
+        let entry = h.entries[0];
+        h.with_rbx(entry, frame.as_ptr() as u64);
+        let a = [0x1111, 0x2222, 0x3333, 0, 0, 0, 0, 0];
+        let alone = |h: &mut Here| { let (r, l) = h.run(1, a); r == 9 << 12 && l.len() == 1 && l[0][..4] == [9, 0x1111, 0x2222, 0x3333] };
+        assert!(alone(&mut h));
+        h.icons(id, &[(290, MESSAGES, 20, 0)]);
+        assert!(alone(&mut h));
+        h.icons(id, &[(290, MESSAGES, 20, 0), (291, DMS | MEMBERS, 17, 0)]);
+        let (r, l) = h.run(1, a);
+        assert!(r == 0x1111 && l[0][..4] == [9, 0x1111, 0x2222, 0x3333] && l.last().unwrap()[1] == 0x1111);
+        assert_eq!(l.iter().map(|c| c[0]).collect::<Vec<_>>(), [9, 1, 2, 3, 4, 5, 1, 7, 6, 1, 7, 6, 4, 8, 6, 7, 6]);
+        // A group has nobody there, whatever is left in that place.
+        unsafe { std::ptr::write_volatile(&mut from[0], 0) }
+        assert!(alone(&mut h));
+    }
+
+    #[test]
+    fn voice_rows_get_icons_and_dots() {
+        let _one = ONE.lock().unwrap();
+        let id = 600_000_000_000_000_004;
+        // The end of the row is at 0x40 in the item, and has nothing or something of Discord's.
+        let mut item = [0u64; 32];
+        let mut h = Here::new(&[(0x30, cave_test_9), (0x38, cave_test_9), (0x48, cave_test_1), (0x50, cave_test_2), (0x58, cave_test_3), (0x60, cave_test_4), (0x68, cave_test_5), (0x70, cave_test_6), (0x78, cave_test_7), (0xf0, cave_test_8)],
+            &[(0x80, 0x40), (0x40, 0x10)], &[(With::EndOfRow, cave_test_2, 0)]);
+        h.icons(id, &[(290, CHANNEL, 20, 0), (291, END, 20, 0)]);
+        let row = h.at + TABLE + (id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize * ROW;
+        for (what, own, calls) in [(0, 0, vec![2]), (2, 0, vec![2, 1, 2, 3, 4, 5, 4, 8, 6, 7]), (1, 1, vec![2, 1, 2, 3, 4, 5, 6, 9, 9, 6, 7]), (3, 1, vec![2, 1, 2, 3, 4, 5, 6, 4, 8, 6, 9, 9, 6, 7])] {
+            item[8] = own;
+            h.put(0x88, &[what]); h.put(0xd0, &[row as u64]);
+            let at = item.as_ptr() as u64;
+            let (r, l) = h.run(0, [at, 2, 3, 4, 0, 0, 0, 0]);
+            assert_eq!(l.iter().map(|c| c[0]).collect::<Vec<_>>(), calls);
+            assert!(l[0][1..5] == [at, 2, 3, 4]);
+            if what > 0 { assert!(r == at && l.last().unwrap()[1] == at + 0x40) }
+        }
+    }
     fn channel_look(c: &[u64]) -> (u16, u8) { let b: Vec<u8> = c.iter().flat_map(|x| x.to_le_bytes()).collect(); (u16::from_le_bytes([b[0xfe], b[0xff]]), b[0x104]) }
 
     /// Needs a real client: `CUTECORD_TEST_EXE=...\Discord.exe cargo test`.
@@ -867,6 +1188,8 @@ mod tests {
         c.text_rows(&pe).unwrap();
         c.dots(&pe).unwrap();
         c.text_dots(&pe).unwrap();
+        c.messages(&pe).unwrap();
+        c.dms(&pe).unwrap();
         println!("{:x?} {:x?}", c.functions, c.values);
         let (b, p) = c.place(pe.base, pe.base + 0x3000_0000).unwrap();
         if let Some(o) = std::env::var_os("CUTECORD_TEST_OUT") { let o = o.into_string().unwrap(); std::fs::write(&o, &b[..TABLE]).unwrap(); std::fs::write(o + ".txt", p.iter().map(|x| format!("{:x} {}\n", x.rva, x.new.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect::<String>()).unwrap(); }

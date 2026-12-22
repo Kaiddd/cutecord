@@ -66,9 +66,11 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
         if let Some((_, Err(e))) = report.last() { eprintln!("skipped: {e}") }
     }
     // Not seen working in a client yet.
-    let dots = if !safe::allowed() { Err(safe::WHY.into()) } else { cave.text_dots(&pe).map(|_| 1).map_err(|e| format!("{e:#}")) };
-    if let Err(e) = &dots { eprintln!("skipped: {e}") }
-    report.push(("Typing dots in text channels".into(), dots));
+    for (what, find) in [("Typing dots in text channels", cave::Cave::text_dots as fn(&mut cave::Cave, &scan::Pe) -> Result<()>), ("Icons in messages", cave::Cave::messages), ("Icons in direct messages", cave::Cave::dms)] {
+        let r = if !safe::allowed() { Err(safe::WHY.into()) } else { find(&mut cave, &pe).map(|_| 1).map_err(|e| format!("{e:#}")) };
+        if let Err(e) = &r { eprintln!("skipped: {e}") }
+        report.push((what.into(), r));
+    }
     let cave = (cave.changes() > 0).then_some(cave);
     let mut add = |id: &str, r: &dyn Fn() -> Result<Vec<scan::Patch>>| if s.plugins.get(id) == Some(true) {
         let name = settings::info(id).map_or(id, |p| p.name).to_string();
