@@ -452,8 +452,8 @@ impl Cave {
         let id = place(row, r"(?s-u)\x48\x89\xcb\x48\x8b\x81(..\x00\x00)", "id")?;
         // movzx eax, word [rdi + icon]; mov dword [..], 0
         let number = place(icon, r"(?s-u)\x0f\xb7\x87(..\x00\x00)\xc7\x45.\x00\x00\x00\x00", "icon")?;
-        // mov r15b, [rbx + muted]; mov ecx, r15d; not cl
-        let muted = place(row, r"(?s-u)\x44\x8a\xbb(..\x00\x00)\x44\x89\xf9\xf6\xd1", "look")?;
+        // mov dl, [rbx + muted]; mov byte [..], 1; mov [..], rcx; mov [..], dl; call: whether it's shown as muted
+        let muted = place(row, r"(?s-u)\x8a\x93(..\x00\x00)\xc6\x85....\x01\x48\x89\x8d....\x88\x95....\xe8", "look")?;
         let mut c = vec![];
         for at in pe.callers(row)? { c.push(call(pe, at, row, With::TextRow, 0)?) }
         for at in inside.iter().filter(|c| c.1 == line) { c.push(call(pe, at.0, line, With::TextLine, 0)?) }
