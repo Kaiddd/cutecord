@@ -663,6 +663,11 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     st.with = d.list("private_channels").iter().filter_map(other).collect();
     st.dms = d.list("private_channels").iter().filter_map(|c| c.s("id").map(Into::into)).collect();
     st.groups = d.list("private_channels").iter().filter(|c| c["type"] == 3).filter_map(|c| Some((c.s("id")?.into(), c.clone()))).collect();
+    // Which servers this account has an avatar in.
+    for (g, m) in d.list("guilds").iter().zip(d.list("merged_members")) {
+        let (id, me) = (g.s("id"), m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))));
+        if let (Some(g), Some(m)) = (id, me) { let me = st.me.clone(); st.note_member(g, &me, m) }
+    }
     let mine: Vec<Vec<String>> = d.list("merged_members").iter().map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).map(role_ids).unwrap_or_default()).collect();
     if let Some(gs) = d.get_mut("guilds").and_then(Value::as_array_mut) {
         for (i, g) in gs.iter_mut().enumerate() {
