@@ -126,6 +126,7 @@ pub const OPTIONS: &[Opt] = &[
     opt("free_will_onboarding", "permission_free_will", "Onboarding", Kind::Switch, "Bypass the onboarding requirements (\"Making this change will make your server incompatible [...]\")"),
     opt("platform_in_list", "platform_indicators", "List", Kind::Switch, "Show indicators in the member list"),
     opt("platform_in_messages", "platform_indicators", "Messages", Kind::Switch, "Show indicators inside messages"),
+    opt("color_mobile_indicator", "platform_indicators", "Color Mobile Indicator", Kind::Switch, "Whether to make the mobile indicator match the color of the user status."),
     opt("reply_ping_users", "no_reply_mention", "User List", Kind::Ids, "List of user ids to allow or exempt pings for (separated by commas or spaces)"),
     opt("reply_ping_roles", "no_reply_mention", "Role List", Kind::Ids, "List of role ids to allow or exempt pings for (separated by commas or spaces)"),
     opt("reply_ping_listed", "no_reply_mention", "Should Ping Listed", Kind::Choice(&[("false", "Do not ping the listed users / roles"), ("true", "Only ping the listed users / roles")]), "Behaviour"),
@@ -186,6 +187,7 @@ pub struct Settings {
     pub show_mode: String,
     pub platform_in_list: bool,
     pub platform_in_messages: bool,
+    pub color_mobile_indicator: bool,
     pub voice_in_profile: bool,
     pub voice_in_member_list: bool,
     pub voice_in_messages: bool,
@@ -270,7 +272,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             plugins: Default::default(), name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, names_in_replies: false, timer_format: "stopwatch".into(), original_images_in_chat: false, count_in_list: true, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, role_messages: false, role_message_saturation: 30, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "note".into(), log_deletes: true, log_edits: true, log_attachments: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
-            channel_filter: "all".into(), show_mode: "lock".into(), platform_in_list: true, platform_in_messages: true, voice_in_profile: true, voice_in_member_list: true, voice_in_messages: true, typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
+            channel_filter: "all".into(), show_mode: "lock".into(), platform_in_list: true, platform_in_messages: true, color_mobile_indicator: true, voice_in_profile: true, voice_in_member_list: true, voice_in_messages: true, typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
             fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_stream_quality: true, fake_nitro_no_embed_check: false, request_dates: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
@@ -327,7 +329,7 @@ impl Settings {
     pub fn at_start(&self) -> String {
         let p = &self.plugins;
         let q = p.loading_quotes.then_some((self.loading_preset_quotes, self.loading_discord_quotes, &self.loading_quotes));
-        format!("{q:?} {} {:?} {} {} {} {:?} {:?} {:?}", p.sort_friend_requests && self.request_dates, p.fake_nitro.then_some(self.fake_nitro_stream_quality), p.message_logger, self.red_deletes(), self.colored_messages(), p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier),
+        format!("{q:?} {} {} {:?} {} {} {} {:?} {:?} {:?}", p.platform_indicators && self.color_mobile_indicator, p.sort_friend_requests && self.request_dates, p.fake_nitro.then_some(self.fake_nitro_stream_quality), p.message_logger, self.red_deletes(), self.colored_messages(), p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier),
             p.show_hidden_things.then_some((self.show_timeouts, self.show_invites_paused, self.show_mod_view)))
     }
     /// Replaces everything with a file made by Export.

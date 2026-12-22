@@ -93,6 +93,7 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     if s.show_invites_paused { add("show_hidden_things", &|| pe.invites_paused_patch()) }
     if s.show_mod_view { add("show_hidden_things", &|| pe.mod_view_patch()) }
     add("color_sighted", &|| pe.status_patches());
+    if s.color_mobile_indicator { add("platform_indicators", &|| if safe::allowed() { pe.phone_patches(s.plugins.color_sighted) } else { bail!(safe::WHY) }) }
     add("no_onboarding_delay", &|| pe.onboarding_patch());
     add("no_track", &|| pe.crash_report_patches());
     add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes, s.loading_preset_quotes, s.loading_discord_quotes));
