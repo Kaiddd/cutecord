@@ -201,6 +201,7 @@ impl Page {
                 let lines: Vec<String> = report.iter().map(|(w, r)| match r { Ok(n) => format!("{w}: {n}"), Err(e) => format!("{w}: missing ({e})") }).collect();
                 crate::win::copy(&format!("cutecord {} on Discord {version}\n{}", env!("CARGO_PKG_VERSION"), lines.join("\n")));
             }
+            Act::Retry => { crate::safe::retry(); return self.act(Act::Restart, x) }
             Act::Restart => { self.hide(); self.app.restart.store(true, Ordering::Relaxed) }
             Act::Details(p) => self.dialog = Some((p, Layer::default())),
             Act::Close => { self.dialog = None; self.done() }
@@ -453,12 +454,17 @@ impl Build<'_> {
             _ => {
                 self.heading("Patch Helper")?;
                 self.text(&format!("What cutecord looked for in Discord {version} when it started. If an update moves something, it's listed as missing here, and everything else keeps working."), 14., 400, Ink::Muted, 16.)?;
-                self.buttons(&[("Copy Report", Act::CopyReport)])?;
+                let mut buttons = vec![("Copy Report", Act::CopyReport)];
+                if !crate::safe::allowed() {
+                    self.text("Discord crashed the last time, so the newest features are off until the next update. You can also try them again now.", 14., 400, Ink::Text, 16.)?;
+                    buttons.push(("Turn On and Relaunch", Act::Retry));
+                }
+                self.buttons(&buttons)?;
                 self.card(Shape::Card, |b| {
                     for (n, (what, r)) in report.iter().enumerate() {
                         if n > 0 { b.add(Shape::Line, None, None, b.x, b.y, b.w, 1.); b.y += 12.; }
                         b.text(what, 16., 500, Ink::Text, 2.)?;
-                        b.text(&match r { Ok(1) => "Found, 1 change".into(), Ok(n) => format!("Found, {n} changes"), Err(e) => format!("Missing: {e}") }, 14., 400, Ink::Muted, 12.)?;
+                        b.text(&match r { Ok(1) => "Found, 1 change".into(), Ok(n) => format!("Found, {n} changes"), Err(e) if e == crate::safe::WHY => "Turned off because Discord crashed".into(), Err(e) => format!("Missing: {e}") }, 14., 400, Ink::Muted, 12.)?;
                     }
                     b.y -= 12.;
                     Ok(())

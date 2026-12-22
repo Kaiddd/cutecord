@@ -13,6 +13,7 @@ mod plugins;
 mod proxy;
 mod reacted;
 mod room;
+mod safe;
 mod scan;
 mod server;
 mod settings;
@@ -102,8 +103,9 @@ struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::
     fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
+    safe::starting(exe);
     let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
-    let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {} {}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)), s.plugins, s.at_start(), reacted::wanted());
+    let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {} {} {}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)), s.plugins, s.at_start(), reacted::wanted(), safe::allowed());
     let file = settings::dir().join("found.json");
     if let Some(f) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Found>(&b).ok()) { if f.key == key { return Ok(f) } }
     let (patches, section, room, cave, mut report) = patches(exe, s, sandbox)?;
@@ -117,8 +119,10 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let favorites = hook(s.plugins.favorite_emoji_first, "FavoriteEmojiFirst", favorites::find);
     let voice = hook(s.plugins.voice_download, "VoiceDownload", voice::find);
     let reacted = hook(s.plugins.who_reacted && reacted::wanted(), "WhoReacted", reacted::find);
-    let logged = hook(s.red_deletes(), "MessageLogger", logged::find);
-    let colors = hook(s.plugins.role_color_everywhere, "RoleColorEverywhere", colors::find);
+    // Not seen working for long yet: off after a crash.
+    let mut new = |on: bool, name: &str, find| hook(on, name, if safe::allowed() { find } else { |_| bail!(safe::WHY) });
+    let logged = new(s.red_deletes(), "MessageLogger", logged::find);
+    let colors = new(s.plugins.role_color_everywhere, "RoleColorEverywhere", colors::find);
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
     let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, colors, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
@@ -190,8 +194,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         *app.icons.lock().unwrap() = None;
         install::settle(&root);
         eprintln!("Discord exited: {code}");
-        // An exception. Whatever it was, it shouldn't happen again because of us.
-        if code >= 0xc000_0000 { let mut s = app.settings.write().unwrap(); if s.play_safe() { eprintln!("Discord crashed: red deleted messages and role colours are off now"); s.save() } }
+        safe::ended(&exe, code);
         args.clear();
         if again { last(&mut args); continue }
         // Discord was already open, and this one only told it what to do.

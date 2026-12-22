@@ -106,7 +106,7 @@ pub const OPTIONS: &[Opt] = &[
     opt("click_to_edit", "message_click_actions", "Enable Double Click To Edit", Kind::Switch, "Enable double click to edit"),
     opt("click_to_reply", "message_click_actions", "Enable Double Click To Reply", Kind::Switch, "Enable double click to reply"),
     opt("click_needs_modifier", "message_click_actions", "Require Modifier", Kind::Switch, "Only do double click actions when shift/ctrl is held"),
-    opt("delete_style", "message_logger", "Delete Style", Kind::Choice(&[("note", "Note below the message"), ("text", "Red text"), ("overlay", "Red overlay")]), "The style of deleted messages. The red ones are new: if Discord ever crashes with one, it goes back to the note."),
+    opt("delete_style", "message_logger", "Delete Style", Kind::Choice(&[("note", "Note below the message"), ("text", "Red text"), ("overlay", "Red overlay")]), "The style of deleted messages"),
     opt("log_deletes", "message_logger", "Log Deletes", Kind::Switch, "Whether to log deleted messages"),
     opt("log_edits", "message_logger", "Log Edits", Kind::Switch, "Whether to log edited messages"),
     opt("inline_edits", "message_logger", "Inline Edits", Kind::Switch, "Whether to display edit history as part of message content"),
@@ -279,13 +279,6 @@ impl Settings {
     }
     /// MessageLogger: whether deleted messages are drawn in red, which needs code in Discord.
     pub fn red_deletes(&self) -> bool { self.plugins.message_logger && self.delete_style != "note" }
-    /// After Discord crashed: turns off what draws inside of it and is newest. Returns whether anything was on.
-    pub fn play_safe(&mut self) -> bool {
-        let on = self.red_deletes() || self.plugins.role_color_everywhere;
-        if self.red_deletes() { self.delete_style = "note".into() }
-        self.plugins.role_color_everywhere = false;
-        on
-    }
     /// Options that only matter when Discord starts, as text. Those of plugins that are off don't count.
     pub fn at_start(&self) -> String {
         let p = &self.plugins;
@@ -352,13 +345,6 @@ mod tests {
     }
     #[test]
     fn plugins_are_sorted_and_described() { for w in PLUGINS.windows(2) { assert!(w[0].name.to_lowercase() < w[1].name.to_lowercase(), "{}", w[1].name) } }
-    #[test]
-    fn a_crash_turns_off_the_newest_drawing() {
-        let mut s = Settings::default();
-        assert!(!s.play_safe());
-        (s.delete_style, s.plugins.role_color_everywhere) = ("text".into(), true);
-        assert!(s.needs_restart(&Settings::default()) && s.play_safe() && !s.red_deletes() && !s.plugins.role_color_everywhere && !s.needs_restart(&Settings::default()));
-    }
     #[test]
     fn restart_only_when_it_matters() {
         let (a, mut b) = (Settings::default(), Settings::default());

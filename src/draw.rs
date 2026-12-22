@@ -14,7 +14,7 @@ pub const DONE: &str = "\u{E73E}";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Act {
-    Plugin(&'static str), Option(&'static str), Restart, OpenFile, OpenFolder, Source, Export, Import, CopyReport,
+    Plugin(&'static str), Option(&'static str), Restart, OpenFile, OpenFolder, Source, Export, Import, CopyReport, Retry,
     /// Opens a plugin's dialog; closes it.
     Details(&'static str), Close,
     /// Opens a dropdown; picks entry n of the open one.
