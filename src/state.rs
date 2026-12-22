@@ -143,6 +143,8 @@ pub struct State {
     pub recolor: HashSet<(String, String)>,
     /// The server on screen, as far as known. Empty: none.
     pub screen: String,
+    /// EditMessages: message id -> what it says instead, only here
+    pub faked: HashMap<String, String>,
     /// Whether Discord can draw deleted messages in red.
     pub red: bool,
     pub messages: HashMap<String, Cached>,

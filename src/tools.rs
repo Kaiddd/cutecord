@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::{sync::{atomic::Ordering, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Do { Raw, CopyFile, WhoReacted, SaveVoice, Forget, CopyUrl, Avatar, Decoration, Banner, ServerInfo }
+pub enum Do { Raw, CopyFile, WhoReacted, SaveVoice, Edit, Forget, CopyUrl, Avatar, Decoration, Banner, ServerInfo }
 
 impl Do {
     /// Icon and name. Only message menus have icons in Discord.
@@ -18,6 +18,7 @@ impl Do {
             Do::CopyFile => ("\u{E8C8}", "Copy File Contents"),
             Do::WhoReacted => ("\u{E76E}", "Who Reacted"),
             Do::SaveVoice => ("\u{E896}", "Download Voice Message"),
+            Do::Edit => ("\u{E70F}", "Edit Locally"),
             Do::Forget => ("\u{E81C}", "Remove Message History"),
             Do::CopyUrl => ("\u{E71B}", "Copy User URL"),
             Do::Avatar => ("\u{E91B}", "View Avatar"),
@@ -122,7 +123,7 @@ fn text_file(m: &Value) -> Option<&Value> {
 pub fn most(p: &crate::settings::Plugins) -> usize {
     let n = |l: &[(bool, usize)]| l.iter().filter(|e| e.0).map(|e| e.1).sum::<usize>();
     // A message has text or a voice message, hardly ever a file of each.
-    let message = n(&[(p.copy_file_contents || p.voice_download, 1), (p.who_reacted, 1), (p.view_raw, 1), (p.message_logger, 1)]);
+    let message = n(&[(p.copy_file_contents || p.voice_download, 1), (p.who_reacted, 1), (p.view_raw, 1), (p.edit_messages, 1), (p.message_logger, 1)]);
     let user = n(&[(p.view_icons, 3), (p.copy_user_urls, 1), (p.view_raw, 1)]);
     message.max(user).max(n(&[(p.server_info, 1), (p.view_icons, 2), (p.view_raw, 1)]))
 }
@@ -135,7 +136,7 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
         Target::Message { id, .. } => {
             let Some(m) = st.messages.get(id).map(|c| &c.msg) else { return vec![] };
             vec![(p.copy_file_contents && text_file(m).is_some(), Do::CopyFile), (p.voice_download && app.voice.load(Ordering::Relaxed) == 0 && voice_file(m).is_some(), Do::SaveVoice), (p.who_reacted && app.reacted.lock().unwrap().at == 0 && !m.list("reactions").is_empty(), Do::WhoReacted),
-                (p.view_raw && s.raw_in_message_menu, Do::Raw), (st.deleted.contains_key(id) || st.edits.contains_key(id), Do::Forget)]
+                (p.view_raw && s.raw_in_message_menu, Do::Raw), (p.edit_messages && m["author"].s("id") != Some(&st.me) && !st.local.contains_key(id), Do::Edit), (st.deleted.contains_key(id) || st.edits.contains_key(id), Do::Forget)]
         }
         Target::User(id) => {
             let u = st.users.get(id);
@@ -156,7 +157,7 @@ pub fn start(app: &Arc<App>, d: Do, t: Target) {
     app.rt.clone().spawn(async move { let r = run(&app, d, &t).await; crate::pop::send(&app, r) });
 }
 
-async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
+pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
     let say = |t: &str| Show::Sorry(t.into());
     match (d, t) {
         (Do::Raw, Target::Message { id, .. }) => match app.st().messages.get(id).map(|c| c.msg.clone()) { Some(m) => raw(m.clone(), "Message", m.s("content"), &app.s()), None => say("This message isn't loaded anymore") },
@@ -173,6 +174,14 @@ async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
         (Do::Avatar, Target::Guild(id)) => { let h = app.st().guilds.get(id).and_then(|g| g.icon.clone()); image(app, h.map(|h| ("icons", id.clone(), h))).await }
         (Do::Banner, Target::Guild(id)) => { let h = app.st().guilds.get(id).and_then(|g| g.banner.clone()); image(app, h.map(|h| ("banners", id.clone(), h))).await }
         (Do::ServerInfo, Target::Guild(id)) => crate::server::info(app, id).await,
+        (Do::Edit, Target::Message { channel, id }) => {
+            let st = app.st();
+            let Some(m) = st.messages.get(id) else { return say("This message isn't loaded anymore") };
+            let fake = st.faked.get(id);
+            Show::Dialog(Dialog { title: "Edit Message".into(), about: Some("Only you see this, until Discord restarts. Enter saves, Shift+Enter starts a new line.".into()), width: 600., blocks: vec![Block::Input],
+                buttons: [("Save", Press::Save)].into_iter().chain(fake.map(|_| ("Show Original", Press::Reset))).map(|(t, p)| (t.into(), p)).collect(),
+                input: Some((channel.clone(), id.clone(), fake.map(String::as_str).or(m.msg.s("content")).unwrap_or("").into())), ..Default::default() })
+        }
         (Do::Forget, Target::Message { channel, id }) => { app.forget_message(channel, id); Show::Nothing }
         (_, Target::Message { channel, id }) => {
             let Some(m) = app.st().messages.get(id).map(|c| c.msg.clone()) else { return say("This message isn't loaded anymore") };

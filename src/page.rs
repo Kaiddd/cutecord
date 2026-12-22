@@ -226,6 +226,7 @@ impl Page {
     fn stored(&self, k: Key) -> String {
         let s = self.app.s();
         match k {
+            Key::Message => String::new(),
             Key::Search => self.search.clone(),
             Key::Option(o) => s.text(o),
             Key::Rule(n, f) => s.text_replace.get(n).map(|r| match f { 0 => &r.find, 1 => &r.replace, _ => &r.only_if_includes }.clone()).unwrap_or_default(),
@@ -236,6 +237,7 @@ impl Page {
         let Some(e) = &self.edit else { return };
         let (k, t) = (e.key, String::from_utf16_lossy(&e.text));
         match k {
+            Key::Message => {}
             Key::Search => { self.search = t; self.base.scroll = 0.; let _ = self.build(); }
             Key::Option(o) => self.change(|s| s.set_text(o, &t)),
             Key::Rule(n, f) => self.change(|s| if let Some(r) = s.text_replace.get_mut(n) { *match f { 0 => &mut r.find, 1 => &mut r.replace, _ => &mut r.only_if_includes } = t }),
@@ -288,22 +290,8 @@ impl Page {
             self.done();
             return true;
         }
-        let Some(e) = &mut self.edit else { return false };
-        let mut to = None;
-        match k {
-            VK_LEFT => to = Some(if e.at != e.from && !shift { e.span().0 } else { e.step(false) }),
-            VK_RIGHT => to = Some(if e.at != e.from && !shift { e.span().1 } else { e.step(true) }),
-            VK_HOME => to = Some(0),
-            VK_END => to = Some(e.text.len()),
-            VK_BACK | VK_DELETE => { if e.at == e.from { e.from = e.step(k == VK_DELETE) } e.put(&[]); self.store() }
-            VK_RETURN | VK_TAB => self.done(),
-            VK_A if ctrl => (e.from, e.at) = (0, e.text.len()),
-            VK_C | VK_X if ctrl => { let (a, b) = e.span(); if a != b { crate::win::copy(&String::from_utf16_lossy(&e.text[a..b])); if k == VK_X { e.put(&[]); self.store() } } }
-            VK_V if ctrl => if let Some(t) = crate::win::paste() { e.put(&wide(&t.replace(['\r', '\n'], " "))); self.store() },
-            _ => return false,
-        }
-        if let (Some(t), Some(e)) = (to, &mut self.edit) { e.at = t; if !shift { e.from = t } }
-        true
+        if self.edit.is_some() && matches!(k, VK_RETURN | VK_TAB) { self.done(); return true }
+        match self.edit.as_mut().and_then(|e| e.key(k, ctrl, shift)) { Some(changed) => { if changed { self.store() } true } None => false }
     }
 
     fn event(&mut self, m: u32, wp: WPARAM, lp: LPARAM) -> bool {
@@ -520,7 +508,7 @@ impl Build<'_> {
             x += w + 24.;
         }
         self.y += 22. + 20.;
-        if !matches!(p.name, "PhoenixAccess" | "DisableHardwareAcceleration") {
+        if !matches!(p.name, "PhoenixAccess" | "DisableHardwareAcceleration" | "EditMessages") {
             let (l, w, h) = self.page.text("View more info", 14., 500, 200., 1)?;
             self.add(Shape::Text(Ink::Link), Some(Act::Website(p.name)), Some(l), self.x, self.y, w, h);
             self.y += h + 20.;

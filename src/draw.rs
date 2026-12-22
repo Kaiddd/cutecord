@@ -1,5 +1,5 @@
 //! Drawing in Discord's style: its font and colours, and the few shapes cutecord's page, menus and dialogs are made of.
-use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Imaging::*}, System::Com::*}};
+use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Imaging::*}, System::Com::*, UI::Input::KeyboardAndMouse::*}};
 use windows_numerics::{Matrix3x2, Vector2};
 use std::cell::RefCell;
 
@@ -27,7 +27,8 @@ pub enum Act {
 }
 /// A text field.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Key { Search, Option(&'static str), Rule(usize, u8), Line(usize) }
+pub enum Key { /// What a message says, over several lines.
+    Message, Search, Option(&'static str), Rule(usize, u8), Line(usize) }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Ink { Text, Muted, Link }
@@ -50,7 +51,7 @@ impl Layer {
     pub fn thumb(&self) -> Option<(f32, f32)> { (self.height > self.view + 1.).then(|| { let h = (self.view * self.view / self.height).max(40.); (self.y + 4. + self.scroll / self.end() * (self.view - 8. - h), h) }) }
 }
 
-/// The text being edited, in UTF-16 like Windows counts it.
+/// The text being edited, in UTF-16 like Windows counts it. `shift`: how far it's scrolled, down if it has lines.
 pub struct Edit { pub key: Key, pub text: Vec<u16>, pub at: usize, pub from: usize, pub shift: f32 }
 impl Edit {
     pub fn span(&self) -> (usize, usize) { (self.at.min(self.from), self.at.max(self.from)) }
@@ -59,6 +60,23 @@ impl Edit {
     pub fn step(&self, right: bool) -> usize {
         let low = |i: usize| self.text.get(i).is_some_and(|c| (0xdc00..0xe000).contains(c));
         if right { let n = (self.at + 1).min(self.text.len()); if low(n) { n + 1 } else { n } } else { let n = self.at.saturating_sub(1); if n > 0 && low(n) { n - 1 } else { n } }
+    }
+    pub fn go(&mut self, to: usize, shift: bool) { self.at = to; if !shift { self.from = to } }
+    pub fn text(&self) -> String { String::from_utf16_lossy(&self.text) }
+    /// A key everybody knows from text fields. Whether the text changed, or None if it's another key.
+    pub fn key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> Option<bool> {
+        match k {
+            VK_LEFT => { let t = if self.at != self.from && !shift { self.span().0 } else { self.step(false) }; self.go(t, shift) }
+            VK_RIGHT => { let t = if self.at != self.from && !shift { self.span().1 } else { self.step(true) }; self.go(t, shift) }
+            VK_HOME => self.go(0, shift),
+            VK_END => self.go(self.text.len(), shift),
+            VK_BACK | VK_DELETE => { if self.at == self.from { self.from = self.step(k == VK_DELETE) } self.put(&[]); return Some(true) }
+            VK_A if ctrl => (self.from, self.at) = (0, self.text.len()),
+            VK_C | VK_X if ctrl => { let (a, b) = self.span(); if a != b { crate::win::copy(&String::from_utf16_lossy(&self.text[a..b])); if k == VK_X { self.put(&[]); return Some(true) } } }
+            VK_V if ctrl => if let Some(t) = crate::win::paste() { self.put(&wide(&if self.key == Key::Message { t.replace("\r\n", "\n") } else { t.replace(['\r', '\n'], " ") })); return Some(true) },
+            _ => return None,
+        }
+        Some(false)
     }
 }
 
@@ -184,6 +202,9 @@ impl Draw {
         }
     }
 
+    /// The lines of a message being edited.
+    pub fn lines(&self, e: &Edit, w: f32) -> Result<(IDWriteTextLayout, f32)> { let (t, _, h) = self.text(&e.text(), 16., 400, w, 0)?; Ok((t, h)) }
+
     pub fn light(&self) -> bool { self.bg.iter().sum::<f32>() > 1.5 }
     /// The background of something that lies on top: a little lighter than the page.
     pub fn raised(&self, by: f32) -> [f32; 3] { if self.light() { [1.; 3] } else { self.bg.map(|c| c + by) } }
@@ -256,6 +277,22 @@ impl Draw {
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, r), &brush);
                     } else { rt.FillRoundedRectangle(&round(x, y, i.w, i.h, r), &brush(ink, 0.1)?) },
                     Shape::Entry(now) => if now || on { rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 4.), &brush(ink, if now { 0.12 } else { 0.07 })?) },
+                    Shape::Field(Key::Message) => {
+                        let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 8.);
+                        rt.FillRoundedRectangle(&r, &brush([0.; 3], if light { 0.03 } else { 0.16 })?);
+                        rt.DrawRoundedRectangle(&r, &brush(ink, 0.13)?, 1., None);
+                        if let Some(e) = edit {
+                            let (t, _) = self.lines(e, i.w - 24.)?;
+                            let (tx, ty) = (x + 12., y + 10. - e.shift);
+                            rt.PushAxisAlignedClip(&rect(x + 10., y + 10., i.w - 20., i.h - 20.), D2D1_ANTIALIAS_MODE_ALIASED);
+                            let (a, b) = e.span();
+                            if a != b { for m in ranges(&t, a, b) { rt.FillRectangle(&rect(tx + m.left, ty + m.top, m.width.max(4.), m.height), &brush(blurple, 0.6)?) } }
+                            put(&t, tx, ty, &brush(ink, 1.)?);
+                            let (cx, cy, ch) = caret(&t, e.at);
+                            rt.FillRectangle(&rect(tx + cx, ty + cy + 1., 1.2, ch - 2.), &brush(ink, 1.)?);
+                            rt.PopAxisAlignedClip();
+                        }
+                    }
                     Shape::Select | Shape::Field(_) => {
                         let edit = edit.filter(|e| i.shape == Shape::Field(e.key));
                         let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 8.);
@@ -279,5 +316,28 @@ impl Draw {
             rt.PopAxisAlignedClip();
             Ok(())
         }
+    }
+}
+
+/// Where character n of a text is: left, top, and how high its line is.
+pub fn caret(t: &IDWriteTextLayout, n: usize) -> (f32, f32, f32) {
+    let (mut x, mut y, mut m) = (0., 0., DWRITE_HIT_TEST_METRICS::default());
+    unsafe { let _ = t.HitTestTextPosition(n as u32, false, &mut x, &mut y, &mut m); }
+    (x, m.top, m.height)
+}
+/// The character at a point.
+pub fn nearest(t: &IDWriteTextLayout, x: f32, y: f32) -> usize {
+    let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
+    unsafe { let _ = t.HitTestPoint(x, y, &mut trail, &mut inside, &mut m); }
+    m.textPosition as usize + if trail.as_bool() { m.length as usize } else { 0 }
+}
+/// What a selection covers, line by line.
+fn ranges(t: &IDWriteTextLayout, a: usize, b: usize) -> Vec<DWRITE_HIT_TEST_METRICS> {
+    unsafe {
+        let mut n = 0;
+        let _ = t.HitTestTextRange(a as u32, (b - a) as u32, 0., 0., None, &mut n);
+        let mut v = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
+        if t.HitTestTextRange(a as u32, (b - a) as u32, 0., 0., Some(&mut v), &mut n).is_err() { v.clear() }
+        v
     }
 }

@@ -11,9 +11,11 @@ use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *
 pub const SHOW: u32 = WM_APP + 40;
 
 #[derive(Clone)]
-pub enum Press { Copy(String), Open(String) }
+pub enum Press { Copy(String), Open(String), /// What's in the text field: use it, or go back to the original.
+    Save, Reset }
 #[derive(Clone)]
-pub enum Block { Heading(String), Text(String), Code(String), Fields(Vec<(String, String)>), /// Picture and name.
+pub enum Block { /// The dialog's text field.
+    Input, Heading(String), Text(String), Code(String), Fields(Vec<(String, String)>), /// Picture and name.
     People(Vec<(Option<usize>, String)>),
     /// Picture n across the dialog. / Name, value and a picture before it, three in a row. / Rows of picture, name and username.
     Banner(usize), Info(Vec<(String, String, Option<usize>)>), Users(Vec<(Option<usize>, String, String)>) }
@@ -22,6 +24,8 @@ pub struct Dialog {
     pub title: String, pub width: f32, pub blocks: Vec<Block>, pub buttons: Vec<(String, Press)>, pub pictures: Vec<Picture>,
     /// Only the first picture, without a box around it. / The first picture goes next to the title.
     pub plain: bool, pub badge: bool,
+    /// EditMessages: channel, message, and the text to start with.
+    pub input: Option<(String, String, String)>,
     /// Under the title. / Pages with their names, which come after `blocks`, and the open one.
     pub about: Option<String>, pub tabs: Vec<(String, Vec<Block>)>, pub tab: usize,
 }
@@ -46,7 +50,8 @@ struct Pop {
     body: Layer, foot: Layer, plain: bool, /// The menu grows upwards.
     /// The timer's start, and how wide the name before it is.
     since: u64, name: f32,
-    up: bool, hover: Option<Act>, drag: Option<(f32, f32)>, target: Option<Target>, press: Vec<Press>, dialog: Option<Dialog>,
+    up: bool, hover: Option<Act>, drag: Option<(f32, f32)>, target: Option<Target>, press: Vec<Press>, dialog: Option<Dialog>, /// The text field, and whether text is being selected with the mouse.
+    edit: Option<Edit>, pick: bool,
     /// Where Discord's menu shows its colour.
     probe: (i32, i32),
 }
@@ -141,7 +146,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
         let rt = d.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: dpi, dpiY: dpi, ..Default::default() })?;
         let mut o = RECT::default();
         GetWindowRect(owner, &mut o)?;
-        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., hover: None, drag: None, target: None, press: vec![], dialog: None, probe: (0, 0) })
+        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0) })
     }
 }
 /// Puts it on the screen, instead of any other of its kind.
@@ -154,7 +159,7 @@ fn present(p: Pop) -> Result<()> {
         // Discord's menu fades in; its colour is only right once that's over.
         if p.kind == Kind::Menu { SetTimer(Some(p.hwnd), 1, 180, None); }
         if p.kind == Kind::Toast { SetTimer(Some(p.hwnd), 1, 3000, None); }
-        if p.kind == Kind::Dialog && std::env::var_os("CUTECORD_SANDBOX").is_none() { let _ = SetForegroundWindow(p.hwnd); }
+        if p.kind == Kind::Dialog && std::env::var_os("CUTECORD_SANDBOX").is_none() { let _ = SetForegroundWindow(p.hwnd); if p.edit.is_some() { let _ = SetFocus(Some(p.hwnd)); } }
     }
     POPS.with(|l| l.borrow_mut().push(p));
     Ok(())
@@ -273,6 +278,9 @@ fn toast(app: &Arc<App>, owner: HWND, t: &str, icon: &str) -> Result<()> {
     present(p)
 }
 
+/// How high the text field is.
+const INPUT: f32 = 164.;
+
 fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
     let keep = (!c.tabs.is_empty()).then(|| c.clone());
     let mut d = drawing(app, owner)?;
@@ -315,6 +323,7 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
         if !c.tabs.is_empty() { it.push(item(Shape::Line, None, None, x, y + 32., cw, 1.)); y += 32. + 17. }
         for b in c.blocks.iter().chain(c.tabs.get(c.tab).into_iter().flat_map(|t| &t.1)) {
             match b {
+                Block::Input => { it.push(item(Shape::Field(Key::Message), Some(Act::Edit(Key::Message)), None, x, y, cw, INPUT)); y += INPUT + 24. }
                 Block::Heading(t) => { let (l, _, h) = d.text(t, 16., 600, cw, 0)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h)); y += h + 8. }
                 Block::Text(t) => { let (l, _, h) = d.text(t, 14., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Muted), None, Some(l), x, y, cw, h)); y += h + 20. }
                 Block::Code(t) => { let (l, h) = d.code(t, cw - 24.)?; it.push(item(Shape::Code, None, None, x, y, cw, h + 20.)); it.push(item(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 10., cw - 24., h)); y += h + 40. }
@@ -382,12 +391,19 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
     d.set_pictures(c.pictures);
     let mut p = open(app, owner, Kind::Dialog, a, d)?;
     p.dialog = keep;
+    if let Some((channel, id, text)) = c.input {
+        let text = wide(&text);
+        p.edit = Some(Edit { key: Key::Message, at: text.len(), from: text.len(), text, shift: 0. });
+        p.target = Some(Target::Message { channel, id });
+    }
     (p.body, p.foot, p.plain, p.press) = (body, foot, c.plain, c.buttons.into_iter().map(|b| b.1).collect());
+    p.reveal();
     present(p)
 }
 
 /// What a message leads to once the window isn't in use anymore.
-enum After { Handled, Close, Run(Do, Target), Again(Dialog) }
+enum After { Handled, Close, Run(Do, Target), Again(Dialog), /// EditMessages: the new text, or none for the original.
+    Write(Target, Option<String>) }
 
 impl Pop {
     /// The timer's text for now. It goes behind the channel's name, or over its end if there's no room.
@@ -399,6 +415,45 @@ impl Pop {
         self.up = x < self.name;
         self.body = Layer { items: vec![item(Shape::Text(Ink::Muted), None, Some(t), x, (h - th) / 2., tw, th)], height: h, scroll: 0., x: 0., y: 0., w, view: h };
         Ok(())
+    }
+    /// The text field: where it is, and its text as it's drawn.
+    fn field(&self) -> Option<(f32, f32, f32, windows::Win32::Graphics::DirectWrite::IDWriteTextLayout, f32)> {
+        let i = self.body.items.iter().find(|i| i.shape == Shape::Field(Key::Message))?;
+        let (t, h) = self.d.lines(self.edit.as_ref()?, i.w - 24.).ok()?;
+        Some((self.body.x + i.x + 12., self.body.y + i.y + 10. - self.body.scroll, i.h - 20., t, h))
+    }
+    /// Scrolls the text field to the cursor.
+    fn reveal(&mut self) {
+        let Some((.., view, t, h)) = self.field() else { return };
+        let e = self.edit.as_mut().unwrap();
+        let (_, y, line) = caret(&t, e.at);
+        e.shift = e.shift.clamp((y + line - view).max(0.), y.max(0.)).min((h.max(y + line) - view).max(0.));
+    }
+    /// Puts the cursor where the mouse is.
+    fn point(&mut self, x: f32, y: f32, select: bool) {
+        let Some((left, top, _, t, _)) = self.field() else { return };
+        let e = self.edit.as_mut().unwrap();
+        let to = nearest(&t, x - left, y - top + e.shift).min(e.text.len());
+        e.go(to, select);
+        self.reveal();
+    }
+    fn save(&self) -> Option<After> { Some(After::Write(self.target.clone()?, Some(self.edit.as_ref()?.text()))) }
+    fn key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> Option<After> {
+        if k == VK_RETURN && !shift { return self.save() }
+        let t = self.field()?.3;
+        let e = self.edit.as_mut()?;
+        let (x, y, line) = caret(&t, e.at);
+        match k {
+            VK_RETURN => e.put(&[10]),
+            VK_UP => { let to = if y < 1. { 0 } else { nearest(&t, x, y - line / 2.) }; e.go(to, shift) }
+            VK_DOWN => { let to = nearest(&t, x, y + line * 1.5).min(e.text.len()); e.go(to, shift) }
+            VK_HOME if !ctrl => { let to = nearest(&t, 0., y + line / 2.); e.go(to, shift) }
+            VK_END if !ctrl => { let to = nearest(&t, 1e5, y + line / 2.).min(e.text.len()); e.go(to, shift) }
+            _ => { e.key(k, ctrl, shift)?; }
+        }
+        self.reveal();
+        let _ = self.draw();
+        Some(After::Handled)
     }
     fn draw(&self) -> Result<()> {
         unsafe {
@@ -430,7 +485,7 @@ impl Pop {
                     }
                 }
             }
-            self.d.layer(rt, &self.body, self.hover, None)?;
+            self.d.layer(rt, &self.body, self.hover, self.edit.as_ref())?;
             self.d.layer(rt, &self.foot, self.hover, None)?;
             rt.EndDraw(None, None)?;
             let (size, zero) = (SIZE { cx: self.w, cy: self.h }, POINT::default());
@@ -445,39 +500,60 @@ impl Pop {
         let (x, y) = ((lp.0 & 0xffff) as i16 as f32 / self.d.scale, (lp.0 >> 16 & 0xffff) as i16 as f32 / self.d.scale);
         let l = &mut self.body;
         match m {
+            WM_MOUSEMOVE if self.pick => self.point(x, y, true),
             WM_MOUSEMOVE => if let Some((y0, s0)) = self.drag {
                 if let Some((_, h)) = l.thumb() { l.scroll = (s0 + (y - y0) * l.end() / (l.view - 8. - h).max(1.)).clamp(0., l.end()) }
             } else {
                 let h = self.hit(x, y);
                 unsafe {
-                    SetCursor(LoadCursorW(None, if h.is_some() { IDC_HAND } else { IDC_ARROW }).ok());
+                    SetCursor(LoadCursorW(None, if matches!(h, Some(Act::Edit(_))) { IDC_IBEAM } else if h.is_some() { IDC_HAND } else { IDC_ARROW }).ok());
                     let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 });
                 }
                 if h == self.hover { return Some(After::Handled) }
                 self.hover = h;
             },
             WM_MOUSELEAVE => self.hover = None,
+            WM_MOUSEWHEEL if matches!(self.hover, Some(Act::Edit(_))) => if let Some((.., view, _, h)) = self.field() {
+                let e = self.edit.as_mut().unwrap();
+                e.shift = (e.shift - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 60.).clamp(0., (h - view).max(0.));
+            },
+            WM_CHAR => { let c = wp.0 as u16; let e = self.edit.as_mut()?; if c >= 32 && c != 127 { e.put(&[c]); self.reveal() } }
             WM_MOUSEWHEEL => l.scroll = (l.scroll - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 100.).clamp(0., l.end()),
             WM_LBUTTONDOWN => {
                 if l.thumb().is_some() && x > l.x + l.w - 16. && x <= l.x + l.w && y >= l.y && y <= l.y + l.view { self.drag = Some((y, l.scroll)); unsafe { SetCapture(self.hwnd); } }
+                else if self.edit.is_some() {
+                    if std::env::var_os("CUTECORD_SANDBOX").is_none() { unsafe { let _ = SetForegroundWindow(self.hwnd); let _ = SetFocus(Some(self.hwnd)); } }
+                    if !matches!(self.hit(x, y), Some(Act::Edit(_))) { return Some(After::Handled) }
+                    self.pick = true;
+                    unsafe { SetCapture(self.hwnd); }
+                    self.point(x, y, wp.0 & 4 != 0);
+                    let _ = self.draw();
+                }
                 return Some(After::Handled);
             }
             WM_LBUTTONUP => {
-                if self.drag.take().is_some() { unsafe { let _ = ReleaseCapture(); } return Some(After::Handled) }
+                if self.drag.take().is_some() || std::mem::take(&mut self.pick) { unsafe { let _ = ReleaseCapture(); } return Some(After::Handled) }
                 let whole = self.body.view + self.foot.view;
                 return Some(match self.hit(x, y) {
                     Some(Act::Tool(d)) => After::Run(d, self.target.clone()?),
                     Some(Act::Press(n)) => match self.press.get(n)? {
                         Press::Copy(t) => { crate::win::copy(t); send(&self.app, Show::Toast("Copied to clipboard!".into())); After::Handled }
                         Press::Open(u) => { crate::win::open(u); After::Handled }
+                        Press::Save => self.save()?,
+                        Press::Reset => After::Write(self.target.clone()?, None),
                     },
                     Some(Act::Tab(n)) => { let mut d = self.dialog.take()?; if n == d.tab { self.dialog = Some(d); After::Handled } else { d.tab = n; After::Again(d) } }
+                    Some(Act::Edit(_)) => After::Handled,
                     Some(_) => After::Close,
                     None if self.kind == Kind::Dialog && (x < self.body.x || x > self.body.x + self.body.w || y < self.body.y || y > self.body.y + whole) => After::Close,
                     None => After::Handled,
                 });
             }
             WM_KEYDOWN if VIRTUAL_KEY(wp.0 as u16) == VK_ESCAPE => return Some(After::Close),
+            WM_KEYDOWN if self.edit.is_some() => {
+                let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 };
+                return self.key(VIRTUAL_KEY(wp.0 as u16), down(VK_CONTROL), down(VK_SHIFT));
+            }
             WM_TIMER if self.kind == Kind::Timer => { let _ = self.tick(); }
             WM_TIMER if self.kind == Kind::Menu => { unsafe { let _ = KillTimer(Some(self.hwnd), 1); } self.d.bg = menu_colour(self.owner, self.probe) }
             WM_TIMER => return Some(After::Close),
@@ -500,6 +576,7 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         None => return unsafe { DefWindowProcW(h, m, w, l) },
         Some((_, _, _, After::Handled)) => {}
         Some((k, _, _, After::Close)) => close(k),
+        Some((k, _, app, After::Write(t, text))) => { close(k); if let Target::Message { channel, id } = t { app.fake_message(&channel, &id, text) } }
         Some((_, owner, app, After::Again(d))) => if let Err(e) = dialog(&app, owner, d) { eprintln!("showing something failed: {e}") },
         Some((k, owner, app, After::Run(d, t))) => {
             close(k);
@@ -524,5 +601,62 @@ mod tests {
         let (room, r) = (RECT { left: 0, top: 0, right: 1000, bottom: 800 }, |top, bottom| RECT { left: 100, top, right: 300, bottom });
         assert_eq!(place(r(100, 300), 60, 9, room), RECT { left: 100, top: 291, right: 300, bottom: 351 });
         assert_eq!(place(r(10, 795), 60, 9, room), RECT { left: 299, top: 735, right: 499, bottom: 795 });
+    }
+    /// Types into the message editor and draws it off-screen, without Discord: `CUTECORD_TEST_SHOTS=folder cargo test editor`.
+    #[test]
+    fn message_editor() {
+        let Some(out) = std::env::var_os("CUTECORD_TEST_SHOTS") else { return };
+        // Never takes the keyboard.
+        unsafe { std::env::set_var("CUTECORD_SANDBOX", "1") };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let app = crate::proxy::App::new(Default::default(), 1).unwrap();
+        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) { *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect() }
+        app.st().cache_message(&serde_json::json!({ "id": "5", "channel_id": "9", "content": "first line\nthe second one", "author": { "id": "2" } }));
+        let t = Target::Message { channel: "9".into(), id: "5".into() };
+        assert_eq!(tools::entries(&app, &t), [Do::Raw, Do::Edit]);
+        app.st().faked.insert("5".into(), "first line\nthe second one".into());
+        let Show::Dialog(d) = rt.block_on(tools::run(&app, Do::Edit, &t)) else { panic!() };
+        unsafe {
+            let owner = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 900, 600, None, None, None, None).unwrap();
+            dialog(&app, owner, d).unwrap();
+            let mut p = POPS.with(|p| p.borrow_mut().pop()).unwrap();
+            let shot = |p: &mut Pop, name: &str| {
+                p.draw().unwrap();
+                let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: p.w, biHeight: -p.h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+                let mut px = vec![0u8; (p.w * p.h * 4) as usize];
+                GetDIBits(p.dc, p.bmp, 0, p.h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+                assert!(px.chunks(4).any(|c| c[0] > 200));
+                std::fs::write(std::path::Path::new(&out).join(format!("{name}_{}x{}.bgra", p.w, p.h)), px).unwrap();
+            };
+            let at = |p: &Pop| p.edit.as_ref().unwrap().at;
+            let text = |p: &Pop| p.edit.as_ref().unwrap().text();
+            assert_eq!(at(&p), 25);
+            for (k, ctrl, want) in [(VK_HOME, false, 11), (VK_UP, false, 0), (VK_END, false, 10), (VK_DOWN, false, 0), (VK_END, true, 25), (VK_UP, false, 0), (VK_HOME, true, 0), (VK_UP, false, 0), (VK_DOWN, false, 11)] {
+                p.key(k, ctrl, false);
+                if want > 0 || k == VK_HOME { assert_eq!(at(&p), want, "{k:?}") }
+            }
+            p.key(VK_END, false, true);
+            shot(&mut p, "editor");
+            for c in wide("third") { p.event(WM_CHAR, WPARAM(c as usize), LPARAM(0)); }
+            assert_eq!(text(&p), "first line\nthird");
+            for n in 0..12 { p.key(VK_RETURN, false, true); for c in wide(&format!("line {n}")) { p.event(WM_CHAR, WPARAM(c as usize), LPARAM(0)); } }
+            assert!(p.edit.as_ref().unwrap().shift > 50.);
+            // A click on the last visible line.
+            let (left, top, view, ..) = p.field().unwrap();
+            p.point(left + 1., top + view - 5., false);
+            assert!(text(&p)[..at(&p)].ends_with("line 10\n") || text(&p)[..at(&p)].ends_with("line 11\n") || text(&p)[at(&p)..].starts_with("line 1"), "{:?}", &text(&p)[at(&p)..]);
+            shot(&mut p, "editor_long");
+            let Some(After::Write(Target::Message { id, .. }, Some(new))) = p.key(VK_RETURN, false, false) else { panic!() };
+            assert!(id == "5" && new.starts_with("first line\nthird\nline 0\n") && new.ends_with("line 11"));
+            app.fake_message("9", "5", Some(new.clone()));
+            assert_eq!(app.st().faked["5"], new);
+            // The original again is no edit at all.
+            app.fake_message("9", "5", Some("first line\nthe second one".into()));
+            assert!(app.st().faked.is_empty());
+            let _ = DestroyWindow(p.hwnd);
+            drop(p);
+            let _ = DestroyWindow(owner);
+        }
     }
 }

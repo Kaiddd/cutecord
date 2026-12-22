@@ -195,6 +195,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         install::settle(&root);
         eprintln!("Discord exited: {code}");
         safe::ended(&exe, code);
+        app.st().faked.clear();
         args.clear();
         if again { last(&mut args); continue }
         // Discord was already open, and this one only told it what to do.
