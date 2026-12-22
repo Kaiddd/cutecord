@@ -58,14 +58,13 @@ pub struct Guild {
     pub my_roles: Vec<String>,
     pub members: u64,
     pub online: u64,
+    /// Online members in the member list on screen.
+    pub listed: Option<u64>,
     pub emojis: usize,
     pub stickers: usize,
 }
 
 impl Guild {
-    /// The server-info channel's id: the server's own id, nudged so it's unique and still a snowflake.
-    pub fn info_channel(guild_id: &str) -> String { (guild_id.parse::<u64>().unwrap_or(0) + 7).to_string() }
-
     pub fn permissions(&self, guild_id: &str, me: &str, ch: &Value) -> u64 {
         if self.owner_id == me { return u64::MAX }
         let role = |id: &str| bits(self.roles.get(id).and_then(|r| r.get("permissions")));
@@ -101,6 +100,8 @@ pub struct State {
     pub joined: Option<u64>,
     /// The channel on screen, as far as known.
     pub open: Option<String>,
+    /// The server whose member list the client asked for last.
+    pub subscribed: Option<String>,
     pub presences: HashMap<(String, String), Value>,
     pub emojis: HashMap<String, String>,
     pub messages: HashMap<String, Cached>,

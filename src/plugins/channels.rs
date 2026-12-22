@@ -1,4 +1,4 @@
-//! ShowHiddenChannels, MemberCount / ServerInfo, TypingIndicator, ForceOwnerCrown, ShowHiddenThings.
+//! ShowHiddenChannels, MemberCount, TypingIndicator, ForceOwnerCrown, ShowHiddenThings.
 use crate::{settings::Settings, state::*};
 use serde_json::{json, Value};
 
@@ -36,16 +36,12 @@ fn compact(n: u64) -> String {
     s.as_bytes().rchunks(3).rev().map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(",")
 }
 
-pub fn info_channel(guild_id: &str, st: &State) -> Option<Value> {
-    let g = st.guilds.get(guild_id)?;
-    if g.members == 0 { return None }
-    let online = if g.online > 0 { format!(" · 🟢 {}", compact(g.online)) } else { String::new() };
-    Some(json!({
-        // A locked voice channel: unlike a text channel, Discord never opens it by itself when you enter the server.
-        "id": Guild::info_channel(guild_id), "guild_id": guild_id, "type": 2, "name": format!("👥 {}{online}", compact(g.members)), "position": 0,
-        "bitrate": 64000, "user_limit": 0, "rtc_region": null, "parent_id": null, "last_message_id": null, "nsfw": false, "flags": 0, "rate_limit_per_user": 0,
-        "permission_overwrites": [{ "id": st.me, "type": 1, "allow": (VIEW_CHANNEL | HISTORY).to_string(), "deny": WRITE.to_string() }],
-    }))
+/// MemberCount: online ("?" if Discord hasn't said), all members, and how many are in voice channels this account can see.
+pub fn counts(guild_id: &str, st: &State) -> Option<[String; 3]> {
+    let g = st.guilds.get(guild_id).filter(|g| g.members > 0)?;
+    let voice = st.voice.values().filter(|c| g.channels.get(*c).is_some_and(|c| g.permissions(guild_id, &st.me, c) & VIEW_CHANNEL != 0)).count();
+    let online = g.listed.or(Some(g.online).filter(|n| *n > 0)).map_or("?".into(), compact);
+    Some([online, compact(g.members), if voice > 0 { compact(voice as u64) } else { String::new() }])
 }
 
 /// Rewrites a guild's channel list in READY and GUILD_CREATE. The guild must already be noted.
@@ -53,7 +49,6 @@ pub fn guild(g: &mut Value, s: &Settings, st: &mut State) {
     let Some(id) = g.s("id").map(str::to_string) else { return };
     let Some(list) = g.get_mut("channels").and_then(Value::as_array_mut) else { return };
     for c in list.iter_mut() { *c = view(c, &id, s, st) }
-    if s.plugins.member_count { if let Some(mut i) = info_channel(&id, st) { i.as_object_mut().unwrap().remove("guild_id"); list.push(i) } }
 }
 
 /// CHANNEL_UPDATE events for every channel whose visibility changed with the account's roles.
@@ -98,13 +93,13 @@ pub fn typing_expire(s: &Settings, st: &mut State) -> Vec<Value> {
 }
 
 /// GUILD_MEMBER_LIST_UPDATE: counts, the owner's crown, and timeouts.
-pub fn member_list(d: &mut Value, s: &Settings, st: &mut State) -> Option<Value> {
-    let gid = d.s("guild_id")?.to_string();
-    let g = st.guilds.get_mut(&gid)?;
-    let old = (g.members, g.online);
+pub fn member_list(d: &mut Value, s: &Settings, st: &mut State) {
+    let Some(g) = d.s("guild_id").and_then(|g| st.guilds.get_mut(g)) else { return };
     if let Some(n) = d["member_count"].as_u64() { g.members = n }
     if let Some(n) = d["online_count"].as_u64() { g.online = n }
-    let changed = old != (g.members, g.online);
+    // How many of them can see the open channel.
+    let groups = d.list("groups");
+    if !groups.is_empty() { g.listed = Some(groups.iter().filter(|g| g.s("id") != Some("offline")).filter_map(|g| g["count"].as_u64()).sum()) }
     let owner = g.owner_id.clone();
     fn members(v: &mut Value, f: &mut dyn FnMut(&mut Value)) {
         match v {
@@ -125,12 +120,10 @@ pub fn member_list(d: &mut Value, s: &Settings, st: &mut State) -> Option<Value>
             m["nick"] = (name + &marks).into();
         });
     }
-    (changed && s.plugins.member_count).then(|| info_channel(&gid, st)).flatten().map(|c| json!({ "op": 0, "t": "CHANNEL_UPDATE", "d": c }))
 }
 
-/// The messages of a channel that only cutecord can fill: hidden channels and the server-info channel.
+/// The messages of a hidden channel: what Discord told about it.
 pub fn local_history(channel: &str, s: &Settings, st: &mut State) -> Option<Value> {
-    if let Some(gid) = info_guild(channel, st) { let m = server_info(&gid, channel, st)?; return Some(json!([backdate(m, channel)])) }
     if !s.plugins.show_hidden_channels || !st.hidden.contains(channel) { return None }
     let gid = st.channel_guild.get(channel)?;
     let g = st.guilds.get(gid)?;
@@ -161,36 +154,9 @@ fn backdate(mut m: Value, channel: &str) -> Value {
 
 fn field(name: &str, value: String) -> Value { json!({ "name": name, "value": value, "inline": true }) }
 
-pub fn info_guild(channel: &str, st: &State) -> Option<String> {
-    let g = channel.parse::<u64>().ok()?.checked_sub(7)?.to_string();
-    st.guilds.contains_key(&g).then_some(g)
-}
-
-pub fn server_info(gid: &str, channel: &str, st: &mut State) -> Option<Value> {
-    let g = st.guilds.get(gid)?;
-    let count = |t: &[u64]| g.channels.values().filter(|c| c["type"].as_u64().is_some_and(|x| t.contains(&x))).count();
-    let hidden = g.channels.keys().filter(|c| st.hidden.contains(*c)).count();
-    let img = |kind: &str, h: &Option<String>| h.as_ref().map(|h| format!("https://cdn.discordapp.com/{kind}/{gid}/{h}.{}?size=4096", if h.starts_with("a_") { "gif" } else { "png" }));
-    let (icon, banner, splash) = (img("icons", &g.icon), img("banners", &g.banner), img("splashes", &g.splash));
-    let mut f = vec![
-        field("Owner", format!("<@{}>", g.owner_id)), field("Created", format!("<t:{}:D>", snowflake_secs(gid))),
-        field("Members", if g.online > 0 { format!("{} ({} online)", compact(g.members), compact(g.online)) } else { compact(g.members) }),
-        field("Channels", format!("{} text, {} voice, {} forum, {hidden} hidden", count(&[0, 5]), count(&[2, 13]), count(&[15, 16]))),
-        field("Roles", g.roles.len().to_string()), field("Boosts", g.boosts.to_string()), field("Emoji and stickers", format!("{} / {}", g.emojis, g.stickers)),
-    ];
-    let links: Vec<String> = [("Icon", &icon), ("Banner", &banner), ("Splash", &splash)].iter().filter_map(|(n, u)| Some(format!("[{n}]({})", (*u).as_ref()?))).collect();
-    if !links.is_empty() { f.push(field("Images", links.join(" · "))) }
-    if !g.features.is_empty() { f.push(json!({ "name": "Features", "value": g.features.join(", ").to_lowercase().replace('_', " ").chars().take(1000).collect::<String>(), "inline": false })) }
-    let mut e = json!({ "type": "rich", "title": g.name, "color": 0xf5a9b8, "fields": f, "footer": { "text": format!("Server ID {gid}") } });
-    if let Some(i) = icon { e["thumbnail"] = json!({ "url": i, "proxy_url": i, "width": 256, "height": 256 }) }
-    let m = local_message(channel, "", json!({ "embeds": [e] }));
-    st.local.insert(m.s("id")?.into(), channel.into());
-    Some(m)
-}
-
 /// Lazy-load requests must not name channels Discord knows the account can't open.
 pub fn strip_hidden(d: &mut Value, st: &State) {
-    let drop = |id: &str| st.hidden.contains(id) || info_guild(id, st).is_some();
+    let drop = |id: &str| st.hidden.contains(id);
     match d {
         Value::Object(o) => for (k, v) in o.iter_mut() {
             if k == "channels" { if let Some(c) = v.as_object_mut() { c.retain(|id, _| !drop(id)); continue } }
@@ -221,14 +187,13 @@ mod tests {
         let (s, mut st, mut g) = setup();
         guild(&mut g, &s, &mut st);
         let c = g["channels"].as_array().unwrap();
-        assert_eq!(c.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["open", "🔒staff", "cat", "👥 12,345"]);
+        assert_eq!(c.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["open", "🔒staff", "cat"]);
         // What the client computes from the result: visible, but read-only.
         let p = st.guilds[G].permissions(G, "5", &c[1]);
         assert!(p & VIEW_CHANNEL != 0 && p & (1 << 11) == 0 && c[1]["last_message_id"].is_null());
         let m = local_history("175928847299117200", &s, &mut st).unwrap();
         assert!(m[0]["embeds"][0]["fields"].to_string().contains("<@&2>"));
         assert!(local_history("175928847299117100", &s, &mut st).is_none());
-        assert!(local_history(&Guild::info_channel(G), &s, &mut st).unwrap()[0]["embeds"][0]["fields"].to_string().contains("1 hidden"));
     }
     #[test]
     fn gaining_a_role_reveals_the_channel() {
@@ -253,17 +218,20 @@ mod tests {
     fn requests_never_mention_hidden_channels() {
         let (s, mut st, mut g) = setup();
         guild(&mut g, &s, &mut st);
-        let mut d = json!({ "subscriptions": { G: { "channels": { "175928847299117200": [[0, 99]], "175928847299117100": [[0, 99]], "175928847299117070": [[0, 99]] } } } });
+        let mut d = json!({ "subscriptions": { G: { "channels": { "175928847299117200": [[0, 99]], "175928847299117100": [[0, 99]] } } } });
         strip_hidden(&mut d, &st);
         assert_eq!(d["subscriptions"][G]["channels"].as_object().unwrap().keys().collect::<Vec<_>>(), ["175928847299117100"]);
     }
     #[test]
     fn member_list_counts_and_marks() {
         let (s, mut st, _) = setup();
-        let mut d = json!({ "guild_id": G, "member_count": 20, "online_count": 4, "ops": [{ "op": "SYNC", "items": [{ "group": { "id": "online" } }, { "member": { "user": { "id": "9", "username": "own" }, "nick": null } }, { "member": { "user": { "id": "3", "username": "x" }, "nick": "N", "communication_disabled_until": "2999-01-01" } }] }] });
-        assert_eq!(member_list(&mut d, &s, &mut st).unwrap()["d"]["name"], "👥 20 · 🟢 4");
+        let mut d = json!({ "guild_id": G, "member_count": 20000, "online_count": 4, "groups": [{ "id": "2", "count": 1 }, { "id": "online", "count": 1 }, { "id": "offline", "count": 7 }], "ops": [{ "op": "SYNC", "items": [{ "group": { "id": "online" } }, { "member": { "user": { "id": "9", "username": "own" }, "nick": null } }, { "member": { "user": { "id": "3", "username": "x" }, "nick": "N", "communication_disabled_until": "2999-01-01" } }] }] });
+        assert_eq!(counts(G, &st).unwrap(), ["?", "12,345", ""]);
+        member_list(&mut d, &s, &mut st);
+        // Only voice channels the account can see count.
+        for (u, c) in [("7", "175928847299117100"), ("8", "175928847299117200")] { st.voice.insert(u.into(), c.into()); }
+        assert_eq!(counts(G, &st).unwrap(), ["2", "20,000", "1"]);
         assert_eq!(d["ops"][0]["items"][1]["member"]["nick"], "own 👑");
         assert_eq!(d["ops"][0]["items"][2]["member"]["nick"], "N ⏳");
-        assert!(member_list(&mut d.clone(), &s, &mut st).is_none());
     }
 }

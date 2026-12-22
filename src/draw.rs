@@ -32,7 +32,9 @@ pub enum Ink { Text, Muted, Link }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Shape { Text(Ink), Card, Warning, Chip, Line, Switch(bool), Button(bool), Icon, Field(Key), Code,
     /// Picture n, with rounded corners.
-    Image(usize, f32), Select, Entry(bool) }
+    Image(usize, f32), Select, Entry(bool),
+    /// MemberCount's: a dot, a ring, a microphone, and text, each in its colour.
+    Dot([f32; 3]), Ring([f32; 3]), Mic([f32; 3]), Tint([f32; 3]) }
 pub struct Item { pub shape: Shape, pub act: Option<Act>, pub layout: Option<IDWriteTextLayout>, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub dim: bool }
 impl Item { pub fn has(&self, x: f32, y: f32) -> bool { x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h } }
 
@@ -74,6 +76,9 @@ fn fonts(dw: &IDWriteFactory, files: &[Vec<u8>]) -> Result<IDWriteFontCollection
         Ok(f.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()?)
     }
 }
+
+/// Vencord's voice icon, in a box of 32.
+const MIC: &str = "M15.6668 3C14.2523 3 12.8958 3.5619 11.8956 4.5621C10.8954 5.56229 10.3335 6.91884 10.3335 8.33333V13.6666C10.3335 15.0811 10.8954 16.4378 11.8956 17.438C12.8958 18.4381 14.2523 19 15.6668 19C17.0813 19 18.4378 18.4381 19.438 17.438C20.4382 16.4378 21.0001 15.0811 21.0001 13.6666V8.33333C21.0001 6.91884 20.4382 5.56229 19.438 4.5621C18.4378 3.5619 17.0813 3 15.6668 3Z M7.66667 13.6666C7.66667 13.313 7.52619 12.9739 7.27614 12.7238C7.02609 12.4738 6.68695 12.3333 6.33333 12.3333C5.97971 12.3333 5.64057 12.4738 5.39052 12.7238C5.14047 12.9739 5 13.313 5 13.6666C4.99911 16.2653 5.94692 18.7749 7.66545 20.7243C9.38399 22.6736 11.7551 23.9285 14.3334 24.2533V27H11.6667C11.3131 27 10.9739 27.1404 10.7239 27.3905C10.4738 27.6405 10.3334 27.9797 10.3334 28.3333C10.3334 28.6869 10.4738 29.0261 10.7239 29.2761C10.9739 29.5262 11.3131 29.6666 11.6667 29.6666H19.6667C20.0203 29.6666 20.3595 29.5262 20.6095 29.2761C20.8596 29.0261 21 28.6869 21 28.3333C21 27.9797 20.8596 27.6405 20.6095 27.3905C20.3595 27.1404 20.0203 27 19.6667 27H17V24.2533C19.5783 23.9285 21.9494 22.6736 23.6679 20.7243C25.3864 18.7749 26.3343 16.2653 26.3334 13.6666C26.3334 13.313 26.1929 12.9739 25.9428 12.7238C25.6928 12.4738 25.3536 12.3333 25 12.3333C24.6464 12.3333 24.3073 12.4738 24.0572 12.7238C23.8072 12.9739 23.6667 13.313 23.6667 13.6666C23.6667 15.7884 22.8238 17.8232 21.3235 19.3235C19.8233 20.8238 17.7884 21.6666 15.6667 21.6666C13.545 21.6666 11.5101 20.8238 10.0098 19.3235C8.50952 17.8232 7.66667 15.7884 7.66667 13.6666Z";
 
 /// A decoded picture: size, and premultiplied BGRA.
 #[derive(Clone)]
@@ -150,6 +155,31 @@ impl Draw {
         }
     }
 
+    /// An SVG path made of absolute M, L, H, V, C and Z.
+    fn outline(&self, path: &str) -> Result<ID2D1PathGeometry> {
+        unsafe {
+            let g = self.d2.CreatePathGeometry()?;
+            let s = g.Open()?;
+            s.SetFillMode(D2D1_FILL_MODE_WINDING);
+            let (mut at, mut open) = (Vector2 { X: 0., Y: 0. }, false);
+            for part in path.split_inclusive(|c: char| c.is_ascii_alphabetic()).scan(' ', |cmd, p| { let now = *cmd; let next = p.chars().last()?; *cmd = next; Some((now, p.trim_end_matches(|c: char| c.is_ascii_alphabetic()))) }).chain([('Z', "")]) {
+                let n: Vec<f32> = part.1.split([' ', ',']).filter_map(|x| x.parse().ok()).collect();
+                let p = |i: usize| Vector2 { X: n[i], Y: n[i + 1] };
+                match (part.0, n.len()) {
+                    ('M', 2) => { at = p(0); s.BeginFigure(at, D2D1_FIGURE_BEGIN_FILLED); open = true }
+                    ('L', 2) => { at = p(0); s.AddLine(at) }
+                    ('H', 1) => { at.X = n[0]; s.AddLine(at) }
+                    ('V', 1) => { at.Y = n[0]; s.AddLine(at) }
+                    ('C', 6) => { at = p(4); s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(0), point2: p(2), point3: at }) }
+                    ('Z', _) if std::mem::take(&mut open) => s.EndFigure(D2D1_FIGURE_END_CLOSED),
+                    _ => {}
+                }
+            }
+            s.Close()?;
+            Ok(g)
+        }
+    }
+
     pub fn light(&self) -> bool { self.bg.iter().sum::<f32>() > 1.5 }
     /// The background of something that lies on top: a little lighter than the page.
     pub fn raised(&self, by: f32) -> [f32; 3] { if self.light() { [1.; 3] } else { self.bg.map(|c| c + by) } }
@@ -198,6 +228,18 @@ impl Draw {
                         let r = i.h / 2.;
                         rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: if v { x + i.w - r } else { x + r }, Y: y + r }, radiusX: r - 3., radiusY: r - 3. }, &brush([1.; 3], 1.)?);
                     }
+                    Shape::Dot(c) => rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + i.w / 2., Y: y + i.h / 2. }, radiusX: i.w / 3., radiusY: i.h / 3. }, &brush(c, 1.)?),
+                    Shape::Ring(c) => rt.DrawEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + i.w / 2., Y: y + i.h / 2. }, radiusX: i.w / 3., radiusY: i.h / 3. }, &brush(c, 1.)?, i.w / 6., None),
+                    Shape::Mic(c) => {
+                        let g = self.outline(MIC)?;
+                        let mut old = Matrix3x2::default();
+                        rt.GetTransform(&mut old);
+                        let k = i.w / 32.;
+                        rt.SetTransform(&Matrix3x2 { M11: k, M12: 0., M21: 0., M22: k, M31: x, M32: y });
+                        rt.FillGeometry(&g, &brush(c, 1.)?, None);
+                        rt.SetTransform(&old);
+                    }
+                    Shape::Tint(c) => if let Some(t) = &i.layout { put(t, x, y, &brush(c, 1.)?) },
                     Shape::Code => rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 6.), &brush([0.; 3], if light { 0.05 } else { 0.22 })?),
                     Shape::Image(n, r) => if let Some(b) = self.bitmap(rt, n) {
                         let s = b.GetSize();

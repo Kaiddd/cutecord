@@ -23,7 +23,9 @@ pub struct Dialog {
 pub struct Menu { pub at: RECT, pub icons: bool, pub target: Target, pub entries: Vec<Do> }
 pub enum Show { Menu(Menu), NoMenu, Dialog(Dialog), Toast(String), /// A toast about something that didn't work.
     Sorry(String), Nothing, /// How long this account has been in the voice channel, next to its name (`at`: that line, up to the buttons).
-    Timer { at: RECT, name: String, since: u64 }, NoTimer }
+    Timer { at: RECT, name: String, since: u64 }, NoTimer,
+    /// MemberCount's line on top of the member list: online, all, in voice (empty: not shown).
+    Count { at: RECT, n: [String; 3] }, NoCount }
 
 /// Shows something from any thread.
 pub fn send(app: &App, s: Show) {
@@ -32,7 +34,7 @@ pub fn send(app: &App, s: Show) {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Menu, Dialog, Toast, Timer }
+enum Kind { Menu, Dialog, Toast, Timer, Count }
 struct Pop {
     app: Arc<App>, kind: Kind, hwnd: HWND, owner: HWND, d: Draw, rt: ID2D1DCRenderTarget, dc: HDC, bmp: HBITMAP, old: HGDIOBJ, w: i32, h: i32, offset: (i32, i32),
     body: Layer, foot: Layer, plain: bool, /// The menu grows upwards.
@@ -59,6 +61,8 @@ pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
         Show::Nothing => Ok(()),
         Show::Timer { at, name, since } => timer(app, owner, at, &name, since),
         Show::NoTimer => { close(Kind::Timer); Ok(()) }
+        Show::Count { at, n } => count(app, owner, at, &n),
+        Show::NoCount => { close(Kind::Count); Ok(()) }
     };
     if let Err(e) = r { eprintln!("showing something failed: {e}") }
 }
@@ -68,7 +72,7 @@ fn close(k: Kind) {
     let gone: Vec<Pop> = POPS.with(|p| { let mut p = p.borrow_mut(); let (a, b) = std::mem::take(&mut *p).into_iter().partition(|x| x.kind == k); *p = b; a });
     for p in gone { unsafe { if GetForegroundWindow() == p.hwnd { let _ = SetForegroundWindow(p.owner); } let _ = DestroyWindow(p.hwnd); } }
 }
-pub fn close_all() { for k in [Kind::Menu, Kind::Dialog, Kind::Toast, Kind::Timer] { close(k) } }
+pub fn close_all() { for k in [Kind::Menu, Kind::Dialog, Kind::Toast, Kind::Timer, Kind::Count] { close(k) } }
 /// Discord's window moved: a menu goes away like Discord's, the rest moves along.
 pub fn follow() {
     close(Kind::Menu);
@@ -76,6 +80,30 @@ pub fn follow() {
         let mut o = RECT::default();
         if GetWindowRect(p.owner, &mut o).is_ok() { let _ = SetWindowPos(p.hwnd, None, o.left + p.offset.0, o.top + p.offset.1, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE); }
     } });
+}
+
+/// Colours on the screen, where Discord's window is in front. Tests run hidden, so they ask the window itself.
+pub fn pixels<const N: usize>(owner: HWND, at: [(i32, i32); N]) -> Option<[u32; N]> {
+    #[link(name = "user32")] extern "system" { fn PrintWindow(h: HWND, dc: HDC, flags: u32) -> BOOL; }
+    unsafe {
+        if std::env::var_os("CUTECORD_SANDBOX").is_some() {
+            let mut r = RECT::default();
+            GetWindowRect(owner, &mut r).ok()?;
+            let dc = GetDC(None);
+            let (mem, bmp) = (CreateCompatibleDC(Some(dc)), CreateCompatibleBitmap(dc, r.right - r.left, r.bottom - r.top));
+            let old = SelectObject(mem, bmp.into());
+            let c = PrintWindow(owner, mem, 2).as_bool().then(|| at.map(|(x, y)| GetPixel(mem, x - r.left, y - r.top).0));
+            SelectObject(mem, old);
+            let _ = (DeleteObject(bmp.into()), DeleteDC(mem));
+            ReleaseDC(None, dc);
+            return c;
+        }
+        if GetForegroundWindow() != owner { return None }
+        let dc = GetDC(None);
+        let c = at.map(|(x, y)| GetPixel(dc, x, y).0);
+        ReleaseDC(None, dc);
+        Some(c)
+    }
 }
 
 /// Discord's window without its frame, on the screen.
@@ -94,7 +122,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
         let inst = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: w!("cutecord-pop"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
         let (w, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
-        let style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | if matches!(kind, Kind::Toast | Kind::Timer) { WS_EX_TRANSPARENT } else { Default::default() };
+        let style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | if matches!(kind, Kind::Toast | Kind::Timer | Kind::Count) { WS_EX_TRANSPARENT } else { Default::default() };
         let hwnd = CreateWindowExW(style, w!("cutecord-pop"), w!("cutecord"), WS_POPUP, r.left, r.top, w, h, Some(owner), None, Some(inst.into()), None)?;
         let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
         let mut bits = std::ptr::null_mut();
@@ -192,6 +220,29 @@ fn timer(app: &Arc<App>, owner: HWND, at: RECT, name: &str, since: u64) -> Resul
     let mut p = open(app, owner, Kind::Timer, at, d)?;
     (p.since, p.name) = (since, w);
     p.tick()?;
+    present(p)
+}
+
+/// Vencord's colours for it: green-360, primary-400, and the statuses'.
+const GREEN: [f32; 3] = [0.137, 0.647, 0.353];
+const GREY: [f32; 3] = [0.502, 0.518, 0.557];
+
+fn count(app: &Arc<App>, owner: HWND, at: RECT, n: &[String; 3]) -> Result<()> {
+    let d = drawing(app, owner)?;
+    let (w, h) = ((at.right - at.left) as f32 / d.scale, (at.bottom - at.top) as f32 / d.scale);
+    let mut items = vec![];
+    let mut x = 0.;
+    for (t, shape, size, tint) in [(&n[0], Shape::Dot(GREEN), 18., GREEN), (&n[1], Shape::Ring(GREY), 15., GREY), (&n[2], Shape::Mic(GREY), 15., GREY)] {
+        if t.is_empty() { continue }
+        if x > 0. { x += 13.6 }
+        items.push(item(shape, None, None, x, (h - size) / 2., size, size));
+        let (l, tw, th) = d.text(t, 16., 500, 200., 1)?;
+        items.push(item(Shape::Tint(tint), None, Some(l), x + size + 8., (h - th) / 2., tw, th));
+        x += size + 8. + tw;
+    }
+    for i in &mut items { i.x += ((w - x) / 2.).max(0.) }
+    let mut p = open(app, owner, Kind::Count, at, d)?;
+    p.body = Layer { items, height: h, scroll: 0., x: 0., y: 0., w, view: h };
     present(p)
 }
 
@@ -312,6 +363,7 @@ impl Pop {
                     rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
                 }
                 Kind::Toast => { let r = round(0.5, 0.5, w - 1., h - 1., 8.); rt.FillRoundedRectangle(&r, &brush(bg, 1.)?); rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None); }
+                Kind::Count => {}
                 Kind::Timer => if let (true, Some(i)) = (self.up, self.body.items.first()) { rt.FillRectangle(&rect(i.x - 6., 0., w, h), &brush(bg, 1.)?) },
                 Kind::Dialog => {
                     rt.FillRoundedRectangle(&round(0., 0., w, h, if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush([0.; 3], if self.plain { 0.85 } else { 0.7 })?);

@@ -88,7 +88,7 @@ impl App {
     /// KeepCurrentChannel: remembers which channel is open.
     pub fn note_open(&self, ch: &str) {
         let mut st = self.st();
-        if st.open.as_deref() == Some(ch) || channels::info_guild(ch, &st).is_some() { return }
+        if st.open.as_deref() == Some(ch) { return }
         st.open = Some(ch.into());
         let g = st.channel_guild.get(ch).cloned();
         drop(st);
@@ -189,7 +189,7 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
     if let ["channels", ch, tail @ ..] = segs {
         let local = { let mut st = app.st(); if method == Method::GET && tail == ["messages"] { channels::local_history(ch, &s, &mut st) } else { None } };
         if let Some(mut v) = local { { let mut st = app.st(); rewrite(&mut v, &s, &mut st, None); } return Ok(json_response(StatusCode::OK, &v)) }
-        let blocked = { let st = app.st(); channels::info_guild(ch, &st).is_some() || s.plugins.show_hidden_channels && st.hidden.contains(*ch) };
+        let blocked = { let st = app.st(); s.plugins.show_hidden_channels && st.hidden.contains(*ch) };
         if blocked { return Ok(if method == Method::GET { json_response(StatusCode::OK, &json!([])) } else { no_content() }) }
         if let ["messages", id, more @ ..] = tail {
             let mut st = app.st();
@@ -358,7 +358,12 @@ fn client_frame(app: &App, text: &str) -> Option<String> {
         // The client offers its cached servers so Discord can send only differences. The plugins need
         // the whole thing, and the cache holds rewritten data, so ask for everything.
         2 => { let c = v.get_mut("d")?.get_mut("client_state")?; c["guild_versions"] = json!({}); Some(v.to_string()) }
-        14 | 36 | 37 => { channels::strip_hidden(v.get_mut("d")?, &app.st()); Some(v.to_string()) }
+        14 | 36 | 37 => {
+            let mut st = app.st();
+            if let Some((g, _)) = v["d"]["subscriptions"].as_object().and_then(|s| s.iter().find(|(_, x)| x["channels"].as_object().is_some_and(|c| !c.is_empty()))) { st.subscribed = Some(g.clone()) }
+            channels::strip_hidden(v.get_mut("d")?, &st);
+            Some(v.to_string())
+        }
         _ => None,
     }
 }
@@ -419,7 +424,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             },
             "GUILD_ROLE_DELETE" => if let Some(g) = &gid { if let (Some(x), Some(id)) = (st.guilds.get_mut(g), d.s("role_id")) { x.roles.remove(id); } after = channels::refresh(g, s, st) },
             "GUILD_MEMBER_UPDATE" if d["user"].s("id") == Some(&st.me) => if let Some(g) = &gid { if let Some(x) = st.guilds.get_mut(g) { x.my_roles = role_ids(d) } after = channels::refresh(g, s, st) },
-            "GUILD_MEMBER_LIST_UPDATE" => after.extend(channels::member_list(d, s, st)),
+            "GUILD_MEMBER_LIST_UPDATE" => channels::member_list(d, s, st),
             "GUILD_EMOJIS_UPDATE" => if let Some(g) = &gid { for e in d.list("emojis") { if let Some(i) = e.s("id") { st.emojis.insert(i.into(), g.clone()); } } },
             "USER_UPDATE" if d.s("id") == Some(&st.me) => {
                 if let Some(p) = d["premium_type"].as_u64() { st.premium = p }

@@ -113,6 +113,38 @@ impl Tree {
         }
     }
     fn menu(&self) -> Option<RECT> { unsafe { self.root.FindFirst(TreeScope_Descendants, &self.of(UIA_MenuControlTypeId)?).ok()?.CurrentBoundingRectangle().ok() } }
+    /// The member list, and its first heading ("Online, 2 members", which starts where the list does).
+    fn members(&self) -> Option<(IUIAutomationElement, IUIAutomationElement)> {
+        unsafe {
+            let mut w = RECT::default();
+            GetWindowRect(self.hwnd, &mut w).ok()?;
+            let k = GetDpiForWindow(self.hwnd) as i32;
+            let lists = self.root.FindAll(TreeScope_Descendants, &self.of(UIA_ListControlTypeId)?).ok()?;
+            (0..lists.Length().ok()?).rev().find_map(|i| {
+                let l = lists.GetElement(i).ok()?;
+                let r = l.CurrentBoundingRectangle().ok()?;
+                // The column on Discord's right edge.
+                if w.right - r.right > 24 * k / 96 || !(200 * k / 96..=420 * k / 96).contains(&(r.right - r.left)) { return None }
+                let head = l.FindFirst(TreeScope_Children, &self.of(UIA_TextControlTypeId)?).ok()?;
+                let h = head.CurrentBoundingRectangle().ok()?;
+                (h.right > h.left && h.left == r.left && head.CurrentName().ok()?.to_string().contains(|c: char| c.is_numeric())).then_some((l, head))
+            })
+        }
+    }
+    /// The channel on screen, by its messages.
+    fn channel(&self) -> Option<String> {
+        unsafe {
+            let c = self.uia.CreateCacheRequest().ok()?;
+            c.AddProperty(UIA_AutomationIdPropertyId).ok()?;
+            let all = self.root.FindAllBuildCache(TreeScope_Descendants, &self.of(UIA_ListItemControlTypeId)?, &c).ok()?;
+            (0..all.Length().ok()?).find_map(|i| Some(all.GetElement(i).ok()?.CachedAutomationId().ok()?.to_string().strip_prefix("chat-messages-")?.split_once('-')?.0.to_string()))
+        }
+    }
+    /// Something of Discord's is open on top.
+    fn popup(&self) -> bool {
+        self.by_id("search-popout").is_some() || [UIA_WindowControlTypeId, UIA_MenuControlTypeId, UIA_ToolTipControlTypeId].into_iter()
+            .any(|t| self.of(t).is_some_and(|c| unsafe { self.root.FindFirst(TreeScope_Descendants, &c).is_ok() }))
+    }
     /// Which of our pages is open, and where its content goes.
     fn page(&self) -> Option<(usize, RECT)> {
         unsafe {
@@ -222,6 +254,62 @@ impl Timer {
     }
 }
 
+/// MemberCount: the free strip above the member list's first heading. It scrolls away with the list, like Vencord's.
+#[derive(Default)]
+struct Count {
+    list: Option<(IUIAutomationElement, IUIAutomationElement)>, sent: Option<(RECT, [String; 3])>,
+    /// The list's colour at both ends of the strip: with something on top, it's another one.
+    ground: Option<[u32; 2]>, next: Option<Instant>, look: Option<Instant>, guild: Option<String>,
+}
+impl Count {
+    fn check(&mut self, app: &App, hwnd: HWND, tree: impl Fn() -> Option<Tree>, covered: bool, clicked: bool) {
+        let on = !covered && app.s().plugins.member_count;
+        if self.next.is_some_and(|n| Instant::now() < n) && (on || self.sent.is_none()) { return }
+        self.next = Some(Instant::now() + Duration::from_millis(100));
+        let want = if on { self.place(app, hwnd, tree, clicked) } else { None }.and_then(|r| {
+            let (s, st) = (app.s(), app.st());
+            let mut n = crate::plugins::channels::counts(self.guild.as_ref()?, &st)?;
+            if !s.voice_activity { n[2].clear() }
+            Some((r, n))
+        });
+        if want == self.sent { return }
+        pop::send(app, match &want { Some((at, n)) => Show::Count { at: *at, n: n.clone() }, None => Show::NoCount });
+        self.sent = want;
+    }
+    fn place(&mut self, app: &App, hwnd: HWND, tree: impl Fn() -> Option<Tree>, clicked: bool) -> Option<RECT> {
+        unsafe {
+            let k = GetDpiForWindow(hwnd) as i32;
+            let rect = |e: &IUIAutomationElement| e.CurrentBoundingRectangle().ok().filter(|r| r.right > r.left);
+            let both = |l: &(IUIAutomationElement, IUIAutomationElement)| Some((rect(&l.0)?, rect(&l.1)?));
+            let mut r = self.list.as_ref().and_then(both);
+            // Looking around costs more, so it only happens now and then.
+            if self.look.is_none_or(|l| Instant::now() > l) || clicked && self.look.is_none_or(|l| l - Instant::now() > Duration::from_millis(300)) {
+                self.look = Some(Instant::now() + Duration::from_millis(1500));
+                if let Some(t) = tree() {
+                    if r.is_none() { self.list = t.members(); r = self.list.as_ref().and_then(both) }
+                    if r.is_some() {
+                        let ch = t.channel();
+                        if let Some(c) = &ch { app.note_open(c) }
+                        let st = app.st();
+                        self.guild = match ch { Some(c) => st.channel_guild.get(&c).cloned(), None => st.subscribed.clone() };
+                    }
+                }
+            }
+            let strip = |r: RECT| RECT { bottom: r.top + 20 * k / 96, ..r };
+            let ground = |r: RECT| pop::pixels(hwnd, [(r.left + 3, r.top + 4), (r.right - 14 * k / 96, r.top + 4)]);
+            match r {
+                Some((l, h)) if (l.top - h.top).abs() <= 1 => {
+                    if let Some(g) = ground(l) { if self.ground != Some(g) { if tree().is_none_or(|t| t.popup()) { return None } self.ground = Some(g) } }
+                    Some(strip(l))
+                }
+                Some(_) => None,
+                // An open popup hides everything else from the tree. The strip stays if the popup is somewhere else.
+                None => { let s = self.sent.as_ref()?.0; ground(s).is_some_and(|g| self.ground == Some(g)).then_some(s) }
+            }
+        }
+    }
+}
+
 fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
@@ -233,7 +321,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
         let mut last: Option<Click> = None;
         let mut menus = Menus::default();
         let (mut mouse, mut moved) = ((0, 0), false);
-        let mut timer = Timer::default();
+        let (mut timer, mut count) = (Timer::default(), Count::default());
         loop {
             let busy = shown.is_some() || menus.shown.is_some() || Instant::now() < until;
             let front = sandbox || GetForegroundWindow() == hwnd;
@@ -269,7 +357,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
-            if front || shown.is_some() { timer.check(app, tree, shown.is_some() || menus.shown.is_some()) }
+            if front || shown.is_some() { timer.check(app, tree, shown.is_some() || menus.shown.is_some()); count.check(app, hwnd, tree, shown.is_some(), Instant::now() < until) }
             if !(shown.is_some() || menus.shown.is_some() || Instant::now() < until) { continue }
             let t = if IsIconic(hwnd).as_bool() { None } else { tree() };
             if let Some(t) = &t { menus.check(app, t) }
