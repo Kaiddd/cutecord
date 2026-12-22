@@ -24,6 +24,11 @@ pub fn long_day(secs: u64) -> String {
         String::from_utf16_lossy(&d[..(n - 1).max(0) as usize])
     }
 }
+/// The same, as Discord says it for messages: "Today at 3:20 PM".
+pub fn ago(secs: u64) -> String {
+    let (d, t) = parts(secs);
+    match now_secs() { n if d == day(n) => format!("Today at {t}"), n if d == day(n.saturating_sub(86400)) => format!("Yesterday at {t}"), _ => format!("{d} {t}").trim_end().into() }
+}
 /// Only the day.
 pub fn day(secs: u64) -> String { parts(secs).0 }
 fn parts(secs: u64) -> (String, String) {

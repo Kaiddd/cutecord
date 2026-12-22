@@ -55,6 +55,11 @@ pub fn iso_from_secs(s: u64) -> String {
 
 #[derive(Default, Clone)]
 pub struct Typer { pub id: String, pub until: u64, pub nick: Option<String>, pub avatar: Option<String> }
+/// One old version of a message, and since when it said that.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Old { pub text: String, pub at: String }
+/// Since when a message says what it does now.
+pub fn written(m: &Value) -> &str { m.s("edited_timestamp").or(m.s("timestamp")).unwrap_or("") }
 #[derive(Clone, Default, Debug)]
 pub struct User { pub bot: bool, pub username: String, pub name: Option<String>, pub avatar: Option<String>, pub decoration: Option<String>, pub webhook: bool }
 
@@ -198,8 +203,11 @@ pub struct State {
     pub plain: HashSet<String>,
     /// Whether Discord can draw old versions like normal text, only fainter.
     pub dimmed: bool,
+    /// What Discord draws instead of messages' own text.
+    pub texts: crate::shown::Texts,
     pub deleted_by_channel: HashMap<String, Vec<String>>,
-    pub edits: HashMap<String, Vec<String>>,
+    /// What messages said before they were edited, the oldest first.
+    pub edits: HashMap<String, Vec<Old>>,
     /// Files that an edit took from a message.
     pub lost: HashMap<String, Vec<Value>>,
     /// Who is typing where, in the order they started.

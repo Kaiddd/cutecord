@@ -3,17 +3,22 @@
 //! A line of small grey text ("-# ") that starts with `MARK` is one of ours. Where Discord asks for the colour of
 //! small text, our code gives those lines the size and colour of normal text, a bit fainter. In a message whose text
 //! is the red of a deleted one, all small text is red as well, and links are of a darker red.
+//!
+//! "(edited)" behind an old version is underlined and struck through in what Discord gets (see `EDITED`). Such a piece of one
+//! of our lines loses both when it's drawn, and gets the grey that small text has: that of Discord's own "(edited)".
 use crate::{scan::{Patch, Pe}, sidebar::Extension};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 
 /// Two spaces without a width.
 pub const MARK: &str = "\u{200b}\u{200b}";
-/// Nothing is shared here, but every hook has some.
+/// Goes behind an old version. Discord has one size for all of a line, so this can only have another colour.
+pub const EDITED: &str = "__~~(edited)~~__";
+/// The shared memory: the colour of small text.
 pub const ROOM: usize = 0x1000;
 
 // The slots: the shared memory, two functions of Discord's, then where a piece of text says that it's a link, that it's
-// normal text, that it's a mention, and that it's something with a colour of its own (five of them).
+// normal text, that it's a mention, that it's something with a colour of its own (five of them), underlined, and struck through.
 // Discord's functions get everything the way they would have without us.
 core::arch::global_asm!(r#"
 .globl cc_dimmed_small
@@ -30,6 +35,14 @@ cc_dimmed_small:
     jne 1f
     cmp word ptr [rax+4], 0x8B80
     jne 1f
+    push rcx
+    sub rsp, 0x20
+    call [rip+cc_dimmed_slots+8]
+    movups xmm0, [rax]
+    mov rax, [rip+cc_dimmed_slots]
+    movups [rax], xmm0
+    add rsp, 0x20
+    pop rcx
     movss xmm6, [rbx+0x10]
     movss xmm7, [rbx+0x14]
     movups xmm0, [rbx]
@@ -41,7 +54,11 @@ cc_dimmed_small:
     mulss xmm0, [rip+cc_dimmed_most]
     jmp 3f
 2:  mulss xmm0, [rip+cc_dimmed_half]
-3:  movss [rcx+12], xmm0
+// The end of how opaque it is can't be seen, and says that it's one of our lines.
+3:  movd eax, xmm0
+    and eax, 0xfffff000
+    or eax, 0xced
+    mov [rcx+12], eax
     mov rax, rcx
     ret
 1:  mov rax, rbx
@@ -55,10 +72,29 @@ cc_dimmed_small:
 // (out, theme, more of it, normal colour, piece)
 .p2align 4
 cc_dimmed_piece:
+    mov r10, [rsp+0x28]
+    mov eax, [r9+12]
+    and eax, 0xfff
+    cmp eax, 0xced
+    jne 5f
+    mov rax, [rip+cc_dimmed_slots+88]
+    mov r11, [rip+cc_dimmed_slots+96]
+    cmp byte ptr [r10+rax], 0
+    je 5f
+    cmp byte ptr [r10+r11], 0
+    je 5f
+    mov byte ptr [r10+rax], 0
+    mov byte ptr [r10+r11], 0
     mov rax, r9
     call 7f
+    movups xmm0, [r9]
+    je 4f
+    mov rax, [rip+cc_dimmed_slots]
+    movups xmm0, [rax]
+    jmp 4f
+5:  mov rax, r9
+    call 7f
     jne 1f
-    mov r10, [rsp+0x28]
     lea r11, [rip+cc_dimmed_slots+40]
     mov eax, 5
 2:  push rcx
@@ -103,7 +139,7 @@ cc_dimmed_link: .float 0.0, 0.5638, 0.4765, 1.0
 cc_dimmed_half: .float 0.5
 cc_dimmed_most: .float 0.8
 .p2align 3
-cc_dimmed_slots: .fill 12, 8, 0
+cc_dimmed_slots: .fill 13, 8, 0
 cc_dimmed_end:
 "#);
 extern "C" { fn cc_dimmed_small(); fn cc_dimmed_piece(); static cc_dimmed_slots: u8; static cc_dimmed_end: u8; }
@@ -145,16 +181,22 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let re = Regex::new(r"(?s-u)\x41\x80\x7f(.)\x00\x74.\x8b\x97....\xe9....\x41\x80\x7f(.)\x00\x74.\x8b\x97....\xe9....\x8b\x97....\xe9....\x41\x80\x7f.\x01")?;
     let [at] = pe.code_matches(&re)?[..] else { bail!("{WHAT}: no colour of links") };
     let (from, end) = pe.function_range(at)?;
+    let pieces = pe.callers(from)?;
     let f = pe.bytes(from, end - from).context("code")?;
     let first = Regex::new(r"(?s-u)\x4c\x8b\xbc\x24\xa0\x00\x00\x00\x41\x80\x7f(.)\x00\x74.\x8b\x97....\x48\x89\xf1\xe8....\xeb.\xb8....\x41\x80\x7f(.)\x00\x75.\x41\x80\x7f(.)\x00\x75.\xb8....\x41\x80\x7f(.)\x00\x75.\x41\x80\x7f(.)\x00\xb8....\x74.")?;
     let own = first.captures(f).with_context(|| format!("{WHAT}: other kinds of pieces"))?;
     let mention = Regex::new(r"(?s-u)\x4c\x89\xcb\x41\x8b\x47(.)\x83\xf8\xff\x74")?.captures(f).with_context(|| format!("{WHAT}: no mentions"))?[1][0];
+    // How a piece is drawn comes after its colour, for the same copy of it: mov al, [r14 + underlined]; mov [..], al; mov al, [r14 + struck]; mov [..], al; mov al, [r14 + code]
+    let looks: Vec<(u8, u8)> = pe.code_matches(&Regex::new(r"(?s-u)\x41\x8a\x46.\x88\x44\x24.\x41\x8a\x46.\x88\x44\x24.\x41\x8a\x46.\x88\x44\x24")?)?.into_iter()
+        .filter(|at| pe.function_range(*at).is_ok_and(|(a, z)| pieces.iter().any(|c| (a..z).contains(c)))).filter_map(|at| { let b = pe.bytes(at, 20)?; Some((b[3], b[11])) }).collect();
+    // Bold, .., underlined, italic, struck through, code.
+    let [(under, struck)] = looks[..] else { bail!("{WHAT}: {} ways to draw a piece", looks.len()) };
+    if struck != under + 2 { bail!("{WHAT}: a different way to draw a piece") }
     let b = |i: usize| -> Result<u8> { Ok(pe.bytes(at + i, 1).context("code")?[0]) };
-    let numbers = [b(3)?, b(21)?, mention, own[1][0], own[2][0], own[3][0], own[4][0], own[5][0]];
+    let numbers = [b(3)?, b(21)?, mention, own[1][0], own[2][0], own[3][0], own[4][0], own[5][0], under, struck];
 
     let (mut code, piece, slots) = code();
     for (i, n) in numbers.into_iter().enumerate() { code[slots + 24 + i * 8] = n }
-    let pieces = pe.callers(from)?;
     if pieces.is_empty() || pieces.len() > 12 { bail!("{WHAT}: {} uses of a colour", pieces.len()) }
     for c in pieces { calls.push((patch(c)?, piece)) }
     Ok(Extension::hooks(code, slots, vec![(slots + 8, color), (slots + 16, from)], calls))
@@ -191,7 +233,8 @@ mod tests {
         use windows_sys::Win32::System::Memory::*;
         let (mut c, piece, slots) = code();
         let test = cc_dimmed_test as *const () as u64;
-        for (i, v) in [0, test, test, 0x4e, 0x4c, 0x28, 0x57, 0x54, 0x55, 0x53, 0x4a].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
+        let grey_at = [0f32; 4];
+        for (i, v) in [grey_at.as_ptr() as u64, test, test, 0x4e, 0x4c, 0x28, 0x57, 0x54, 0x55, 0x53, 0x4a, 0x46, 0x48].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
         unsafe {
             let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
             std::ptr::copy_nonoverlapping(c.as_ptr(), at, c.len());
@@ -212,10 +255,13 @@ mod tests {
             let old = format!("{MARK}old");
             assert_eq!(small("normal small text", WHITE), (grey, 12., 16.5));
             for t in ["", "\u{200b}", "\u{200b}\u{200c}x"] { assert_eq!(small(t, WHITE).0, grey) }
-            assert_eq!(small(&old, WHITE), ([0.66, 0.05, 0.87, 0.8], 16., 22.));
-            assert_eq!(small(&old, [0.66, 0.05, 0.2, 1.]), ([0.66, 0.05, 0.2, 0.5], 16., 22.));
+            let ours = |a: f32| f32::from_bits(a.to_bits() & !0xfff | 0xced);
+            assert!((ours(0.8) - 0.8).abs() < 0.0005 && (ours(0.5) - 0.5).abs() < 0.0005);
+            assert_eq!(small(&old, WHITE), ([0.66, 0.05, 0.87, ours(0.8)], 16., 22.));
+            assert_eq!(std::ptr::read_volatile(&grey_at)[..2], grey[..2]);
+            assert_eq!(small(&old, [0.66, 0.05, 0.2, 1.]), ([0.66, 0.05, 0.2, ours(0.5)], 16., 22.));
             // Deleted: old versions are fainter, and small text isn't grey.
-            assert_eq!(small(&old, RED), ([RED[0], RED[1], RED[2], 0.8], 16., 22.));
+            assert_eq!(small(&old, RED), ([RED[0], RED[1], RED[2], ours(0.8)], 16., 22.));
             assert_eq!(small("small", RED), (RED, 12., 16.5));
 
             let colored = |flags: &[usize], mention: i32, color: [f32; 4]| -> [f32; 4] {
@@ -233,6 +279,21 @@ mod tests {
             for (flags, mention, color) in [(&[0x4e][..], -1, WHITE), (&[0x4c], -1, WHITE), (&[], -1, RED), (&[0x4e], 3, RED), (&[0x4e, 0x57], -1, RED), (&[0x4e, 0x4a], -1, RED), (&[0x4c, 0x53], -1, RED), (&[0x49], -1, RED)] {
                 assert_eq!(colored(flags, mention, color), grey, "{flags:x?}");
             }
+            // "(edited)" in one of our lines: grey, or red in a deleted message, and neither underlined nor struck through. The rest of the line stays.
+            let line = [0.66, 0.05, 0.87, ours(0.8)];
+            let edited = |flags: [u8; 4], color: [f32; 4]| -> ([f32; 4], [u8; 4]) {
+                let mut p = [0u8; 0x60];
+                p[0x28..0x2c].copy_from_slice(&(-1i32).to_le_bytes());
+                p[0x46..0x4a].copy_from_slice(&flags);
+                let mut out = [9f32; 4];
+                let f: extern "win64" fn(*mut f32, usize, usize, *const f32, *mut u8) -> *mut f32 = std::mem::transmute(at.add(piece));
+                assert_eq!(f(out.as_mut_ptr(), 7, 8, color.as_ptr(), p.as_mut_ptr()), out.as_mut_ptr());
+                (std::ptr::read_volatile(&out), std::ptr::read_volatile(p.as_ptr().add(0x46) as *const [u8; 4]))
+            };
+            let muted = std::ptr::read_volatile(&grey_at);
+            let red = [RED[0], RED[1], RED[2], ours(0.8)];
+            assert_eq!((edited([1, 0, 1, 0], line), edited([1, 1, 1, 0], red)), ((muted, [0; 4]), (red, [0, 1, 0, 0])));
+            for (flags, color) in [([1, 0, 0, 0], line), ([0, 0, 1, 0], line), ([1, 0, 1, 0], WHITE)] { assert_eq!(edited(flags, color), (grey, flags)) }
             // Another red isn't ours.
             assert_eq!(colored(&[0x4e], -1, [0., 0.9, 0.5, 1.]), grey);
             VirtualFree(at as _, 0, MEM_RELEASE);
@@ -245,7 +306,7 @@ mod tests {
         let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
         let pe = Pe::open(std::path::Path::new(&p)).unwrap();
         let (b, p) = find(&pe).unwrap().place(pe.base, pe.base + 0x3000_0000).unwrap();
-        println!("{:x?} {:x?}", b[code().2..].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(), p.iter().map(|p| p.rva).collect::<Vec<_>>());
+        println!("{:x?} {:x?}", b[code().2..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(), p.iter().map(|p| p.rva).collect::<Vec<_>>());
         assert_eq!(p.len(), 11);
     }
 }

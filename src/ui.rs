@@ -218,6 +218,25 @@ impl Tree {
             None
         }
     }
+    /// The message whose "(edited)" is at a point.
+    fn edited(&self, at: POINT) -> Option<String> {
+        let mark = |id: &str| id.strip_prefix("message-edited-").or(id.strip_prefix("edited-")).filter(|i| i.parse::<u64>().is_ok()).map(str::to_string);
+        unsafe {
+            let walk = self.uia.ControlViewWalker().ok()?;
+            let mut e = self.uia.ElementFromPoint(at).ok()?;
+            for _ in 0..12 {
+                let id = e.CurrentAutomationId().ok()?.to_string();
+                if let Some(m) = mark(&id) { return Some(m) }
+                // Not every element is found by where it is.
+                if let Some((_, m)) = id.strip_prefix("chat-messages-").and_then(|x| x.rsplit_once('-')) {
+                    let on = |e: IUIAutomationElement| e.CurrentBoundingRectangle().is_ok_and(|r| at.x >= r.left && at.x < r.right && at.y >= r.top && at.y < r.bottom);
+                    return ["message-edited-", "edited-"].iter().filter_map(|p| self.by_id(&format!("{p}{m}"))).any(on).then(|| m.to_string());
+                }
+                e = walk.GetParentElement(&e).ok()?;
+            }
+            None
+        }
+    }
     /// Presses Edit (on your own message) or Reply (on others'): always the third button from the end.
     fn press_main_action(&self, msg: &IUIAutomationElement) -> Option<()> {
         unsafe {
@@ -440,7 +459,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
         let tree = || uia.ElementFromHandle(hwnd).ok().map(|root| Tree { hwnd, uia: uia.clone(), root });
         let sandbox = std::env::var_os("CUTECORD_SANDBOX").is_some();
         let (mut shown, mut until) = (None::<(usize, RECT)>, Instant::now());
-        let mut last: Option<Click> = None;
+        let (mut last, mut down) = (None::<Click>, POINT::default());
         let mut menus = Menus::default();
         let (mut mouse, mut moved) = ((0, 0), false);
         let (mut timer, mut count, mut locked, mut join) = (Timer::default(), Count::default(), Locked::default(), Join::default());
@@ -450,6 +469,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
             match rx.recv_timeout(Duration::from_millis(if busy { 40 } else if front { 60 } else { 300 })) {
                 Ok(c) if c.down => {
                     until = Instant::now() + Duration::from_millis(900);
+                    down = c.at;
                     match menus.shown {
                         // Next to an open menu closes it. In it, it depends on the entry.
                         Some(r) if !(c.at.x >= r.left && c.at.x < r.right && c.at.y >= r.top && c.at.y < r.bottom) => { pop::send(app, Show::NoMenu); menus.shown = None }
@@ -461,6 +481,10 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 Ok(c) => {
                     until = Instant::now() + Duration::from_millis(900);
                     let Some(t) = tree() else { continue };
+                    // As in Vencord, a click on "(edited)" shows what a message said before. With a menu open there's nothing but that in the tree.
+                    if app.s().plugins.message_logger && shown.is_none() && menus.shown.is_none() && !c.backspace && (c.at.x - down.x).abs() < 5 && (c.at.y - down.y).abs() < 5 {
+                        if let Some(id) = t.edited(c.at) { tools::start(app, tools::Do::History, tools::Target::Message { channel: String::new(), id }); last = None; continue }
+                    }
                     if app.s().plugins.message_click_actions && shown.is_none() && menus.shown.is_none() {
                         let double = last.as_ref().is_some_and(|l| c.when - l.when < Duration::from_millis(GetDoubleClickTime() as u64) && (c.at.x - l.at.x).abs() < 5 && (c.at.y - l.at.y).abs() < 5);
                         if double || c.backspace {

@@ -116,6 +116,7 @@ pub const OPTIONS: &[Opt] = &[
     opt("click_needs_modifier", "message_click_actions", "Require Modifier", Kind::Switch, "Only do double click actions when shift/ctrl is held"),
     opt("delete_style", "message_logger", "Delete Style", Kind::Choice(&[("text", "Red text"), ("overlay", "Red overlay"), ("cutecord", "Small note (cutecord)")]), "The style of deleted messages"),
     opt("log_deletes", "message_logger", "Log Deletes", Kind::Switch, "Whether to log deleted messages"),
+    opt("collapse_deleted", "message_logger", "Collapse Deleted", Kind::Switch, "Whether to collapse deleted messages, similar to blocked messages"),
     opt("log_edits", "message_logger", "Log Edits", Kind::Switch, "Whether to log edited messages"),
     opt("log_attachments", "message_logger", "Log Deleted Attachments", Kind::Switch, "Whether to log deleted attachments"),
     opt("inline_edits", "message_logger", "Inline Edits", Kind::Switch, "Whether to display edit history as part of message content"),
@@ -123,7 +124,7 @@ pub const OPTIONS: &[Opt] = &[
     opt("logger_ignore_self", "message_logger", "Ignore Self", Kind::Switch, "Whether to ignore messages by yourself"),
     opt("logger_ignore_users", "message_logger", "Ignore Users", Kind::Ids, "Comma-separated list of user IDs to ignore"),
     opt("logger_ignore_channels", "message_logger", "Ignore Channels", Kind::Ids, "Comma-separated list of channel IDs to ignore"),
-    opt("logger_ignore_servers", "message_logger", "Ignore Servers", Kind::Ids, "Comma-separated list of server IDs to ignore"),
+    opt("logger_ignore_servers", "message_logger", "Ignore Guilds", Kind::Ids, "Comma-separated list of guild IDs to ignore"),
     opt("allow_badge_tracking", "no_track", "Allow Badge Tracking", Kind::Switch, "Still send the events needed for badges to track your progress (eg: hours played, hours streamed)"),
     opt("free_will_lockout", "permission_free_will", "Lockout", Kind::Switch, "Bypass the permission lockout prevention (\"Pretty sure you don't want to do this\")"),
     opt("free_will_onboarding", "permission_free_will", "Onboarding", Kind::Switch, "Bypass the onboarding requirements (\"Making this change will make your server incompatible [...]\")"),
@@ -219,6 +220,7 @@ pub struct Settings {
     pub show_mod_view: bool,
     pub delete_style: String,
     pub log_deletes: bool,
+    pub collapse_deleted: bool,
     pub log_edits: bool,
     pub log_attachments: bool,
     pub inline_edits: bool,
@@ -281,7 +283,7 @@ fn mode<'a, D: serde::Deserializer<'a>>(d: D) -> Result<String, D::Error> {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            plugins: Default::default(), name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, names_in_replies: false, timer_format: "stopwatch".into(), timer_in_card: true, original_images_in_chat: false, count_in_tooltip: true, count_in_list: true, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, role_messages: false, role_message_saturation: 30, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "text".into(), log_deletes: true, log_edits: true, log_attachments: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
+            plugins: Default::default(), name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, names_in_replies: false, timer_format: "stopwatch".into(), timer_in_card: true, original_images_in_chat: false, count_in_tooltip: true, count_in_list: true, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, role_messages: false, role_message_saturation: 30, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "text".into(), log_deletes: true, collapse_deleted: false, log_edits: true, log_attachments: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
             channel_filter: "all".into(), show_mode: "lock".into(), platform_in_list: true, platform_in_messages: true, platform_as_badges: true, color_mobile_indicator: true, voice_in_profile: true, voice_in_member_list: true, voice_in_messages: true, typing_mode: "both".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
@@ -343,7 +345,7 @@ impl Settings {
     pub fn at_start(&self) -> String {
         let p = &self.plugins;
         let q = p.loading_quotes.then_some((self.loading_preset_quotes, self.loading_discord_quotes, &self.loading_quotes));
-        format!("{q:?} {} {:?} {} {} {} {:?} {:?} {:?}", p.sort_friend_requests && self.request_dates, p.fake_nitro.then_some(self.fake_nitro_stream_quality), p.message_logger, self.red_deletes(), self.colored_messages(), p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier),
+        format!("{q:?} {} {:?} {:?} {} {} {:?} {:?} {:?}", p.sort_friend_requests && self.request_dates, p.fake_nitro.then_some(self.fake_nitro_stream_quality), p.message_logger.then_some(self.collapse_deleted), self.red_deletes(), self.colored_messages(), p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier),
             p.show_hidden_things.then_some((self.show_timeouts, self.show_invites_paused, self.show_mod_view)))
     }
     /// Replaces everything with a file made by Export.

@@ -50,6 +50,10 @@ pub struct App {
     pub logged: Mutex<logged::Marks>,
     /// The messages only the logger still shows, for the code that offers less for them.
     pub kept: Mutex<logged::Marks>,
+    /// Collapse Deleted: the same, for those that are folded up.
+    pub folded: Mutex<logged::Marks>,
+    /// The same, for those whose pictures are grey.
+    pub grey: Mutex<logged::Marks>,
     pub colors: Mutex<colors::Colors>,
     /// ShowMeYourName: the names Discord knows.
     pub author: Mutex<author::Names>,
@@ -105,7 +109,7 @@ impl App {
         Ok(Arc::new(Self {
             pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
@@ -260,7 +264,7 @@ impl App {
     /// MessageLogger: takes the highlight from a deleted message, or gives it back.
     pub fn toggle_highlight(&self, ch: &str, id: &str) {
         let on = { let mut st = self.st(); if !st.plain.remove(id) { st.plain.insert(id.into()); } !st.plain.contains(id) };
-        self.logged.lock().unwrap().highlight(id, on);
+        for marks in [&self.logged, &self.grey] { marks.lock().unwrap().highlight(id, on) }
         self.show_message(ch, id);
     }
     /// EditMessages: changes what a message says on this screen, or back to what it really says.
@@ -492,6 +496,7 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
     let before = b.clone();
     match (method, segs) {
         ("POST" | "PATCH", ["channels", ch, "messages"] | ["channels", ch, "messages", _]) => {
+            if let ("PATCH", Some(id)) = (method, segs.get(3)) { messages::without_lost(&mut b, id, &app.st()) }
             let mut fake = outgoing::message(&mut b, ch, method == "PATCH", &s, &app.st());
             if s.plugins.fake_nitro && s.fake_nitro_stickers && method == "POST" {
                 app.note_stickers(&b).await;
@@ -589,7 +594,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let users = std::mem::take(&mut st.users);
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, raw_users: old.raw_users, banners: old.banners, profiles: old.profiles, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
+    *st = State { users, raw_users: old.raw_users, banners: old.banners, profiles: old.profiles, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, texts: old.texts, lost: old.lost, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
@@ -690,7 +695,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" if s.plugins.message_logger => {
                 let (keep, gone) = messages::deleted(d, s, st);
                 // Before Discord draws them again.
-                for marks in [&app.logged, &app.kept] { marks.lock().unwrap().add(keep.iter().filter_map(|m| match &m["id"] { Value::String(i) => Some(i), _ => None })) }
+                for marks in [&app.logged, &app.kept, &app.folded, &app.grey] { marks.lock().unwrap().add(keep.iter().filter_map(|m| match &m["id"] { Value::String(i) => Some(i), _ => None })) }
                 let seq = v["s"].clone();
                 let mut out: Vec<Value> = keep.into_iter().map(|mut m| { rewrite(&mut m, s, st, None); json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }) }).collect();
                 if !gone.is_empty() {

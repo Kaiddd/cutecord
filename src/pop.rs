@@ -19,7 +19,8 @@ pub enum Answer { No, Yes, Always }
 pub type Asker = Arc<Mutex<Option<tokio::sync::oneshot::Sender<Answer>>>>;
 #[derive(Clone)]
 pub enum Block { /// The dialog's text field.
-    Input, Heading(String), Text(String), Code(String),
+    Input, Heading(String), Text(String), /// Like a message.
+    Said(String), Code(String),
     /// Picture n across the dialog. / Name, value and a picture before it, three in a row. / Rows of picture, name and username.
     Banner(usize), Info(Vec<(String, String, Option<usize>)>), Users(Vec<(Option<usize>, String, String)>) }
 #[derive(Default, Clone)]
@@ -234,8 +235,10 @@ fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
         items.push(item(Shape::Entry(false), Some(Act::Tool(*e)), None, EDGE, y, w - 2. * EDGE, row));
         let left = if m.icons { 45. } else { 17. };
         let (t, _, th) = d.text(tools::name(*e, &m.target), 14., 500, w - left - EDGE, 1)?;
-        items.push(item(Shape::Text(Ink::Text), None, Some(t), left, y + (row - th) / 2., w - left - EDGE, th));
-        if m.icons { let (t, ..) = d.text(e.label().0, -17., 400, 24., 1)?; let mut i = item(Shape::Icon, None, Some(t), 15., y + (row - 24.) / 2., 24., 24.); i.dim = true; items.push(i) }
+        let red = tools::danger(*e);
+        items.push(item(Shape::Text(if red { Ink::Danger } else { Ink::Text }), None, Some(t), left, y + (row - th) / 2., w - left - EDGE, th));
+        if m.icons && red { let (t, tw, th) = d.text(e.label().0, -17., 400, 24., 1)?; items.push(item(Shape::Text(Ink::Danger), None, Some(t), 27. - tw / 2., y + (row - th) / 2., tw, th)) }
+        else if m.icons { let (t, ..) = d.text(e.label().0, -17., 400, 24., 1)?; let mut i = item(Shape::Icon, None, Some(t), 15., y + (row - 24.) / 2., 24., 24.); i.dim = true; items.push(i) }
     }
     let mut p = open(app, owner, Kind::Menu, r, d)?;
     p.body = Layer { items, height: h, scroll: 0., x: 0., y: 0., w, view: h };
@@ -447,6 +450,7 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
         for (n, (name, _)) in c.tabs.iter().enumerate() {
             let on = n == c.tab;
             let (l, tw, h) = d.text(name, 16., 500, 300., 1)?;
+            if tx > x && tx + tw > x + cw { (tx, y) = (x, y + h + 20.) }
             it.push(item(Shape::Text(if on { Ink::Text } else { Ink::Muted }), None, Some(l), tx, y, tw, h));
             if on { it.push(item(Shape::Mark, None, None, tx, y + h + 10., tw, 2.)) }
             it.push(item(Shape::Hit, Some(Act::Tab(n)), None, tx - 12., y - 8., tw + 24., h + 20.));
@@ -458,6 +462,7 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
                 Block::Input => { it.push(item(Shape::Field(Key::Message), Some(Act::Edit(Key::Message)), None, x, y, cw, INPUT)); y += INPUT + 24. }
                 Block::Heading(t) => { let (l, _, h) = d.text(t, 16., 600, cw, 0)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h)); y += h + 8. }
                 Block::Text(t) => { let (l, _, h) = d.text(t, 14., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Muted), None, Some(l), x, y, cw, h)); y += h + 20. }
+                Block::Said(t) => { let (l, _, h) = d.text(t, 16., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h)); y += h + 20. }
                 Block::Code(t) => { let (l, h) = d.code(t, cw - 24.)?; it.push(item(Shape::Code, None, None, x, y, cw, h + 20.)); it.push(item(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 10., cw - 24., h)); y += h + 40. }
                 Block::Banner(n) => { let h = (cw * 135. / 240.).min(334.); it.push(item(Shape::Image(*n, 8.), None, None, x, y, cw, h)); y += h + 20. }
                 Block::Info(f) => {
