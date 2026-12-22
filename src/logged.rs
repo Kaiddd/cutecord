@@ -1,16 +1,22 @@
-//! MessageLogger: deleted messages in red, drawn by Discord itself.
+//! MessageLogger: deleted messages in red, and RoleColorEverywhere's colours for messages, drawn by Discord itself.
 //!
 //! Before Discord lays out a message, it picks the colours for it (text, highlight, the bar in front of it).
 //! Our code runs in place of that function: it calls it, looks the message up in memory shared with cutecord, and
 //! changes the colours if it's there. For a red background the message is also drawn the way one that mentions
 //! you is, since only those have one.
-use crate::{launch, scan::{Patch, Pe}, settings::Settings, sidebar::Extension};
+use crate::{colors, launch, scan::{Patch, Pe}, settings::Settings, sidebar::Extension};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 use std::collections::{HashMap, HashSet};
 
-/// The shared memory: the text's colour and the background's (0xrrggbbaa, 0: Discord's own), then the ids.
+/// The shared memory: the text's colour and the background's (0xrrggbbaa, 0: Discord's own), then what mixes colours, then
+/// the ids.
 pub const ROOM: usize = IDS + SLOTS * 8;
+/// Where the people's colours are (0: off), and how much of them goes into a text (0 to 1).
+const ROLES: usize = 8;
+const SHARE: usize = 16;
+/// Numbers for the mixing: see `numbers`.
+const NUMBERS: usize = 0x20;
 const IDS: usize = 0x1000;
 const SLOTS: usize = 1 << 14;
 const NEAR: usize = 64;
@@ -22,7 +28,8 @@ const TEXT: u32 = 0xf047_47ff;
 const OVERLAY: u32 = 0xf047_4726;
 
 // The slots: the shared memory, the two functions of Discord's, then numbers: where the message's row is in the
-// caller's frame, where the id is in the row, where it is in a message, and which highlight a mention has.
+// caller's frame, where the id is in the row, where it is in a message, and which highlight a mention has. Then where the
+// message is in the row (0: not known), its author in that, and their id in that.
 core::arch::global_asm!(r#"
 .globl cc_logged_colors
 .globl cc_logged_kind
@@ -31,12 +38,14 @@ core::arch::global_asm!(r#"
 .p2align 4
 cc_logged_colors:
     push rbx
-    sub rsp, 0x20
+    push rsi
+    sub rsp, 0x28
     mov rax, [rip+cc_logged_slots+24]
-    mov rax, [rbp+rax]
+    mov rsi, [rbp+rax]
     mov r10, [rip+cc_logged_slots+32]
-    mov rbx, [rax+r10]
+    mov rbx, [rsi+r10]
     call [rip+cc_logged_slots+8]
+    call 6f
     mov rcx, rbx
     call 7f
     je 2f
@@ -50,8 +59,147 @@ cc_logged_colors:
     mov [rax+4], ecx
     mov [rax+8], ecx
     mov dword ptr [rax+12], 0
-2:  add rsp, 0x20
+2:  add rsp, 0x28
+    pop rsi
     pop rbx
+    ret
+// Mixes the text's colour with the author's, in Oklab like CSS does. Changes only that, and none of rax, rbx and rsi.
+6:  mov r9, [rip+cc_logged_slots]
+    mov r11, [r9+8]
+    test r11, r11
+    je 9f
+    mov r8, [r11+8]
+    test r8, r8
+    je 9f
+    mov rcx, [rip+cc_logged_slots+56]
+    test rcx, rcx
+    je 9f
+    mov rcx, [rsi+rcx]
+    mov rdx, [rip+cc_logged_slots+64]
+    mov rcx, [rcx+rdx]
+    mov rdx, [rip+cc_logged_slots+72]
+    mov rcx, [rcx+rdx]
+// The author's colour on the server on screen: r8d.
+    movabs rdx, 0x9E3779B97F4A7C15
+    imul rcx, rdx
+    xor rcx, r8
+    imul rdx, rcx
+    shr rdx, 47
+    mov r8d, 64
+2:  mov r10, rdx
+    shl r10, 4
+    add r10, r11
+    cmp [r10+0x1000], rcx
+    je 3f
+    cmp qword ptr [r10+0x1000], 0
+    je 9f
+    inc edx
+    and edx, 0x1ffff
+    dec r8d
+    jne 2b
+    ret
+3:  mov r8d, [r10+0x1008]
+    test r8d, r8d
+    je 9f
+// How much of it goes in (xmm5), and how opaque both are together (r8d), with a text that may be see-through.
+    mov edx, r8d
+    call 8f
+    movaps xmm4, xmm0
+    mov edx, [rax]
+    movzx ecx, dl
+    cvtsi2ss xmm1, ecx
+    divss xmm1, [r9+0xb0]
+    movss xmm5, [r9+16]
+    movss xmm2, [r9+0xb4]
+    subss xmm2, xmm5
+    mulss xmm2, xmm1
+    addss xmm2, xmm5
+    divss xmm5, xmm2
+    mulss xmm2, [r9+0xb0]
+    cvtss2si r8d, xmm2
+    call 8f
+    shufps xmm5, xmm5, 0
+    subps xmm4, xmm0
+    mulps xmm4, xmm5
+    addps xmm0, xmm4
+    movaps xmm1, xmm0
+    mulps xmm1, xmm0
+    mulps xmm1, xmm0
+    movaps xmm0, xmm1
+    shufps xmm0, xmm0, 0
+    movups xmm2, [r9+0x50]
+    mulps xmm0, xmm2
+    movaps xmm3, xmm1
+    shufps xmm3, xmm3, 0x55
+    movups xmm2, [r9+0x60]
+    mulps xmm3, xmm2
+    addps xmm0, xmm3
+    shufps xmm1, xmm1, 0xaa
+    movups xmm2, [r9+0x70]
+    mulps xmm1, xmm2
+    addps xmm0, xmm1
+// Back to a byte each: how many of the borders between them are below it.
+    xor edx, edx
+    mov r11d, 3
+2:  xor ecx, ecx
+    mov r10d, 128
+3:  add ecx, r10d
+    comiss xmm0, [r9+rcx*4+0x5fc]
+    ja 4f
+    sub ecx, r10d
+4:  shr r10d, 1
+    jne 3b
+    shl edx, 8
+    or edx, ecx
+    shufps xmm0, xmm0, 0x39
+    dec r11d
+    jne 2b
+    shl edx, 8
+    or edx, r8d
+    mov [rax], edx
+9:  ret
+// The colour edx as the cube roots of what the eye's cones get: xmm0. Changes xmm1, xmm2, xmm3, ecx and r10.
+8:  mov r10d, edx
+    shr r10d, 24
+    movss xmm0, [r9+r10*4+0x200]
+    shufps xmm0, xmm0, 0
+    movups xmm1, [r9+0x20]
+    mulps xmm0, xmm1
+    mov r10d, edx
+    shr r10d, 16
+    movzx r10d, r10b
+    movss xmm1, [r9+r10*4+0x200]
+    shufps xmm1, xmm1, 0
+    movups xmm2, [r9+0x30]
+    mulps xmm1, xmm2
+    addps xmm0, xmm1
+    mov r10d, edx
+    shr r10d, 8
+    movzx r10d, r10b
+    movss xmm1, [r9+r10*4+0x200]
+    shufps xmm1, xmm1, 0
+    movups xmm2, [r9+0x40]
+    mulps xmm1, xmm2
+    addps xmm0, xmm1
+// A third of the number's bits is close, and Newton's method does the rest.
+    cvtdq2ps xmm1, xmm0
+    movups xmm3, [r9+0x80]
+    mulps xmm1, xmm3
+    cvtps2dq xmm1, xmm1
+    movups xmm3, [r9+0x90]
+    paddd xmm1, xmm3
+    mov ecx, 4
+2:  movaps xmm2, xmm1
+    mulps xmm2, xmm2
+    movaps xmm3, xmm0
+    divps xmm3, xmm2
+    addps xmm3, xmm1
+    addps xmm3, xmm1
+    movups xmm1, [r9+0x80]
+    mulps xmm1, xmm3
+    dec ecx
+    jne 2b
+    movaps xmm0, xmm1
     ret
 .p2align 4
 cc_logged_kind:
@@ -88,7 +236,7 @@ cc_logged_kind:
 4:  test rcx, rcx
 5:  ret
 .p2align 3
-cc_logged_slots: .fill 7, 8, 0
+cc_logged_slots: .fill 10, 8, 0
 cc_logged_end:
 "#);
 extern "C" { fn cc_logged_colors(); fn cc_logged_kind(); static cc_logged_slots: u8; static cc_logged_end: u8; }
@@ -103,6 +251,22 @@ fn code() -> (Vec<u8>, usize, usize) {
 }
 
 fn number(b: &[u8]) -> usize { u32::from_le_bytes(b.try_into().unwrap()) as usize }
+
+/// What the mixing needs: how much red, green and blue light the eye's three cones get, and the way back; a third and
+/// where cube roots start; 255 and 1; from 0x200 on how much light each byte of a colour is, and from 0x600 on where the
+/// next byte starts.
+fn numbers() -> Vec<u8> {
+    let light = |x: f64| (if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }) as f32;
+    let mut v = vec![0f32; 0x400];
+    let rows = |at: usize, m: [f32; 9], v: &mut Vec<f32>| for i in 0..9 { v[at / 4 + i % 3 * 4 + i / 3] = m[i] };
+    rows(0x20, [0.41222147, 0.53633254, 0.051445995, 0.2119035, 0.6806995, 0.10739696, 0.08830246, 0.28171884, 0.6299787], &mut v);
+    rows(0x50, [4.0767417, -3.3077116, 0.23096994, -1.268438, 2.6097574, -0.3413194, -0.0041960863, -0.7034186, 1.7076147], &mut v);
+    for i in 0..4 { (v[0x20 + i], v[0x24 + i]) = (1. / 3., f32::from_bits(0x2a51_19f2)) }
+    (v[0x2c], v[0x2d]) = (255., 1.);
+    for i in 0..256 { v[0x80 + i] = light(i as f64 / 255.) }
+    for i in 0..255 { v[0x180 + i] = light((i as f64 + 0.5) / 255.) }
+    v[NUMBERS / 4..].iter().flat_map(|x| x.to_le_bytes()).collect()
+}
 
 /// Whether a function fills in the colours the way we change them: the text's first, then the background and
 /// its other look, then the bar, with the text's of a message that failed to send further on.
@@ -167,9 +331,25 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     }
     let [(highlight, kind, message, mention)] = v[..] else { bail!("deleted messages: found {} highlights", v.len()) };
 
+    // Without the author, only their colours are missing.
+    let author = author(d, row).unwrap_or_else(|e| { eprintln!("RoleColorEverywhere in messages: {e:#}"); [0; 3] });
     let (mut code, second, slots) = code();
-    for (i, n) in [row, id, message, mention].into_iter().enumerate() { code[slots + 24 + i * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes()) }
+    for (i, n) in [row, id, message, mention].into_iter().chain(author).enumerate() { code[slots + 24 + i * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes()) }
     Ok(Extension::hooks(code, slots, vec![(slots + 8, colors), (slots + 16, kind)], vec![(patch(site + 1)?, 0), (patch(highlight)?, second)]))
+}
+
+/// Where a message is in its row, the author in that, and their id in that.
+fn author(d: &[u8], row: usize) -> Result<[usize; 3]> {
+    let all = |re: &str| -> Result<HashSet<Vec<usize>>> { Ok(Regex::new(re)?.captures_iter(d).map(|c| c.iter().skip(1).flatten().map(|g| g.as_bytes().iter().rev().fold(0, |n, b| n << 8 | *b as usize)).collect()).collect()) };
+    // mov rcx, [rbp + row]; mov r13, [rcx + message]; ..; test byte [r13 + ..], 1
+    let row: String = (row as u32).to_le_bytes().iter().map(|b| format!(r"\x{b:02x}")).collect();
+    let message = all(&format!(r"(?s-u)\x48\x8b\x8d{row}\x4c\x8b\xa9(....).{{20,60}}?\x41\xf6\x85....\x01"))?;
+    // Whether it's your own: mov rcx, [r13 + author]; mov rcx, [rcx + id]; cmp [rax + ..], rcx; jne; and when it was
+    // written, from its id: mov rax, [r13 + ..]; shr rax, 22
+    let author = all(r"(?s-u)\x49\x8b\x8d(....)\x48\x8b\x49(.)\x48\x39\x48.\x0f\x85....\x49\x8b\x85....\x48\xc1\xe8\x16")?;
+    let one = |v: HashSet<Vec<usize>>, what: &str| if v.len() == 1 { Ok(v.into_iter().next().unwrap()) } else { bail!("found {} {what}", v.len()) };
+    let (m, a) = (one(message, "messages in a row")?, one(author, "authors")?);
+    Ok([m[0], a[0], a[1]])
 }
 
 /// What's in the shared memory. `at` is 0 without the hook.
@@ -200,6 +380,20 @@ impl Marks {
     }
     fn change(&self, id: u64, on: bool) -> Option<(usize, u64)> { Some((IDS + self.ids.get(&id)? * 8, if on { id } else { NOBODY })) }
     pub fn style(&self, s: &Settings) { if self.on() { launch::poke(self.pid, self.at, &look(s)) } }
+    /// Gives messages their author's colour, from the memory with everybody's.
+    pub fn roles(&self, colors: &colors::Colors, s: &Settings) {
+        if !self.on() { return }
+        let [(a, from), (b, share)] = mix(colors.at(), s);
+        // What it's used with is there first.
+        launch::poke(self.pid, self.at + NUMBERS, &numbers());
+        launch::poke(self.pid, self.at + b, &share);
+        launch::poke(self.pid, self.at + a, &from);
+    }
+}
+fn mix(colors: usize, s: &Settings) -> [(usize, Vec<u8>); 2] {
+    let share = s.role_message_saturation.min(100);
+    let from = if s.colored_messages() && share > 0 { colors as u64 } else { 0 };
+    [(ROLES, from.to_le_bytes().into()), (SHARE, (share as f32 / 100.).to_le_bytes().into())]
 }
 fn look(s: &Settings) -> Vec<u8> { match (s.red_deletes(), &*s.delete_style) { (false, _) => [0, 0], (_, "overlay") => [0, OVERLAY], _ => [TEXT, 0] }.map(u32::to_le_bytes).concat() }
 
@@ -210,12 +404,25 @@ mod tests {
 
     // Stand-ins for Discord's two functions. They change everything a function may change.
     core::arch::global_asm!(r#"
+    .globl cc_test_text
+    .globl cc_test_kept
     cc_test_colors:
-        mov dword ptr [rcx], 1
+        mov eax, [rip+cc_test_text]
+        mov dword ptr [rcx], eax
         mov dword ptr [rcx+4], 2
         mov dword ptr [rcx+8], 3
         mov dword ptr [rcx+12], 4
         mov rax, rcx
+        lea r10, [rsp+8]
+        test r10b, 15
+        je 1f
+        int3
+    1:  pcmpeqd xmm0, xmm0
+        pcmpeqd xmm1, xmm1
+        pcmpeqd xmm2, xmm2
+        pcmpeqd xmm3, xmm3
+        pcmpeqd xmm4, xmm4
+        pcmpeqd xmm5, xmm5
         xor ecx, ecx
         xor edx, edx
         xor r8d, r8d
@@ -228,8 +435,204 @@ mod tests {
         xor ecx, ecx
         mov r9, -1
         ret
+    .data
+    cc_test_text: .long 1
+    .text
+    // Calls r14 with every register a function has to keep set to something, and leaves how many it didn't keep in r12.
+    cc_test_kept:
+        push rbx
+        push rsi
+        push rdi
+        push r12
+        push r13
+        push r14
+        push r15
+        push rbp
+        sub rsp, 0xc8
+        movups [rsp+0x20], xmm6
+        movups [rsp+0x30], xmm7
+        movups [rsp+0x40], xmm8
+        movups [rsp+0x50], xmm15
+        mov [rsp+0x60], rcx
+        mov rax, rcx
+        mov rbp, rdx
+        mov rcx, r8
+        mov rbx, 11
+        mov rsi, 12
+        mov rdi, 13
+        mov r12, 14
+        mov r13, 15
+        mov r14, 16
+        mov r15, 17
+        movq xmm6, rbx
+        movq xmm7, rsi
+        movq xmm8, rdi
+        movq xmm15, r12
+        mov [rsp+0x68], rdx
+        call rax
+        xor edx, edx
+        cmp rbx, 11
+        setne dl
+        cmp rsi, 12
+        setne cl
+        or dl, cl
+        cmp rdi, 13
+        setne cl
+        or dl, cl
+        cmp r12, 14
+        setne cl
+        or dl, cl
+        cmp r13, 15
+        setne cl
+        or dl, cl
+        cmp r14, 16
+        setne cl
+        or dl, cl
+        cmp r15, 17
+        setne cl
+        or dl, cl
+        cmp rbp, [rsp+0x68]
+        setne cl
+        or dl, cl
+        movq r8, xmm6
+        cmp r8, 11
+        setne cl
+        or dl, cl
+        movq r8, xmm7
+        cmp r8, 12
+        setne cl
+        or dl, cl
+        movq r8, xmm8
+        cmp r8, 13
+        setne cl
+        or dl, cl
+        movq r8, xmm15
+        cmp r8, 14
+        setne cl
+        or dl, cl
+        movzx eax, dl
+        movups xmm6, [rsp+0x20]
+        movups xmm7, [rsp+0x30]
+        movups xmm8, [rsp+0x40]
+        movups xmm15, [rsp+0x50]
+        add rsp, 0xc8
+        pop rbp
+        pop r15
+        pop r14
+        pop r13
+        pop r12
+        pop rdi
+        pop rsi
+        pop rbx
+        ret
     "#);
-    extern "C" { fn cc_test_colors(); fn cc_test_kind(); }
+    extern "C" { fn cc_test_colors(); fn cc_test_kind(); static mut cc_test_text: u32; fn cc_test_kept(code: *const u8, frame: *const u64, out: *mut u32) -> u64; }
+
+    /// The tests share the text's colour.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Mixes a text's colour in the row of a message by `author`, or in one where the author can't be found.
+    fn mixed(room: &[u64], text: &[u32], id: u64, author: u64, found: bool) -> Vec<u32> {
+        use windows_sys::Win32::System::Memory::*;
+        let (mut c, _, slots) = code();
+        let who = [0u64, 0, 0, author];
+        let message = [0u64, 0, who.as_ptr() as u64];
+        let row = [0u64, id, message.as_ptr() as u64];
+        let frame = [0u64, row.as_ptr() as u64];
+        for (i, v) in [room.as_ptr() as u64, cc_test_colors as *const () as u64, cc_test_kind as *const () as u64, 8, 8, 8, 3, if found { 16 } else { 0 }, 16, 24].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
+        unsafe {
+            let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
+            std::ptr::copy_nonoverlapping(c.as_ptr(), at, c.len());
+            let out = text.iter().map(|t| {
+                let mut o = [0u32; 4];
+                cc_test_text = *t;
+                assert_eq!(cc_test_kept(at, frame.as_ptr(), o.as_mut_ptr()), 0);
+                cc_test_text = 1;
+                assert_eq!(o[1..], [2, 3, 4]);
+                o[0]
+            }).collect();
+            VirtualFree(at as _, 0, MEM_RELEASE);
+            out
+        }
+    }
+
+    /// What CSS says color-mix(in oklab, role share%, text) is.
+    fn css(role: u32, text: u32, share: f64) -> [f64; 4] {
+        let lab = |c: u32| {
+            let [r, g, b] = [24, 16, 8].map(|s| { let x = (c >> s & 255) as f64 / 255.; if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) } });
+            let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+            let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+            let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+            [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s]
+        };
+        let (a, b, ta) = (lab(role), lab(text), (text & 255) as f64 / 255.);
+        let alpha = share + (1. - share) * ta;
+        let [l, x, y] = std::array::from_fn(|i| (a[i] * share + b[i] * (1. - share) * ta) / alpha);
+        let c = [l + 0.3963377774 * x + 0.2158037573 * y, l - 0.1055613458 * x - 0.0638541728 * y, l - 0.0894841775 * x - 1.2914855480 * y].map(|v| v * v * v);
+        let [r, g, b] = [[4.0767416621, -3.3077115913, 0.2309699292], [-1.2684380046, 2.6097574011, -0.3413193965], [-0.0041960863, -0.7034186147, 1.7076147010]]
+            .map(|m| { let v = m[0] * c[0] + m[1] * c[1] + m[2] * c[2]; (if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1. / 2.4) - 0.055 }).clamp(0., 1.) * 255. });
+        [r, g, b, alpha * 255.]
+    }
+
+    #[test]
+    fn texts_get_their_authors_color() {
+        let _one = ONE.lock();
+        let (guild, author, message) = (7_000_000_001u64, 1_300_000_000_000_000_123u64, 1_400_000_000_000_000_000u64);
+        let mut x = Settings { role_messages: true, ..Default::default() };
+        x.plugins.role_color_everywhere = true;
+        let mut colors = vec![0u64; colors::ROOM / 8];
+        colors[1] = guild;
+        // A color as colors.rs writes it, in the second place because the first is taken.
+        let key = author.wrapping_mul(HASH) ^ guild;
+        let slot = 0x1000 / 8 + (key.wrapping_mul(HASH) >> 47) as usize * 2;
+        (colors[slot], colors[slot + 2]) = (1, key);
+        let mut room = vec![0u64; ROOM / 8];
+        for (i, n) in numbers().chunks(8).enumerate() { room[NUMBERS / 8 + i] = u64::from_le_bytes(n.try_into().unwrap()) }
+        let set = |room: &mut Vec<u64>, x: &Settings, colors: &[u64]| for (o, b) in mix(colors.as_ptr() as usize, x) { let mut n = [0; 8]; n[..b.len()].copy_from_slice(&b); room[o / 8] = u64::from_le_bytes(n) };
+        let mut seed = 5u64;
+        let mut next = || { seed = seed.wrapping_mul(HASH).wrapping_add(0x1234567); (seed >> 32) as u32 };
+        let mut texts: Vec<u32> = vec![0xdbdee1ff, 0x313338ff, 0xffffffff, 0x000000ff, 0xff0000ff, 0x00ff00ff, 0x0000ffff, 0xdbdee180, 0x12345600, 0xffffff01];
+        texts.extend((0..150).map(|i| next() | if i % 3 == 0 { 0 } else { 0xff }));
+        let mut roles: Vec<u32> = vec![0xe74c3cff, 0x000001ff, 0xffffffff, 0x0000ffff, 0x00ff00ff, 0xff0000ff];
+        roles.extend((0..40).map(|_| next() | 0xff));
+        for share in [10, 30, 70, 100] {
+            x.role_message_saturation = share;
+            set(&mut room, &x, &colors);
+            for role in &roles {
+                colors[slot + 3] = *role as u64;
+                for (t, got) in texts.iter().zip(mixed(&room, &texts, message, author, true)) {
+                    let want = css(*role, *t, share as f64 / 100.);
+                    for (i, w) in want.into_iter().enumerate() { let g = (got >> (24 - i * 8) & 255) as f64; assert!((g - w).abs() < 0.52, "{role:08x} {t:08x} {share}: {got:08x}, not {want:?}") }
+                }
+            }
+        }
+        // Everything that leaves the text as it is.
+        let same = |room: &[u64], author: u64, found: bool| assert_eq!(mixed(room, &texts, message, author, found), texts);
+        same(&room, author + 1, true);
+        same(&room, author, false);
+        colors[slot + 3] = 0;
+        same(&room, author, true);
+        colors[slot + 3] = 0xe74c3cff;
+        colors[1] = 0;
+        same(&room, author, true);
+        colors[1] = guild + 1;
+        same(&room, author, true);
+        colors[1] = guild;
+        assert_ne!(mixed(&room, &texts[..1], message, author, true)[0], texts[0]);
+        for (on, plugin, share) in [(false, true, 30), (true, false, 30), (true, true, 0)] {
+            (x.role_messages, x.plugins.role_color_everywhere, x.role_message_saturation) = (on, plugin, share);
+            set(&mut room, &x, &colors);
+            same(&room, author, true);
+        }
+        // Deleted messages stay red.
+        (x.role_messages, x.plugins.role_color_everywhere, x.role_message_saturation, x.plugins.message_logger, x.delete_style) = (true, true, 30, true, "text".into());
+        set(&mut room, &x, &colors);
+        room[0] = u64::from_le_bytes(look(&x).try_into().unwrap());
+        let o = Marks::default().slot(message).unwrap();
+        room[o / 8] = message;
+        assert_eq!(mixed(&room, &texts[..1], message, author, true)[0], TEXT);
+        assert_ne!(mixed(&room, &texts[..1], message + 1, author, true)[0], TEXT);
+    }
 
     /// Runs the real instructions with a shared memory of ours.
     fn run(room: &[u64], id: u64) -> ([u32; 4], u8) {
@@ -255,6 +658,7 @@ mod tests {
 
     #[test]
     fn only_logged_messages_change() {
+        let _one = ONE.lock();
         let mut m = Marks::default();
         let mut room = vec![0u64; ROOM / 8];
         // Many ids, so that some have to move over.
@@ -282,7 +686,8 @@ mod tests {
         some[o / 8] = n;
         assert_eq!((run(&some, ids[1500]).0[0], m.change(3, true)), (TEXT, None));
         // A full neighbourhood ends the search too.
-        let full = vec![7u64; ROOM / 8];
+        let mut full = vec![7u64; ROOM / 8];
+        full[ROLES / 8] = 0;
         assert_eq!(run(&full, 9), ([1, 2, 3, 4], 1));
     }
 
@@ -294,6 +699,7 @@ mod tests {
         let x = find(&pe).unwrap();
         let (b, p) = x.place(pe.base, pe.base + 0x3000_0000).unwrap();
         let slots = code().2;
+        assert!(!b[slots + 56..slots + 80].chunks(8).any(|c| c == [0; 8]));
         println!("{:x?} {:x?}", b[slots..].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(), p.iter().map(|p| p.rva).collect::<Vec<_>>());
     }
 }

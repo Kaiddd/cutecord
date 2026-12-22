@@ -132,6 +132,8 @@ pub const OPTIONS: &[Opt] = &[
     opt("role_voice_users", "role_color_everywhere", "Voice Users", Kind::Switch, "Show role colors in the voice chat user list"),
     opt("role_reactors_list", "role_color_everywhere", "Reactors List", Kind::Switch, "Show role colors in the reactors list"),
     opt("role_poll_results", "role_color_everywhere", "Poll Results", Kind::Switch, "Show role colors in the poll results"),
+    opt("role_messages", "role_color_everywhere", "Color Chat Messages", Kind::Switch, "Color chat messages based on the author's role color"),
+    opt("role_message_saturation", "role_color_everywhere", "Message Saturation", Kind::Choice(&[("0", "0"), ("10", "10"), ("20", "20"), ("30", "30"), ("40", "40"), ("50", "50"), ("60", "60"), ("70", "70"), ("80", "80"), ("90", "90"), ("100", "100")]), "Intensity of message coloring."),
     opt("name_mode", "show_me_your_name", "Mode", Kind::Choice(&[("user-nick", "Username then nickname"), ("nick-user", "Nickname then username"), ("user", "Username only"), ("nick", "Nickname only")]), "How to display usernames and nicks"),
     opt("friend_nicknames", "show_me_your_name", "Friend Nicknames", Kind::Choice(&[("dms", "Show friend nicknames only in direct messages"), ("always", "Prefer friend nicknames over server nicknames"), ("fallback", "Prefer server nicknames over friend nicknames")]), "How to prioritise friend nicknames over server nicknames"),
     opt("display_names", "show_me_your_name", "Display Names", Kind::Switch, "Use display names in place of usernames"),
@@ -196,6 +198,8 @@ pub struct Settings {
     pub role_voice_users: bool,
     pub role_reactors_list: bool,
     pub role_poll_results: bool,
+    pub role_messages: bool,
+    pub role_message_saturation: u32,
     pub show_timeouts: bool,
     pub show_invites_paused: bool,
     pub show_mod_view: bool,
@@ -259,7 +263,7 @@ fn mode<'a, D: serde::Deserializer<'a>>(d: D) -> Result<String, D::Error> {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            plugins: Default::default(), name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, names_in_replies: false, timer_format: "stopwatch".into(), original_images_in_chat: false, count_in_list: true, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "note".into(), log_deletes: true, log_edits: true, log_attachments: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
+            plugins: Default::default(), name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, names_in_replies: false, timer_format: "stopwatch".into(), original_images_in_chat: false, count_in_list: true, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, role_messages: false, role_message_saturation: 30, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "note".into(), log_deletes: true, log_edits: true, log_attachments: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
             channel_filter: "all".into(), show_mode: "lock".into(), platform_in_list: true, platform_in_messages: true, voice_in_profile: true, voice_in_member_list: true, voice_in_messages: true, typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
@@ -312,11 +316,12 @@ impl Settings {
     }
     /// MessageLogger: whether deleted messages are drawn in red, which needs code in Discord.
     pub fn red_deletes(&self) -> bool { self.plugins.message_logger && self.delete_style != "note" }
+    pub fn colored_messages(&self) -> bool { self.plugins.role_color_everywhere && self.role_messages }
     /// Options that only matter when Discord starts, as text. Those of plugins that are off don't count.
     pub fn at_start(&self) -> String {
         let p = &self.plugins;
         let q = p.loading_quotes.then_some((self.loading_preset_quotes, self.loading_discord_quotes, &self.loading_quotes));
-        format!("{q:?} {} {:?} {:?} {:?}", self.red_deletes(), p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier),
+        format!("{q:?} {} {} {:?} {:?} {:?}", self.red_deletes(), self.colored_messages(), p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier),
             p.show_hidden_things.then_some((self.show_timeouts, self.show_invites_paused, self.show_mod_view)))
     }
     /// Replaces everything with a file made by Export.

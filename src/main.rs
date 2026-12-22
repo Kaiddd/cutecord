@@ -130,7 +130,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     // Not seen working for long yet: off after a crash.
     let mut new = |on: bool, name: &str, find| hook(on, name, if safe::allowed() { find } else { |_| bail!(safe::WHY) });
     let reacted = new(s.plugins.who_reacted, "WhoReacted", reacted::find);
-    let logged = new(s.red_deletes(), "MessageLogger", logged::find);
+    let logged = new(s.red_deletes() || s.colored_messages(), if s.red_deletes() { "MessageLogger" } else { "RoleColorEverywhere (messages)" }, logged::find);
     let colors = new(s.plugins.role_color_everywhere, "RoleColorEverywhere", colors::find);
     let author = new(s.plugins.show_me_your_name, "ShowMeYourName", author::find);
     let copy = new(s.plugins.copy_file_contents, "CopyFileContents", copyfile::find);
@@ -194,6 +194,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             *app.logged.lock().unwrap() = marks;
             let colors = colors::Colors::new(hook(f.colors.take(), colors::ROOM)?.unwrap_or(0), p.pid);
             colors.style(&s);
+            app.logged.lock().unwrap().roles(&colors, &s);
             *app.colors.lock().unwrap() = colors;
             let author = author::Names::new(hook(f.author.take(), author::ROOM)?.unwrap_or(0), p.pid);
             {

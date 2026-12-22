@@ -310,6 +310,8 @@ pub struct Colors { at: usize, pid: u32, used: HashSet<usize>, known: HashMap<u6
 
 impl Colors {
     pub fn new(at: usize, pid: u32) -> Self { Self { at, pid, ..Default::default() } }
+    /// The shared memory, which logged.rs reads too.
+    pub fn at(&self) -> usize { self.at }
     /// Where something has to be written for a colour, if it's new.
     fn set(&mut self, key: u64, color: u32) -> Option<(usize, [u8; 16])> {
         let slot = match self.known.get(&key) {
