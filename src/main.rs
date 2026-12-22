@@ -14,6 +14,7 @@ mod sidebar;
 mod state;
 mod tools;
 mod ui;
+mod voice;
 mod volume;
 mod win;
 
@@ -75,7 +76,7 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
-    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
+    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
@@ -86,12 +87,14 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let video = s.plugins.disable_hardware_acceleration.then(|| video_module(exe).map_err(|e| format!("{e:#}")));
     if let Some(v) = &video { report.push(("DisableHardwareAcceleration".into(), v.as_ref().map(|v| v.1.len()).map_err(Clone::clone))) }
     let pe = scan::Pe::open(exe)?;
-    let favorites = s.plugins.favorite_emoji_first.then(|| favorites::find(&pe)).and_then(|r| {
-        report.push(("FavoriteEmojiFirst".into(), r.as_ref().map(|_| 1).map_err(|e| format!("{e:#}"))));
+    let mut hook = |on: bool, name: &str, find: fn(&scan::Pe) -> Result<sidebar::Extension>| on.then(|| find(&pe)).and_then(|r| {
+        report.push((name.into(), r.as_ref().map(|x| x.changes()).map_err(|e| format!("{e:#}"))));
         r.map_err(|e| eprintln!("skipped: {e:#}")).ok()
     });
+    let favorites = hook(s.plugins.favorite_emoji_first, "FavoriteEmojiFirst", favorites::find);
+    let voice = hook(s.plugins.voice_download, "VoiceDownload", voice::find);
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
-    let f = Found { key, patches, section, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, video };
+    let f = Found { key, patches, section, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -125,8 +128,9 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         let t = Instant::now();
         let s = app.settings.read().unwrap().clone();
         let f = match found(&exe, &s, sandbox).and_then(|mut f| {
-            let shared = f.favorites.take().and_then(|x| launch::hook(&p, x, favorites::ROOM).map_err(|e| eprintln!("skipped: {e:#}")).ok());
-            *app.favorites.lock().unwrap() = shared.map(|at| (at, 0));
+            let hook = |x: Option<sidebar::Extension>, room| x.and_then(|x| launch::hook(&p, x, room).map_err(|e| eprintln!("skipped: {e:#}")).ok());
+            *app.favorites.lock().unwrap() = hook(f.favorites.take(), favorites::ROOM).map(|at| (at, 0));
+            app.voice.store(hook(f.voice.take(), voice::ROOM).unwrap_or(0), Ordering::Relaxed);
             launch::begin(&p, &f.patches, f.section.as_ref())?;
             Ok(f)
         }) { Ok(f) => f, Err(e) => { p.kill(); return Err(e) } };
@@ -180,7 +184,9 @@ fn main() {
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
             match video_module(&e) { Ok((n, p)) => println!("  video decoders: {} in {n}", p.len()), Err(e) => println!("  {e:#}") }
-            match scan::Pe::open(&e).and_then(|pe| favorites::find(&pe)) { Ok(_) => println!("  FavoriteEmojiFirst: 1"), Err(e) => println!("  {e:#}") }
+            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find)] {
+                match scan::Pe::open(&e).and_then(|pe| find(&pe)) { Ok(x) => println!("  {name}: {}", x.changes()), Err(e) => println!("  {e:#}") }
+            }
             println!("  rollout experiments: {}", scan::Pe::open(&e)?.rollout_experiments().unwrap_or_default().join(", "));
             if p.len() < 3 || report.iter().any(|r| r.1.is_err()) { bail!("some patches are missing") }
             Ok(())

@@ -34,10 +34,11 @@ impl Extension {
     fn align(&mut self, n: usize) -> usize { self.blob.resize(self.blob.len().next_multiple_of(n), 0); self.blob.len() }
     fn text(&mut self, t: &str) -> usize { let at = self.blob.len(); self.blob.extend(t.bytes()); at }
 
-    /// Code to run before a function of Discord's, by changing one call of it. `memory`: where the address of the
-    /// shared memory goes in it. `next`: where the function's address goes, and the function.
-    pub fn hook(code: Vec<u8>, memory: usize, next: (usize, usize), call: Patch) -> Self {
-        Self { blob: code, memory, pointers: vec![(next.0, To::Image(next.1))], leas: vec![(call.rva, call.old, 0)], ..Default::default() }
+    /// Code to run instead of functions of Discord's, by changing calls of them. `memory`: where the address of the
+    /// shared memory goes in it. `functions`: where the addresses of Discord's functions go, and the functions.
+    /// `calls`: the calls, and where in the code they go now.
+    pub fn hooks(code: Vec<u8>, memory: usize, functions: Vec<(usize, usize)>, calls: Vec<(Patch, usize)>) -> Self {
+        Self { blob: code, memory, pointers: functions.into_iter().map(|(o, f)| (o, To::Image(f))).collect(), leas: calls.into_iter().map(|(c, o)| (c.rva, c.old, o)).collect(), ..Default::default() }
     }
     pub fn share(&mut self, at: usize) { self.blob[self.memory..self.memory + 8].copy_from_slice(&(at as u64).to_le_bytes()) }
 

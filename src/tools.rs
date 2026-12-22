@@ -5,7 +5,7 @@
 use crate::{draw::Picture, pop::{Block, Dialog, Press, Show}, proxy::App, state::*};
 use bytes::Bytes;
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
+use std::{sync::{atomic::Ordering, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Do { Raw, CopyFile, WhoReacted, SaveVoice, Forget, CopyUrl, Avatar, Decoration, Banner, ServerInfo }
@@ -122,7 +122,7 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
     let list = match t {
         Target::Message { id, .. } => {
             let Some(m) = st.messages.get(id).map(|c| &c.msg) else { return vec![] };
-            vec![(p.copy_file_contents && text_file(m).is_some(), Do::CopyFile), (p.voice_download && voice_file(m).is_some(), Do::SaveVoice), (p.who_reacted && !m.list("reactions").is_empty(), Do::WhoReacted),
+            vec![(p.copy_file_contents && text_file(m).is_some(), Do::CopyFile), (p.voice_download && app.voice.load(Ordering::Relaxed) == 0 && voice_file(m).is_some(), Do::SaveVoice), (p.who_reacted && !m.list("reactions").is_empty(), Do::WhoReacted),
                 (p.view_raw, Do::Raw), (st.deleted.contains_key(id) || st.edits.contains_key(id), Do::Forget)]
         }
         Target::User(id) => {
@@ -233,7 +233,7 @@ async fn server(app: &App, id: &str) -> Show {
 async fn fetch_attachment(app: &App, a: &Value, max: u64) -> Option<Bytes> {
     let u = reqwest::Url::parse(a.s("url")?).ok()?;
     if u.scheme() != "https" || !matches!(u.host_str()?, "cdn.discordapp.com" | "media.discordapp.net") || a["size"].as_u64()? > max { return None }
-    let r = app.http.get(u).timeout(Duration::from_secs(20)).send().await.ok()?;
+    let r = app.http.get(u.as_str().replacen("https://cdn.discordapp.com", &app.cdn, 1)).timeout(Duration::from_secs(20)).send().await.ok()?;
     if r.status().is_success() { r.bytes().await.ok() } else { None }
 }
 
@@ -243,6 +243,14 @@ async fn copy_file(app: &App, m: &Value) -> Result<String, String> {
     let b = fetch_attachment(app, a, 5 << 20).await.ok_or("Couldn't download the file")?;
     crate::win::copy(std::str::from_utf8(&b).map_err(|_| "This isn't a text file")?);
     Ok("Copied file contents to clipboard!".into())
+}
+
+/// The download button of a voice message was pressed. `shown`: what its player shows.
+pub fn save_shown(app: &Arc<App>, shown: [u64; 2]) {
+    if std::env::var_os("CUTECORD_SANDBOX").is_some() { eprintln!("voice message: {shown:?}") }
+    let is = |v: &Value| v.s("id").and_then(|i| i.parse().ok()).is_some_and(|i: u64| shown.contains(&i));
+    let id = app.st().messages.iter().find(|(_, c)| voice_file(&c.msg).is_some_and(|f| is(&c.msg) || is(f))).map(|(i, _)| i.clone());
+    start(app, Do::SaveVoice, Target::Message { channel: String::new(), id: id.unwrap_or_default() });
 }
 
 async fn save_voice(app: &App, m: &Value) -> Result<String, String> {

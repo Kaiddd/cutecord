@@ -317,7 +317,7 @@ impl Pe {
         re.find(d).map(|m| String::from_utf8_lossy(m.as_bytes()).into())
     }
 
-    fn u64_at(&self, rva: usize) -> Option<usize> { Some(u64::from_le_bytes(self.bytes(rva, 8)?.try_into().ok()?) as usize) }
+    pub fn u64_at(&self, rva: usize) -> Option<usize> { Some(u64::from_le_bytes(self.bytes(rva, 8)?.try_into().ok()?) as usize) }
     /// A text the program points to: address, then length.
     fn text_at(&self, rva: usize) -> Option<&[u8]> { self.bytes(self.u64_at(rva)?.checked_sub(self.base)?, self.u64_at(rva + 8).filter(|n| *n < 1024)?) }
 
@@ -400,7 +400,7 @@ impl Pe {
     }
 
     /// The functions using a text of the client.
-    fn users_of(&self, text: &[u8]) -> Result<Vec<usize>> {
+    pub fn users_of(&self, text: &[u8]) -> Result<Vec<usize>> {
         let at = self.find_rdata(text)?;
         let mut f = self.lea_refs_any(at)?.into_iter().map(|r| self.function_start(r.0)).collect::<Result<Vec<_>>>()?;
         f.sort_unstable(); f.dedup();

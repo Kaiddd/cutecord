@@ -122,7 +122,7 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let [(at, old, sort)] = &found[..] else { bail!("favourites: found {} sorts", found.len()) };
     if pe.callers(*sort)?.len() != 1 || pe.function_start(*sort)? != *sort { bail!("favourites: the sort isn't what it was") }
     let (code, memory, next) = code();
-    Ok(Extension::hook(code, memory, (next, *sort), Patch { what: "favourites first".into(), rva: *at, old: old.clone(), new: vec![] }))
+    Ok(Extension::hooks(code, memory, vec![(next, *sort)], vec![(Patch { what: "favourites first".into(), rva: *at, old: old.clone(), new: vec![] }, 0)]))
 }
 
 #[cfg(test)]
