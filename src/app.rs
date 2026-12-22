@@ -42,6 +42,8 @@ pub struct App {
     pub logged: Mutex<logged::Marks>,
     /// The messages only the logger still shows, for the code that offers less for them.
     pub kept: Mutex<logged::Marks>,
+    /// Collapse Deleted: the same, for those that are folded up.
+    pub folded: Mutex<logged::Marks>,
     pub colors: Mutex<colors::Colors>,
     /// ShowMeYourName: the names Discord knows.
     pub author: Mutex<author::Names>,
@@ -92,7 +94,7 @@ impl App {
         Ok(Arc::new(Self {
             pace: Default::default(), link: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), copied: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), copied: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
@@ -617,7 +619,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" if s.plugins.message_logger => {
                 let (keep, gone) = messages::deleted(d, s, st);
                 // Before Discord draws them again.
-                for marks in [&app.logged, &app.kept] { marks.lock().unwrap().add(keep.iter().filter_map(|m| match &m["id"] { Value::String(i) => Some(i), _ => None })) }
+                for marks in [&app.logged, &app.kept, &app.folded] { marks.lock().unwrap().add(keep.iter().filter_map(|m| match &m["id"] { Value::String(i) => Some(i), _ => None })) }
                 let seq = v["s"].clone();
                 let mut out: Vec<Value> = keep.into_iter().map(|mut m| { rewrite(&mut m, s, st, None); json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }) }).collect();
                 if !gone.is_empty() {
