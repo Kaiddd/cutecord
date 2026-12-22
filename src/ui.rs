@@ -348,7 +348,12 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                     if app.s().plugins.message_click_actions && shown.is_none() && menus.shown.is_none() {
                         let double = last.as_ref().is_some_and(|l| c.when - l.when < Duration::from_millis(GetDoubleClickTime() as u64) && (c.at.x - l.at.x).abs() < 5 && (c.at.y - l.at.y).abs() < 5);
                         if double || c.backspace {
-                            if let Some((e, ch, id)) = t.message(c.at) { let s = app.s(); if c.backspace { if s.click_to_delete { app.delete_message(&ch, &id) } } else if (c.modifier || !s.click_needs_modifier) && app.can_answer(&ch, &id) && if app.is_mine(&id) { s.click_to_edit } else { s.click_to_reply } { t.press_main_action(&e); } }
+                            if let Some((e, ch, id)) = t.message(c.at) { let s = app.s(); if c.backspace { if s.click_to_delete { app.delete_message(&ch, &id) } } else if (c.modifier || !s.click_needs_modifier) && app.can_answer(&ch, &id) && if app.is_mine(&id) { s.click_to_edit } else { s.click_to_reply } {
+                                // Vencord's reply doesn't look at Shift when it's what a double click needs.
+                                let plain = |m| app.reply.lock().unwrap_or_else(|e| e.into_inner()).plain(m);
+                                if s.click_needs_modifier { plain(id.parse().unwrap_or(0)) }
+                                if t.press_main_action(&e).is_none() && s.click_needs_modifier { plain(0) }
+                            } }
                         }
                         last = (!double).then_some(c);
                     }

@@ -147,6 +147,8 @@ pub struct State {
     pub screen: String,
     /// ShowMeYourName: whether names are changed in Discord's data, since they can't be where Discord draws authors.
     pub names_everywhere: bool,
+    /// NoReplyMention: whether Discord itself knows whom replies mention, so that nothing sent is changed.
+    pub reply_default: bool,
     /// Whose names may have changed.
     pub renamed: HashSet<String>,
     /// What this account calls its friends.

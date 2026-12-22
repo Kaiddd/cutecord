@@ -1,6 +1,6 @@
 //! The loopback proxy between Discord and discord.com. Addresses carry a random key, so nothing else
 //! on this PC can use it. If anything here can't handle some traffic, that traffic passes unchanged.
-use crate::{author, codec::Codec, colors, copyfile, favorites, launch, logged, reacted, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
+use crate::{author, codec::Codec, colors, copyfile, favorites, launch, logged, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
 use anyhow::Result;
 use axum::{body::Body, extract::{ws::{self, WebSocket}, FromRequestParts, Request, State as Ax, WebSocketUpgrade}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}, Router};
 use bytes::Bytes;
@@ -46,6 +46,8 @@ pub struct App {
     pub colors: Mutex<colors::Colors>,
     /// ShowMeYourName: the names Discord knows.
     pub author: Mutex<author::Names>,
+    /// NoReplyMention: whom Discord mentions in new replies.
+    pub reply: Mutex<reply::Replies>,
     /// Discord's own font files, from the installed client.
     pub fonts: RwLock<Vec<Vec<u8>>>,
     /// The icons next to names, in Discord's memory.
@@ -78,7 +80,7 @@ impl App {
         Ok(Arc::new(Self {
             up: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), colors: Default::default(), author: Default::default(), copied: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), copied: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.
@@ -135,6 +137,7 @@ impl App {
     /// RoleColorEverywhere: mentions have the colours of this server.
     fn on_screen(&self, g: Option<String>, st: &mut State) { st.screen = g.unwrap_or_default(); self.recolor(st) }
     fn recolor(&self, st: &mut State) {
+        self.reply.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());
         self.colors.lock().unwrap_or_else(|e| e.into_inner()).update(st);
         self.author.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());
     }
@@ -538,7 +541,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let (users, auth) = (std::mem::take(&mut st.users), std::mem::take(&mut st.auth));
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, shown: old.shown, auth, open: old.open, red: old.red, names_everywhere: old.names_everywhere, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, ..Default::default() };
+    *st = State { users, shown: old.shown, auth, open: old.open, red: old.red, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }

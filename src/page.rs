@@ -185,6 +185,7 @@ impl Page {
         self.app.logged.lock().unwrap().style(&self.app.s());
         self.app.colors.lock().unwrap().style(&self.app.s());
         self.app.author.lock().unwrap().style(&self.app.s());
+        { let st = self.app.st(); self.app.reply.lock().unwrap().update(&st, &self.app.s()); }
     }
     fn act(&mut self, a: Act, x: f32) {
         if a != Act::CopyReport { if let Act::Edit(k) = a { return self.focus(k, x) } }
