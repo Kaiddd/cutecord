@@ -99,9 +99,6 @@ pub const OPTIONS: &[Opt] = &[
     opt("text_replace", "text_replace", "Rules", Kind::Rules, "Find, what to put instead, and the text a message must contain for the rule to apply (optional)"),
     opt("icon_format", "view_icons", "Format", Kind::Choice(&[("webp", "webp"), ("png", "png"), ("jpg", "jpg")]), "Choose the image format to use for non-animated images. Animated images will always use .webp"),
     opt("icon_size", "view_icons", "Image Size", Kind::Choice(&[("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024"), ("2048", "2048"), ("4096", "4096")]), "The image size to use"),
-    opt("reaction_limit", "who_reacted", "Reaction Limit", Kind::Choice(&[("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8"), ("9", "9"), ("10", "10")]), "Only show for messages with at most this many reactions"),
-    opt("reactor_limit", "who_reacted", "Reactor Limit", Kind::Text, "Only show for reactions with at most this many users who reacted (0 to always show)"),
-    opt("who_reacted_not_read_only", "who_reacted", "Disable Read Only Channels", Kind::Switch, "Disable showing for messages sent in channels that you cannot send messages, such as announcement channels"),
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -134,6 +131,7 @@ pub struct Settings {
     pub text_replace: Vec<Rule>,
     pub icon_format: String,
     pub icon_size: u32,
+    /// WhoReacted's, for the avatars in reactions. Not on the settings page while those are off.
     pub reaction_limit: u32,
     pub reactor_limit: u32,
     pub who_reacted_not_read_only: bool,

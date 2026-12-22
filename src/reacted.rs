@@ -19,7 +19,7 @@ const ASK: u32 = 0x8000 + 61;
 /// How many are shown at most, and the smallest size, like the mutual friends in a profile.
 const LOOK: u64 = 5 | 1 << 16 | 0x101 << 32;
 
-// The first replaces a call Discord makes for a message's reactions (rcx: what it calls its context, needed later).
+// The first replaces a call Discord makes whenever it asks for the theme, to remember who's asked (rcx).
 // The second replaces the call that fills a reaction (rdi: message, rsi: its emoji: 1 and an id, or 0, then a
 // name's address and length at 24 and 32).
 core::arch::global_asm!(r#"
@@ -31,7 +31,7 @@ core::arch::global_asm!(r#"
 cc_reacted_context:
     mov rax, [rip+cc_reacted_slots]
     mov [rax+8], rcx
-    jmp [rip+cc_reacted_slots+16]
+    jmp [rip+cc_reacted_slots+48]
 .p2align 4
 cc_reacted:
     push rbx
@@ -137,7 +137,7 @@ cc_reacted:
     ret
 8:  .ascii "who-reacted"
 .p2align 3
-cc_reacted_slots: .fill 6, 8, 0
+cc_reacted_slots: .fill 7, 8, 0
 cc_reacted_end:
 "#);
 extern "C" { fn cc_reacted(); fn cc_reacted_context(); static cc_reacted_slots: u8; static cc_reacted_end: u8; }
@@ -181,15 +181,14 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     } }
     stacks.sort_unstable(); stacks.dedup();
     let [(stack, theme)] = stacks[..] else { bail!("reactions: found {} ways to draw avatars", stacks.len()) };
-    // Reactions ask for the theme too, before each is laid out: mov rcx, ..; call theme
-    let ask = regex(r"[\x48\x49\x4c]\x89[\xc1-\xf9]\xe8(....)")?;
-    let mut calls = vec![(call.clone(), 0)];
-    for f in pe.users_of(b"reaction-count-in-{}-{}")? { let (a, d) = body(f)?; calls.extend(ask.captures_iter(d).filter_map(|c| c.get(1)).filter(|m| to(a, *m) == theme).map(|m| (patch(a, m), 1))) }
-    if calls.len() < 2 { bail!("reactions: no theme") }
+    // The first thing asking for the theme does with its argument: push ..; sub rsp, n; mov rsi, rcx; call
+    let (a, d) = body(theme)?;
+    let c = regex(r"^[\x50-\x57]{1,5}\x48\x81\xec....\x48\x89\xce\xe8(....)")?.captures(d).context("reactions: another theme")?;
+    let (look, next) = (patch(a, c.get(1).unwrap()), to(a, c.get(1).unwrap()));
     let post = pe.import("PostThreadMessageW").context("reactions: no way to tell")?;
     let (code, fill, slots) = code();
-    let functions = [*children, theme, stack, *add, post].into_iter().enumerate().map(|(i, f)| (slots + 8 + i * 8, f)).collect();
-    Ok(Extension::hooks(code, slots, functions, calls.into_iter().map(|(p, n)| (p, [fill, 0][n])).collect()))
+    let functions = [*children, theme, stack, *add, post, next].into_iter().enumerate().map(|(i, f)| (slots + 8 + i * 8, f)).collect();
+    Ok(Extension::hooks(code, slots, functions, vec![(call.clone(), fill), (look, 0)]))
 }
 
 /// The key the instructions above make for a message and an emoji.
@@ -223,6 +222,9 @@ impl Shown {
         Some((at, b))
     }
 }
+
+/// Off unless asked for: nobody has seen these avatars drawn yet. Until then there's the "Who Reacted" menu entry.
+pub fn wanted() -> bool { std::env::var_os("CUTECORD_REACTION_AVATARS").is_some() }
 
 /// Waits for what Discord asks. That starts before it has a window, so it has its own thread.
 pub fn listen(app: &Arc<App>, pid: u32) {
@@ -345,4 +347,84 @@ pub fn changed(app: &Arc<App>, d: &Value, by: i64) {
 pub fn refresh(app: &Arc<App>) {
     let all: Vec<_> = app.reacted.lock().unwrap().reactions.iter().map(|(k, r)| (*k, r.channel.clone(), r.message.clone())).collect();
     for (k, ch, id) in all { want(app, k); show(app, k); app.redraw(&ch, &id) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Mutex;
+    use windows_sys::Win32::System::Memory::*;
+    // Calls rcx(rdx) with rdi and rsi as given.
+    core::arch::global_asm!(r#"
+    .globl cc_reacted_test
+    cc_reacted_test:
+        push rdi
+        push rsi
+        sub rsp, 0x28
+        mov rax, rcx
+        mov rcx, rdx
+        mov rdi, r8
+        mov rsi, r9
+        call rax
+        add rsp, 0x28
+        pop rsi
+        pop rdi
+        ret
+    "#);
+    extern "C" { fn cc_reacted_test(f: usize, a: usize, rdi: u64, rsi: usize) -> usize; }
+    static DID: Mutex<Vec<String>> = Mutex::new(vec![]);
+    static ASKED: Mutex<[usize; 2]> = Mutex::new([0; 2]);
+    fn did(s: String) { DID.lock().unwrap().push(s) }
+    fn read<T: Copy>(p: usize) -> T { unsafe { (p as *const T).read_unaligned() } }
+    fn text(p: usize) -> String { unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(read::<usize>(p + 8) as *const u8, read(p + 16))).into() } }
+    extern "C" fn children(row: usize) -> usize { did(format!("children {row}")); row }
+    static THEME: [usize; 4] = [0, 0, 2, 1000];
+    extern "C" fn theme(cx: usize) -> usize { did(format!("theme {cx}")); THEME.as_ptr() as usize }
+    extern "C" fn next(cx: usize) -> usize { cx + 1 }
+    extern "C" fn stack(p: usize, theme: usize) -> usize {
+        assert_eq!((read::<usize>(p), read::<u8>(p + 0x18), read::<u8>(p + 0x30), read::<usize>(p + 0x48), read::<u64>(p + 0x50)), (0, 0x18, 0xff, 0, LOOK));
+        let l: Vec<_> = (0..read::<usize>(p + 16)).map(|i| read::<usize>(p + 8) + i * 48).map(|i| format!("{}={}", text(i), text(i + 24))).collect();
+        did(format!("{} {} {theme}", text(p + 0x18), l.join(" ")));
+        77
+    }
+    extern "C" fn add(p: usize, c: usize) -> usize { did(format!("add {c}")); p + 1 }
+    extern "C" fn post(t: u32, m: u32, k: usize, slot: usize) -> i32 { did(format!("ask {t} {m:x}")); *ASKED.lock().unwrap() = [k, slot]; 1 }
+
+    #[test]
+    fn avatars_are_asked_for_once_and_then_drawn() {
+        let mut mem = vec![0u64; ROOM / 8];
+        let at = mem.as_mut_ptr() as usize;
+        let post = [post as *const () as usize];
+        let (mut code, fill, slots) = code();
+        for (i, f) in [at, children as *const () as usize, theme as *const () as usize, stack as *const () as usize, add as *const () as usize, post.as_ptr() as usize, next as *const () as usize].into_iter().enumerate() { code[slots + i * 8..][..8].copy_from_slice(&f.to_le_bytes()) }
+        let took = || std::mem::take(&mut *DID.lock().unwrap());
+        let name = "👍";
+        let plain = [0usize, 9, 9, name.as_ptr() as usize, name.len()];
+        let custom = [1usize, 1234567890123456789, 0, 0, 0];
+        unsafe {
+            let p = VirtualAlloc(std::ptr::null(), code.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
+            p.copy_from(code.as_ptr(), code.len());
+            let draw = |e: &[usize; 5]| cc_reacted_test(p as usize + fill, 5, 42, e.as_ptr() as usize);
+            ((at + 16) as *mut u64).write_volatile(LOOK);
+            // Nobody to ask yet.
+            assert_eq!((draw(&plain), took()), (5, vec!["children 5".to_string()]));
+            (at as *mut u32).write_volatile(3);
+            assert_eq!((draw(&plain), took()), (5, vec!["children 5".to_string(), format!("ask 3 {ASK:x}")]));
+            assert_eq!((draw(&plain), took()), (5, vec!["children 5".to_string()]));
+            let [k, slot] = *ASKED.lock().unwrap();
+            assert_eq!(Some(k as u64), key("42", &json!({ "id": null, "name": name })));
+            let mut s = Shown::new(at);
+            let mut put = |who: &[(String, String)]| { let (a, b) = s.list(who).unwrap(); (a as *mut u8).copy_from(b.as_ptr(), b.len()); ((slot + 8) as *mut usize).write_volatile(a) };
+            put(&[("Bob".into(), "http://a/1".into()), ("Ann".into(), "http://a/2".into())]);
+            // Without a context there's nothing to ask for the theme.
+            assert_eq!((draw(&plain), took()), (5, vec!["children 5".to_string()]));
+            assert_eq!(cc_reacted_test(p as usize, 8, 0, 0), 9);
+            assert_eq!((draw(&plain), took()), (6, ["children 5", "theme 8", "who-reacted Bob=http://a/1 Ann=http://a/2 1016", "add 77"].map(String::from).to_vec()));
+            put(&[]);
+            assert_eq!((draw(&plain), took()), (5, vec!["children 5".to_string()]));
+            draw(&custom);
+            assert_eq!(Some(ASKED.lock().unwrap()[0] as u64), key("42", &json!({ "id": "1234567890123456789", "name": "x" })));
+        }
+    }
 }
