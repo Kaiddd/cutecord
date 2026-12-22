@@ -120,10 +120,12 @@ pub fn decorate(m: &mut Value, s: &Settings, st: &mut State) {
         // Until when it said that.
         if st.dimmed && s.delete_style != "cutecord" { text += &dimmed(old, &edited(m, st, olds.get(i + 1).map_or(written(m), |n| &n.at))); continue }
         let lines: Vec<_> = old.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("-# {l}")).collect();
-        if !lines.is_empty() { text += &format!("{} (edited)\n", lines.join("\n")) }
+        text += &if lines.is_empty() { "-# (edited)\n".into() } else { format!("{} (edited)\n", lines.join("\n")) };
     }
     let lost = st.lost.get(id).filter(|_| s.log_attachments).cloned().unwrap_or_default();
-    for a in &lost { text += &format!("-# {} (deleted)\n", a.s("filename").unwrap_or("file").replace(['_', '*', '~', '`', '|'], " ")) }
+    // Pictures are grey instead, like in Vencord.
+    let grey = |a: &Value| st.greyed && s.red_deletes() && a.s("content_type").is_some_and(|t| t.starts_with("image/"));
+    for a in lost.iter().filter(|a| !grey(a)) { text += &format!("-# {} (deleted)\n", a.s("filename").unwrap_or("file").replace(['_', '*', '~', '`', '|'], " ")) }
     let says = fake.map(String::as_str).or(m.s("content")).unwrap_or("").to_string();
     text += &says;
     if let Some(at) = st.deleted.get(id) {
@@ -133,7 +135,7 @@ pub fn decorate(m: &mut Value, s: &Settings, st: &mut State) {
     }
     let text = text.trim_start_matches('\n').to_string();
     // What's different about how it's drawn, apart from its text.
-    let look = if st.deleted.contains_key(id) { format!("{} {}", s.delete_style, st.plain.contains(id)) } else { String::new() };
+    let look = if st.deleted.contains_key(id) { format!("{} {}", s.delete_style, st.plain.contains(id)) } else if lost.iter().any(grey) { "grey".into() } else { String::new() };
     let times = st.texts.show(id, Some(&text).filter(|t| **t != says).cloned(), &look);
     m["content"] = if times.is_some() || st.texts.on() && author(m) == st.me && look.is_empty() { says } else { text }.into();
     if let Some(n) = times.filter(|n| *n > 0) { differ(m, n) }
@@ -303,7 +305,14 @@ mod tests {
         assert!(st.has_history("100") && st.log_of("9") == ["100"] && st.log_of("8").is_empty());
         // What's remembered is what Discord has.
         assert_eq!(st.messages["100"].msg.list("attachments").len(), 1);
-        s.log_attachments = false;
+        // A picture that's grey needs no words, unlike other files.
+        st.greyed = true;
+        assert!(shown(with(&["b"]), &s, &mut st).0.contains("(deleted)"));
+        st.lost.get_mut("100").unwrap()[0]["content_type"] = "image/png".into();
+        assert_eq!(shown(with(&["b"]), &s, &mut st), ("hi".into(), vec!["b".into(), "a".into()]));
+        s.delete_style = "cutecord".into();
+        assert!(shown(with(&["b"]), &s, &mut st).0.contains("(deleted)"));
+        (s.delete_style, s.log_attachments) = ("text".into(), false);
         assert_eq!(shown(with(&["b"]), &s, &mut st), ("hi".into(), vec!["b".into()]));
         // Deleting it afterwards and clearing that leaves nothing behind.
         deleted(&json!({ "id": "100", "channel_id": "9" }), &s, &mut st);
@@ -454,6 +463,11 @@ mod tests {
         let mut b = json!({ "content": "y", "attachments": [{ "id": "q" }, { "id": "p" }] });
         without_lost(&mut b, "5", &st);
         assert_eq!(b["attachments"], json!([{ "id": "q" }]));
+        // A grey picture says it's different without words.
+        st.greyed = true;
+        let pic = |files: &[&str]| { let mut m = msg(6, "x", true); m["attachments"] = files.iter().map(|f| json!({ "id": f, "filename": f, "content_type": "image/png" })).collect(); m };
+        see(pic(&["p"]), &s, &mut st);
+        for _ in 0..2 { assert_eq!(see(pic(&[]), &s, &mut st), is("x", "678001", "")) }
         s.logger_ignore_self = true;
         see(msg(3, "a", false), &s, &mut st);
         assert_eq!(see(msg(3, "b", true), &s, &mut st), is("b", "678000", ""));

@@ -657,7 +657,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let users = std::mem::take(&mut st.users);
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, raw_users: old.raw_users, banners: old.banners, profiles: old.profiles, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, texts: old.texts, lost: old.lost, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
+    *st = State { users, raw_users: old.raw_users, banners: old.banners, profiles: old.profiles, shown: old.shown, open: old.open, red: old.red, dimmed: old.dimmed, greyed: old.greyed, texts: old.texts, lost: old.lost, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }

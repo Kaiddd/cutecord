@@ -9,13 +9,15 @@
 use crate::{logged, scan::{Patch, Pe}, sidebar::Extension};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::atomic::{AtomicBool, Ordering}};
 
 /// The same ids in shared memory as in logged.rs, and before them its look: nothing is grey while that's 0.
 /// Then how many deleted messages are being drawn inside each other (0x10), what draws one (0x40), and a copy of the
 /// table with the functions of what's in a message (0x80). The same for a tile: whether the one being made is of a deleted
 /// attachment (0x48), the table it's a copy of (0x50), what draws it (0x58), and the copy (0xc0).
 pub const ROOM: usize = logged::ROOM;
+/// Whether that works for attachments, too.
+pub static TILES: AtomicBool = AtomicBool::new(false);
 
 // The slots: the shared memory, two functions of Discord's, then where the row is in what the first gets, where the id
 // is in the row, and where the mouse is in the window. Then what turns an address into a picture, and what makes a tile.
@@ -319,6 +321,7 @@ pub fn find(pe: &Pe) -> Result<Extension> {
             for a in t.addresses { calls.push((patch(a)?, address)) }
             for m in t.makes { calls.push((patch(m)?, tile)) }
             functions.extend([(slots + 48, t.address), (slots + 56, t.make)]);
+            TILES.store(true, Ordering::Relaxed);
         }
         Err(e) => eprintln!("grey attachments: {e:#}"),
     }

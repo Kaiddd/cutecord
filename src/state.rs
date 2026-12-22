@@ -211,6 +211,8 @@ pub struct State {
     pub deleted: HashMap<String, u64>,
     /// The deleted messages that aren't highlighted anymore.
     pub plain: HashSet<String>,
+    /// Whether attachments an edit took away can be grey.
+    pub greyed: bool,
     /// Whether Discord can draw old versions like normal text, only fainter.
     pub dimmed: bool,
     /// What Discord draws instead of messages' own text.
