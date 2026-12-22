@@ -120,6 +120,7 @@ pub const BARE_PAGE: Icon = Icon { name: "Lock", places: 0, size: 0, color: 1 };
 // For colours like those of Discord's own buttons with icons: +de0 theme(app) -> what says where its colours are, +de8 where the colour of icons
 // is in there, +df0 the one when they're pointed at, +df8 where a style has the text's colour, +e00 colour for a style(result, rgba),
 // +e08 new style(result), +e10 where a box has the style for when it's pointed at, +e18 and for when its group is, +e20 what a box has(box).
+// For mentions of channels, in a theme: +cf0 the text's colour, +cf8 the background.
 // For the list of friends, in a style: +e28 whether it grows or shrinks, +e30 its size before that, +e38 round corners, +e40 the background, +e70 width and height;
 // in a theme: +e48 a button's background, +e50 the one when its row is pointed at; from rbp in the row's function: +e58 the user's id, +e60 the app.
 // +e68 makes room for one more in a list(list).
@@ -638,7 +639,7 @@ cute_cave_inside:
 
 // What's in the tooltip about a voice channel, in place of its text (rcx: for the result, whose first 8 bytes are 0 for only the text;
 // rdx: where there's which text; r9: the app). That has, each after its length: the text for a tooltip without all this, what kind of channel it
-// is, its name, an icon like in the table, how many more there are than avatars, and the addresses of those.
+// is, its name, its icon if it's to look like a mention (0: one without), an icon like in the table, how many more there are than avatars, and the addresses of those.
 cute_cave_who:
     push rbx
     push rsi
@@ -671,7 +672,15 @@ cute_cave_who:
     lea rsi, [rdx + r8]
     test r8d, r8d
     jz 2f
+    cmp r15d, 1
+    jne 3f
+    cmp dword ptr [rsi], 0
+    je 3f
+    lea rcx, [rsp + 0x40]
+    call cute_cave_mention
+    jmp 2f
     // "body-sm/semibold", in the tooltip's own colour.
+3:
     lea rcx, [rsp + 0x160]
     mov r9d, 17
     xor eax, eax
@@ -681,6 +690,8 @@ cute_cave_who:
     call cute_cave_into
 2:  dec r15d
     jnz 1b
+    mov eax, [rsi]
+    lea rsi, [rsi + rax + 4]
     lea rcx, [rsp + 0xd0]
     mov dl, 6
     call cute_cave_line
@@ -750,6 +761,99 @@ cute_cave_who:
     pop r15
     pop r14
     pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+
+// Puts a channel into the box at rcx as Discord shows mentions: its name, r8 long, is at rdx and its icon after that and its length.
+// The app is in r13, and the text's number in r14.
+cute_cave_mention:
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    push r15
+    sub rsp, 0x1f0
+    mov rbx, rcx
+    mov rsi, rdx
+    mov edi, r8d
+    // The icon and the name, 4 pixels apart.
+    lea r15, [rsp + 0x40]
+    mov rcx, r15
+    mov dl, 4
+    call cute_cave_line
+    lea rdx, [rsi + rdi + 4]
+    cmp qword ptr [rdx], 0
+    je 1f
+    lea rcx, [rsp + 0x20]
+    call cute_cave_icon
+    mov rcx, r15
+    lea rdx, [rsp + 0x20]
+    call [rip + D + 0x70]
+1:  lea r12, [rsp + 0xd0]
+    mov rcx, r12
+    mov rdx, rsi
+    mov r8d, edi
+    // "body-sm/medium"
+    mov r9d, 16
+    xor eax, eax
+    call cute_cave_text
+    mov rcx, r15
+    mov rdx, r12
+    call cute_cave_into
+    // 2 pixels more at each side: the space between that and nothing.
+    lea rdi, [rsp + 0x160]
+    mov rcx, rdi
+    mov dl, 2
+    call cute_cave_line
+    mov rcx, rdi
+    call cute_cave_space
+    mov rcx, rdi
+    mov rdx, r15
+    call cute_cave_into
+    mov rcx, rdi
+    call cute_cave_space
+    mov rcx, r12
+    mov rdx, rdi
+    mov r8, r14
+    bts r8, 59
+    call cute_cave_id
+    mov rcx, r13
+    call cute_cave_theme
+    mov rsi, rax
+    mov rcx, r12
+    call [rip + D + 0x9b8]
+    mov rdi, rax
+    mov rcx, rax
+    mov rax, [rip + D + 0xcf0]
+    mov edx, [rsi + rax]
+    call cute_cave_text_colour
+    mov rcx, rdi
+    mov rax, [rip + D + 0xcf8]
+    mov edx, [rsi + rax]
+    call cute_cave_background
+    // Corners of 3 pixels.
+    add rdi, [rip + D + 0xe38]
+    movabs rax, 0x4040000000000000
+    mov ecx, 4
+    rep stosq
+    // In a line of its own, so that it's only as wide as it has to be.
+    mov rcx, r15
+    xor edx, edx
+    call cute_cave_line
+    lea rcx, [rsp + 0x20]
+    mov rdx, r12
+    call [rip + D + 0x9b0]
+    mov rcx, r15
+    lea rdx, [rsp + 0x20]
+    call [rip + D + 0x70]
+    mov rcx, rbx
+    mov rdx, r15
+    call cute_cave_into
+    add rsp, 0x1f0
+    pop r15
     pop r12
     pop rdi
     pop rsi
@@ -857,6 +961,22 @@ cute_cave_tip:
     pop rbx
     ret
 
+// Where the colours are of the app in rcx.
+cute_cave_theme:
+    sub rsp, 0x28
+    // A theme is somewhere by itself (0), or shared in one of two ways, which it comes behind.
+    call [rip + D + 0xde0]
+    mov ecx, [rax + 0x10]
+    mov rax, [rax + 0x18]
+    test ecx, ecx
+    jz 1f
+    add rax, 0x10
+    cmp ecx, 1
+    jne 1f
+    add rax, 0x60
+1:  add rsp, 0x28
+    ret
+
 // Gives the box at r12, which has an id, the colours of Discord's icons that can be clicked, for the app in rcx. With 0 in edx it also
 // looks like the buttons in the list of friends.
 cute_cave_colours:
@@ -866,17 +986,9 @@ cute_cave_colours:
     push r13
     sub rsp, 0x2c8
     mov edi, edx
-    // A theme is somewhere by itself (0), or shared in one of two ways, which it comes behind.
-    call [rip + D + 0xde0]
-    mov ecx, [rax + 0x10]
-    mov rbx, [rax + 0x18]
-    test ecx, ecx
-    jz 2f
-    add rbx, 0x10
-    cmp ecx, 1
-    jne 2f
-    add rbx, 0x60
-2:  mov rcx, r12
+    call cute_cave_theme
+    mov rbx, rax
+    mov rcx, r12
     call [rip + D + 0x9b8]
     mov rsi, rax
     mov rax, [rip + D + 0xde8]
@@ -3704,6 +3816,25 @@ impl Cave {
         self.calls.push(call(pe, at, make, With::Inside, 0)?);
         Ok(())
     }
+    /// The colours of mentions, for the channel in the tooltip of voice channels.
+    pub fn mentions(&mut self, pe: &Pe) -> Result<()> {
+        const LOOKS: &str = "icons next to names: mentions look different";
+        let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1).or(self.values.iter().find(|v| v.0 == o).map(|v| v.1 as usize));
+        let (Some(colour), true) = (has(0xe00), [0x8c8, 0x9b8, 0xde0, 0xdf8, 0xe38, 0xe40].iter().all(|o| has(*o).is_some())) else { bail!("{WHAT}: tooltips, colours or corners not found") };
+        let one = |p: &str| -> Result<regex::bytes::Captures> { Ok(Regex::new(p)?.captures(pe.bytes(only(pe, p, "colours of mentions")?, 128).context("code")?).context(LOOKS)?) };
+        let to = |at: usize| calls(pe, at, at + 5).first().map(|c| c.1);
+        // The text of a mention: mov edx, [rdi + colour]; lea rdi, ..; mov rcx, rdi; call; lea rax, ..; cmp byte [rax - 4], 0 (whether it has one of its own); cmovne rdi, rax
+        let p = r"(?s-u)\x8b\x97(....)\x48\x8d\x7c\x24.\x48\x89\xf9(\xe8)....\x48\x8d\x44\x24.\x80\x78\xfc\x00\x48\x0f\x45\xf8";
+        let m = one(p)?;
+        let (text, sets) = (int(&m[1]), only(pe, p, "colours of mentions")? + m.get(2).context("code")?.start());
+        // What's behind all kinds of text: .. mov edx, [r14 + colour] ..; lea rcx, ..; call; jmp; and once more for one with a colour of its own: mov edx, [r14 + colour]
+        let p = r"(?s-u)\x80\x7b.\x00\x74.\x41\x8b\x56.\xeb.\x41\x8b\x96(....)\xeb.\x41\x8b\x96....\xeb.\x80\x7b.\x00\x0f\x84....\x41\x8b\x96....\x48\x8d\x4c\x24.(\xe8)....\xeb.\x41\x8b\x96(....)\x48\x8d\x4c\x24.\xe8";
+        let m = one(p)?;
+        let (back, fills) = (int(&m[1]), only(pe, p, "colours of mentions")? + m.get(2).context("code")?.start());
+        if text != back + 4 || int(&m[3]) != back || to(sets) != Some(colour) || to(fills) != Some(colour) { bail!("{LOOKS}: {text:x} {back:x}") }
+        self.values.extend([(0xcf0, text as u64), (0xcf8, back as u64)]);
+        Ok(())
+    }
     /// How long somebody has been in a voice channel, on their card there.
     pub fn times(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "icons next to names: cards of people in voice channels look different";
@@ -3854,7 +3985,8 @@ pub struct Typing { pub channel: u64, pub text: String, pub avatars: Vec<String>
 /// What the tooltip about a voice channel says: all of it as text, and in Vencord's look what kind of channel it is, its name, whether it's locked, the
 /// addresses of who is there, and how many more there are.
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct Room { pub text: String, pub title: String, pub name: String, pub locked: bool, pub avatars: Vec<String>, pub more: usize }
+pub struct Room { pub text: String, pub title: String, pub name: String, /// The name as a mention has it, without the server's.
+    pub channel: String, pub icon: &'static str, pub locked: bool, pub avatars: Vec<String>, pub more: usize }
 /// That as `cute_cave_people` reads it.
 fn people(t: &Typing) -> Vec<u8> {
     let more = if t.more > 0 { format!("+{}", t.more) } else { String::new() };
@@ -3864,7 +3996,8 @@ fn people(t: &Typing) -> Vec<u8> {
 fn several<'a>(t: impl IntoIterator<Item = &'a String>) -> Vec<u8> { t.into_iter().flat_map(|t| [&(t.len() as u32).to_le_bytes(), t.as_bytes()].concat()).collect() }
 
 /// The table in Discord's memory.
-pub struct Table { process: *mut c_void, base: usize, at: usize, numbers: HashMap<String, u16>, rows: HashMap<u64, usize>, used: Vec<u64>, plugins: Vec<bool>, texts: Texts, counts: HashMap<u64, Option<(Option<u64>, u64)>>, /// Whether the voice panel has a timer of its own.
+pub struct Table { process: *mut c_void, base: usize, at: usize, numbers: HashMap<String, u16>, rows: HashMap<u64, usize>, used: Vec<u64>, plugins: Vec<bool>, texts: Texts, counts: HashMap<u64, Option<(Option<u64>, u64)>>, /// Whether channels can look like mentions.
+    mentions: bool, /// Whether the voice panel has a timer of its own.
     pub panel: bool, joins: bool, profiles: bool, covers: bool }
 /// The texts in Discord's memory, by what they are about: their places and what they say; and where the next one goes.
 #[derive(Default)]
@@ -3896,14 +4029,16 @@ impl Texts {
 }
 unsafe impl Send for Table {}
 impl Table {
-    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![], texts: Texts::default(), counts: HashMap::new(), panel: c.calls.iter().any(|c| matches!(c.with, With::Panel)), joins: c.calls.iter().any(|c| matches!(c.with, With::Go)), profiles: c.functions.iter().any(|f| f.0 == 0x908), covers: c.calls.iter().any(|c| matches!(c.with, With::Picture)) }.start() }
+    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![], texts: Texts::default(), counts: HashMap::new(), mentions: c.values.iter().any(|v| v.0 == 0xcf0), panel: c.calls.iter().any(|c| matches!(c.with, With::Panel)), joins: c.calls.iter().any(|c| matches!(c.with, With::Go)), profiles: c.functions.iter().any(|f| f.0 == 0x908), covers: c.calls.iter().any(|c| matches!(c.with, With::Picture)) }.start() }
     fn start(mut self) -> Self { let t = self.texts.start(); self.say(t); self }
     fn say(&self, t: Vec<(usize, Vec<u8>)>) { for (at, b) in t { self.write(self.base + SLOTS + at, &b) } }
     /// What icons about a voice channel say when they're pointed at.
     pub fn room(&mut self, about: u64, r: &Room) {
         let icon = self.numbers.get(if r.locked { "VoiceLock" } else { "VoiceNormal" }).map_or(vec![], |n| (*n as u64 | 18 << 24 | (VOICE as u64) << 32).to_le_bytes().to_vec());
         let more = if r.more > 0 { format!("+{}", r.more) } else { String::new() };
-        let all = [r.text.as_bytes(), r.title.as_bytes(), r.name.as_bytes(), &icon, more.as_bytes()].into_iter().chain(r.avatars.iter().map(|a| a.as_bytes()));
+        // Without the icon it's still a mention.
+        let (name, mention) = if self.mentions { (&r.channel, self.numbers.get(r.icon).map_or(0, |n| *n as u64 | 14 << 24).to_le_bytes().to_vec()) } else { (&r.name, vec![]) };
+        let all = [r.text.as_bytes(), r.title.as_bytes(), name.as_bytes(), &mention, &icon, more.as_bytes()].into_iter().chain(r.avatars.iter().map(|a| a.as_bytes()));
         let t = self.texts.put_in(about, if r.text.is_empty() { vec![] } else { all.flat_map(|t| [&(t.len() as u32).to_le_bytes(), t].concat()).collect() });
         self.say(t)
     }
@@ -4163,7 +4298,7 @@ mod tests {
     cave_test_used: .quad 0
     cave_test_kept: .skip 0x98
     .p2align 4
-    cave_test_heap: .skip 0x1000
+    cave_test_heap: .skip 0x4000
     .text
     "#);
     extern "C" {
@@ -4184,7 +4319,7 @@ mod tests {
                 let (b, p) = c.place(0, at).unwrap();
                 std::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, b.len());
                 assert!(VirtualProtect(at as _, CODE, PAGE_EXECUTE_READ, &mut 0) != 0);
-                Self { at, entries: p.iter().map(|p| (p.rva + 5).wrapping_add_signed(i32::from_le_bytes(p.new[1..5].try_into().unwrap()) as isize)).collect(), log: vec![0; 128 * 8] }
+                Self { at, entries: p.iter().map(|p| (p.rva + 5).wrapping_add_signed(i32::from_le_bytes(p.new[1..5].try_into().unwrap()) as isize)).collect(), log: vec![0; 256 * 8] }
             }
         }
         fn put(&self, o: usize, v: &[u64]) { unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), (self.at + CODE + o) as *mut u64, v.len()) } }
@@ -4469,7 +4604,7 @@ mod tests {
         for p in [&raw const cute_cave_draw, &raw const cute_cave_who] { h.entries.push(h.at + addr(p) - addr(&raw const cute_cave)) }
         let mut t = Table::new(-1isize as _, h.at, &Cave::default());
         t.numbers.insert("VoiceNormal".into(), 290);
-        let mut r = Room { text: "All of it".into(), title: "In Voice Chat".into(), name: "Zo\u{eb} (S)".into(), locked: false, avatars: vec!["https://a".into(), "https://bb".into()], more: 0 };
+        let mut r = Room { text: "All of it".into(), title: "In Voice Chat".into(), name: "Zo\u{eb} (S)".into(), channel: String::new(), icon: "", locked: false, avatars: vec!["https://a".into(), "https://bb".into()], more: 0 };
         let what = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).filter(|c| *c != 1).collect::<Vec<_>>();
         let said = |l: &[[u64; 8]]| l.iter().filter(|c| c[0] == 3).map(|c| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() }).collect::<Vec<_>>();
         let mut tip = [0u64; 8];
@@ -4503,11 +4638,37 @@ mod tests {
             let kept = unsafe { std::ptr::read_volatile(&raw const cave_test_kept) };
             assert_eq!((kept[0], kept[2]), (2, 2));
         }
+        // The channel as a mention, with and without an icon, and with a theme by itself or in what it's shared in.
+        let mut f = f;
+        f.extend([(0xde0, cave_test_room as unsafe extern "C" fn()), (0xe00, cave_test_4), (0xe08, cave_test_1), (0xe20, cave_test_room)]);
+        let mut h = Here::new(&f, &[(0x8c8, 0x18), (0x9c0, 0x48), (0xcf0, 0x204), (0xcf8, 0x200), (0xde8, 0x208), (0xdf0, 0x20c), (0xe10, 0xf8), (0xdf8, 0x20), (0xe38, 0xd0), (0xe40, 0x80)], &[(With::Inside, cave_test_9, 0)]);
+        h.entries.push(h.at + addr(&raw const cute_cave_who) - addr(&raw const cute_cave));
+        let mut t = Table::new(-1isize as _, h.at, &Cave { values: vec![(0xcf0, 0x204)], ..Default::default() });
+        for (n, i) in [("VoiceNormal", 290), ("Stage", 300)] { t.numbers.insert(n.into(), i); }
+        let colours: Vec<u32> = (0..0x100).collect();
+        r.more = 0;
+        for (icon, kind, before) in [("Stage", 0, 0), ("Stage", 1, 0x70), ("VoiceNormal", 2, 0x10), ("", 0, 0)] {
+            (r.channel, r.icon) = ("Zo\u{eb}".into(), icon);
+            t.room(77, &r);
+            let n = t.texts.all[&77].0 as u64;
+            unsafe { cave_test_bytes = [0; 32]; cave_test_bytes[2] = kind; cave_test_bytes[3] = colours.as_ptr() as u64 - before }
+            let mut out = [u64::MAX; 5];
+            let (_, l) = h.run(1, [out.as_mut_ptr() as u64, &n as *const _ as u64, 3, 0xa99, 0, 0, 0, 0]);
+            let mention = [3, 7, 6, 7, 6, 7, 6, 7, 6, 7, 2, 10, 10, 4, 4, 6, 7, 6, 7];
+            assert_eq!(what(&l)[4..][..if icon.is_empty() { 0 } else { 2 }], [8, 7][..if icon.is_empty() { 0 } else { 2 }]);
+            assert_eq!(what(&l)[if icon.is_empty() { 4 } else { 6 }..][..mention.len()], mention);
+            assert_eq!(said(&l), ["In Voice Chat", "Zo\u{eb}"]);
+            // The app's theme, first the text's colour and then what's behind it, the two of the icon below, and the corners.
+            assert!(l.iter().any(|c| c[..2] == [10, 0xa99]));
+            assert_eq!(l.iter().filter(|c| c[0] == 4).map(|c| c[2]).collect::<Vec<_>>(), [0x81, 0x80, 0x82, 0x83]);
+            let b = unsafe { std::ptr::read_volatile(&raw const cave_test_bytes) };
+            assert!(b[4] as u32 == 1 && b[16] == 0 && b[19..25] == [0; 6] && b[26..30] == [0x4040_0000_0000_0000; 4] && b[25] == 0 && b[30] == 0);
+        }
         // Everybody left: only the text there was.
         let n = t.texts.all[&77].0 as u64;
         t.room(77, &Room::default());
         let mut out = [u64::MAX; 5];
-        let (_, l) = h.run(2, [out.as_mut_ptr() as u64, &n as *const _ as u64, 3, 4, 0, 0, 0, 0]);
+        let (_, l) = h.run(1, [out.as_mut_ptr() as u64, &n as *const _ as u64, 3, 4, 0, 0, 0, 0]);
         assert!(l.is_empty() && out[0] == 0);
     }
 
@@ -5055,6 +5216,8 @@ mod tests {
         c.colours(&pe).unwrap();
         assert_eq!(c.values.iter().filter(|v| matches!(v.0, 0xfd0 | 0xfd8)).count(), 2);
         c.friends(&pe).unwrap();
+        c.mentions(&pe).unwrap();
+        assert!(["VoiceNormal", "Stage", "Lock"].iter().all(|n| c.numbers.contains_key(*n)));
         c.openings(&pe).unwrap();
         c.chats(&pe).unwrap();
         let x = c.calls.last().unwrap();

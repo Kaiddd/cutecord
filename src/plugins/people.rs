@@ -139,12 +139,17 @@ pub fn about_voice(c: &str, st: &State, cdn: &str) -> Room {
     let more = all - who.len();
     let g = st.channel_guild.get(c).and_then(|g| Some((g, st.guilds.get(g)?)));
     let raw = g.and_then(|g| g.1.channels.get(c));
-    let title = if hidden(c, st) { format!("In a hidden {} channel", if raw.is_some_and(|c| c["type"] == 13) { "stage" } else { "voice" }) } else { "In Voice Chat".into() };
-    let name = raw.and_then(|r| r.s("name")).or(st.channel_names.get(c).map(String::as_str)).map_or(String::new(), |n| match g { Some((_, g)) => format!("{n} ({})", g.name), None => n.into() });
+    let stage = raw.is_some_and(|c| c["type"] == 13);
+    let title = if hidden(c, st) { format!("In a hidden {} channel", if stage { "stage" } else { "voice" }) } else { "In Voice Chat".into() };
+    let channel = raw.and_then(|r| r.s("name")).or(st.channel_names.get(c).map(String::as_str)).unwrap_or_default().to_string();
+    let name = match g { Some((_, g)) if !channel.is_empty() => format!("{channel} ({})", g.name), _ => channel.clone() };
+    let locked = locked(c, st);
+    // Like Discord's in mentions. Calls in direct messages have none.
+    let icon = if raw.is_none() { "" } else if locked { "Lock" } else if stage { "Stage" } else { "VoiceNormal" };
     let (names, rest) = (who.iter().map(|w| w.0).collect::<Vec<_>>().join(", "), if more > 0 { format!(" +{more}") } else { String::new() });
     let text = [&title, &name, &(names + &rest)].into_iter().filter(|t| !t.is_empty()).map(String::as_str).collect::<Vec<_>>().join("\n");
     let avatars = who.iter().map(|(_, id)| { let g = g.map_or("", |g| g.0); super::channels::small(id, g, st.member_avatars.get(&(g.to_string(), id.to_string())), st, cdn) }).collect();
-    Room { text, title, name, locked: locked(c, st), avatars, more }
+    Room { text, title, name, channel, icon, locked, avatars, more }
 }
 
 pub fn sort_requests(d: &mut Value, s: &Settings) {
@@ -268,6 +273,7 @@ mod tests {
         let about_voice = |c: &str, st: &State| about_voice(c, st, "https://cdn");
         let room = about_voice("7", &st);
         assert_eq!((&*room.text, &*room.title, &*room.name, room.locked, room.more), ("In Voice Chat\nGeneral (Server)\nAlice, Bobby", "In Voice Chat", "General (Server)", false, 0));
+        assert_eq!((&*room.channel, room.icon), ("General", "VoiceNormal"));
         assert_eq!(room.avatars, ["https://cdn/embed/avatars/0.png"; 2]);
         for i in 10..22 { st.note_voice(&json!({ "user_id": i.to_string(), "channel_id": "7" })) }
         assert!(about_voice("7", &st).avatars.len() == 12 && about_voice("7", &st).more == 2);
@@ -279,12 +285,20 @@ mod tests {
         assert!(icons("2", &s, &st).is_empty());
         s.plugins.show_hidden_channels = true;
         assert!(!icons("2", &s, &st).is_empty() && locked("7", &st) && !locked("8", &st));
-        assert!(about_voice("7", &st).locked);
+        assert!(about_voice("7", &st).locked && about_voice("7", &st).icon == "Lock");
         assert_eq!(about_voice("7", &st).text, "In a hidden voice channel\nGeneral (Server)\nAlice, Bobby");
+        let g = st.guilds.get_mut("9").unwrap();
+        g.roles.insert("9".into(), json!({ "permissions": "1049600" }));
+        g.channels.get_mut("7").unwrap()["type"] = json!(13);
+        assert_eq!(about_voice("7", &st).icon, "Stage");
         // Somebody who moves changes both channels.
         st.rooms.clear();
         st.note_voice(&json!({ "user_id": "2", "channel_id": "8" }));
         assert!(st.rooms.len() == 2 && about_voice("8", &st).text == "In Voice Chat\nBobby");
+        // A call in a direct message.
+        st.channel_names.insert("8".into(), "Alice".into());
+        let call = about_voice("8", &st);
+        assert_eq!((&*call.name, &*call.channel, call.icon), ("Alice", "Alice", ""));
         st.note_voice(&json!({ "user_id": "2", "channel_id": null }));
         assert_eq!(about_voice("8", &st), Room::default());
     }
