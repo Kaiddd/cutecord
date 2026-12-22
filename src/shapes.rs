@@ -19,6 +19,14 @@ pub const PLATFORMS: [(&str, &str, [f32; 4], &str, &str); 5] = [
     ("vr", "VrHeadset", [1., 5., 23., 19.], "0 0 24 24", "M8.46 8.64a1 1 0 0 1 1 1c0 .44-.3.8-.72.92l-.11.07c-.08.06-.2.19-.2.41a.99.99 0 0 1-.98.86h-.06a1 1 0 0 1-.94-1.05l.02-.32c.05-1.06.92-1.9 1.99-1.9ZM15.55 5a5.5 5.5 0 0 1 5.15 3.67h.3a2 2 0 0 1 2 2v3.18a2 2 0 0 1-2 1.99h-.2A4.54 4.54 0 0 1 16.55 19a4.45 4.45 0 0 1-3.6-1.83 1.2 1.2 0 0 0-1.9 0 4.44 4.44 0 0 1-3.9 1.82 4.54 4.54 0 0 1-3.94-3.15H3a2 2 0 0 1-2-2v-3.18c0-1.1.9-1.99 2-1.99h.3A5.5 5.5 0 0 1 8.46 5h7.09Zm-7.1 2C6.6 7 5.06 8.5 4.97 10.41l-.02.66v3.18c0 1.43 1.05 2.66 2.34 2.74.85.06 1.63-.32 2.14-1.01a3.2 3.2 0 0 1 2.57-1.3c1 0 1.97.48 2.57 1.3.5.69 1.3 1.08 2.14 1.01 1.3-.08 2.34-1.31 2.34-2.74l-.02-3.84a3.54 3.54 0 0 0-3.49-3.43H8.45Z"),
 ];
 
+/// MemberCount's, the same: a circle for who is online and a ring for all, with a line 4 wide.
+pub const COUNTS: [(&str, &str, [f32; 4], &str, &str); 2] = [
+    ("disc", "", [4., 4., 20., 20.], "0 0 24 24", "M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16Z"),
+    ("ring", "", [2., 2., 22., 22.], "0 0 24 24", "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20Zm0 4a6 6 0 1 1 0 12 6 6 0 1 1 0-12Z"),
+];
+/// All of them in the order of their numbers.
+pub fn all() -> impl Iterator<Item = &'static (&'static str, &'static str, [f32; 4], &'static str, &'static str)> { PLATFORMS.iter().chain(&COUNTS) }
+
 // An icon: its name (address, length), its layers (the same; a layer is 6 numbers, with the file's name at the 4th), their looks
 // (the same), then its shape's edges, its width and height, and 0.
 const ICON: usize = 0x50;
@@ -103,7 +111,7 @@ pub fn find(pe: &Pe, names: &[String]) -> Result<Shapes> {
 }
 
 impl Shapes {
-    pub fn changes(&self) -> usize { PLATFORMS.len() }
+    pub fn changes(&self) -> usize { all().count() }
     /// The number of our first icon.
     pub fn first(&self) -> usize { self.icons.len() / ICON }
     pub fn len(&self) -> usize { self.icons.len() + self.files.len() + self.entries.len() + 0x2000 }
@@ -124,7 +132,7 @@ impl Shapes {
         let data = here(self.pack[6]);
         let mut layers = vec![];
         let mut ours = vec![];
-        for (name, _, edges, view, path) in PLATFORMS {
+        for &(name, _, edges, view, path) in all() {
             let file = format!("{FOLDER}{name}.svg");
             let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="{view}" width="24" height="24"><path fill="#000" d="{path}" /></svg>"##);
             let mut put = |t: &str| { let a = at + b.len(); b.extend(t.bytes()); [a, t.len()] };
@@ -151,7 +159,7 @@ impl Shapes {
         let files: Vec<u8> = files.into_iter().flat_map(|f| f.1).collect();
         let (icons_at, files_at, entries_at) = (part(&mut b, &icons), part(&mut b, &files), part(&mut b, &entries));
         // How long the data is only serves to refuse what's beyond it.
-        let heads = list(&[icons_at, self.first() + PLATFORMS.len(), files_at, count, entries_at, entries.len() / ENTRY, here(self.pack[4]), self.pack[5], data, u32::MAX as usize]);
+        let heads = list(&[icons_at, self.first() + all().count(), files_at, count, entries_at, entries.len() / ENTRY, here(self.pack[4]), self.pack[5], data, u32::MAX as usize]);
         b[..80].copy_from_slice(&heads);
         if b.len() > self.len() { bail!("icons of our own: too long") }
         let patch = |i: usize, to: usize| Patch { what: "icons of our own".into(), rva: self.pointers[i], old: (base + self.old[i]).to_le_bytes().into(), new: to.to_le_bytes().into() };
@@ -181,21 +189,21 @@ mod tests {
         // Icons, looked up as Discord does it: all of its own as before, then ours.
         let list = number(&p[0].new, 0);
         let (icons, n) = (number(read(list, 8), 0), number(read(list + 8, 8), 0));
-        assert_eq!(n, names.len() + PLATFORMS.len());
+        assert_eq!(n, names.len() + all().count());
         let file = |i: usize| text(number(read(icons + i * ICON + 16, 8), 0) + 24);
         for (i, name) in names.iter().enumerate() { assert_eq!((text(icons + i * ICON), file(i).split(['/', '.']).nth(1)), (&name[..], Some(&name[..]))) }
         let pack = number(&p[1].new, 0);
         let q: Vec<usize> = (0..8).map(|i| number(read(pack + i * 8, 8), 0)).collect();
         let files: Vec<&str> = (0..q[1]).map(|i| text(q[0] + i * FILE)).collect();
-        assert!(files.is_sorted() && q[1] == s.files.len() / FILE + PLATFORMS.len());
+        assert!(files.is_sorted() && q[1] == s.files.len() / FILE + all().count());
         let entry = |f: &str| { let i = files.binary_search(&f).unwrap(); read(q[2] + number(read(q[0] + i * FILE + 16, 8), 0) * ENTRY, ENTRY) };
-        for (i, x) in PLATFORMS.iter().enumerate() {
+        for (i, x) in all().enumerate() {
             let e = entry(file(s.first() + i));
             let n = |o: usize| u32::from_le_bytes(e[o..o + 4].try_into().unwrap()) as usize;
             let svg = std::str::from_utf8(read(q[6] + n(0), n(4) - n(0))).unwrap();
             assert!(svg.contains(x.4) && svg.ends_with("</svg>") && n(12) == 0 && n(4) <= q[7] && text(icons + (s.first() + i) * ICON) == x.0);
         }
-        assert_eq!((q[3], entry("icons/PuzzlePiece.svg")[12]), (s.entries.len() / ENTRY + PLATFORMS.len(), 1));
+        assert_eq!((q[3], entry("icons/PuzzlePiece.svg")[12]), (s.entries.len() / ENTRY + all().count(), 1));
         if let Some(o) = std::env::var_os("CUTECORD_TEST_OUT") {
             // For a Discord that is where the file says.
             let (b, p) = s.place(pe.base, pe.base + 0x3100_0000).unwrap();

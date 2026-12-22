@@ -121,6 +121,8 @@ impl App {
         if t.show(&[s.plugins.platform_indicators, s.platform_in_list, s.platform_in_messages, s.plugins.user_voice_show, s.voice_in_profile, s.voice_in_member_list, s.voice_in_messages, s.show_mode == "eye"]) { let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).chain(&st.listed).cloned().collect(); st.changed.extend(all); let all: Vec<String> = st.voice.values().cloned().collect(); st.rooms.extend(all); }
         if s.plugins.user_voice_show { for c in std::mem::take(&mut st.rooms) { if let Ok(n) = c.parse() { t.text(n, &people::about_voice(&c, &st)) } } }
         for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { t.set(n, &if st.channel_guild.contains_key(&id) { channels::icons(&id, s, &st) } else { people::icons(&id, s, &st) }, st.voice.get(&id).and_then(|c| c.parse().ok())) } }
+        let on = s.plugins.member_count && s.count_in_tooltip;
+        for (id, g) in &st.guilds { if let Ok(n) = id.parse() { t.count(n, (on && g.members > 0).then(|| (g.listed.or(Some(g.online).filter(|n| *n > 0)), g.members))) } }
         if let Some((who, e)) = channels::typing(s, &mut st, &self.cdn) { t.typing(&who); events.extend(e) }
     }
 
@@ -175,6 +177,16 @@ impl App {
         self.rt.spawn(async move {
             tokio::time::sleep(after).await;
             if let Err(e) = crate::install::launcher(&root).and_then(|l| launch::plain(&root, &l, &link)) { eprintln!("opening a channel: {e:#}") }
+        });
+    }
+    /// MemberCount: a server's tooltip is on screen, but Discord didn't say how many are online, as it does for servers that were open.
+    pub fn count_online(self: &Arc<Self>, guild: u64) {
+        let app = self.clone();
+        self.rt.spawn(async move {
+            let id = guild.to_string();
+            let Some(n) = app.lookup_json(&format!("/guilds/{id}?with_counts=true")).await.and_then(|g| g["approximate_presence_count"].as_u64()) else { return };
+            if let Some(g) = app.st().guilds.get_mut(&id).filter(|g| g.online == 0) { g.online = n }
+            app.show_icons(&app.s());
         });
     }
     /// UserVoiceShow: a click on somebody's icon goes to the channel they're in.

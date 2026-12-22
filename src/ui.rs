@@ -78,7 +78,7 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                 }
                 pop::SHOW if m.hwnd.is_invalid() => pop::receive(app, hwnd, m.lParam),
                 voice::CLICK if m.hwnd.is_invalid() => tools::save_shown(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
-                cave::CLICK if m.hwnd.is_invalid() => app.go_to_voice(m.wParam.0 as u64),
+                cave::CLICK if m.hwnd.is_invalid() => if m.lParam.0 == 0 { app.go_to_voice(m.wParam.0 as u64) } else { app.count_online(m.wParam.0 as u64) },
                 copyfile::CLICK if m.hwnd.is_invalid() => copyfile::pressed(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
                 HIDE if m.hwnd.is_invalid() => { page::with(|p| p.hide()); }
                 WM_TIMER if m.hwnd.is_invalid() => if !IsWindow(Some(hwnd)).as_bool() || app.pid.load(Ordering::Relaxed) != pid { break },
