@@ -124,6 +124,8 @@ pub struct State {
     pub listed_by: (bool, String),
     pub moved: bool,
     pub voice: HashMap<String, String>,
+    /// The voice channels where somebody came or went.
+    pub rooms: HashSet<String>,
     /// Who in voice is deafened (true) or only muted (false).
     pub silent: HashMap<String, bool>,
     /// When this account joined the voice channel it's in, in seconds.
@@ -323,7 +325,8 @@ impl State {
         self.moved = true;
         let on = |k: &[&str]| k.iter().any(|k| v[*k] == true);
         if on(&["deaf", "self_deaf"]) { self.silent.insert(u.into(), true); } else if on(&["mute", "self_mute"]) { self.silent.insert(u.into(), false); } else { self.silent.remove(u); }
-        match v.s("channel_id") { Some(c) => { self.voice.insert(u.into(), c.into()); } None => { self.voice.remove(u); } }
+        let was = match v.s("channel_id") { Some(c) => self.voice.insert(u.into(), c.into()), None => self.voice.remove(u) };
+        self.rooms.extend(was.into_iter().chain(v.s("channel_id").map(Into::into)));
     }
 }
 

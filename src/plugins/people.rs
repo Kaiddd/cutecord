@@ -87,7 +87,8 @@ pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
         }
     }
     if s.plugins.user_voice_show {
-        if let Some(c) = st.voice.get(id) {
+        // Vencord doesn't tell about channels you can't see without ShowHiddenChannels.
+        if let Some(c) = st.voice.get(id).filter(|c| s.plugins.show_hidden_channels || !hidden(c, st)) {
             let locked = st.channel_guild.get(c).and_then(|g| { let x = st.guilds.get(g)?; Some(x.permissions(g, &st.me, x.channels.get(c)?) & (VIEW_CHANNEL | CONNECT) != VIEW_CHANNEL | CONNECT) }) == Some(true);
             let name = match st.silent.get(id) { _ if locked => "VoiceLock", Some(true) => "HeadphonesSlash", Some(false) => "MicrophoneSlash", None => "VoiceNormal" };
             // The member list already says "In voice", but not that somebody can't hear or talk.
@@ -98,6 +99,25 @@ pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
         }
     }
     out
+}
+
+/// Whether it's a server's channel that you can't see.
+fn hidden(c: &str, st: &State) -> bool {
+    st.channel_guild.get(c).and_then(|g| { let x = st.guilds.get(g)?; Some(x.permissions(g, &st.me, x.channels.get(c)?) & VIEW_CHANNEL == 0) }) == Some(true)
+}
+
+/// UserVoiceShow: what the icon of somebody in a voice channel says about it. Empty when nobody is there anymore.
+pub fn about_voice(c: &str, st: &State) -> String {
+    let mut who: Vec<_> = st.voice.iter().filter(|v| v.1 == c).map(|v| st.users.get(v.0).map_or("Unknown User", |u| u.name.as_deref().unwrap_or(&u.username))).collect();
+    if who.is_empty() { return String::new() }
+    who.sort_by_key(|n| n.to_lowercase());
+    let more = if who.len() > 13 { format!(" +{}", who.len() - 12) } else { String::new() };
+    if who.len() > 13 { who.truncate(12) }
+    let g = st.channel_guild.get(c).and_then(|g| st.guilds.get(g));
+    let raw = g.and_then(|g| g.channels.get(c));
+    let title = if hidden(c, st) { format!("In a hidden {} channel", if raw.is_some_and(|c| c["type"] == 13) { "stage" } else { "voice" }) } else { "In Voice Chat".into() };
+    let place = raw.and_then(|r| r.s("name")).or(st.channel_names.get(c).map(String::as_str)).map(|n| match g { Some(g) => format!("\n{n} ({})", g.name), None => format!("\n{n}") });
+    format!("{title}{}\n{}{more}", place.unwrap_or_default(), who.join(", "))
 }
 
 pub fn sort_requests(d: &mut Value, s: &Settings) {
@@ -178,6 +198,38 @@ mod tests {
         assert!(list("2", cave::PROFILE, &s, &st).is_empty());
         s.voice_in_member_list = false;
         assert_eq!(list("2", cave::MEMBERS | cave::DMS | cave::MESSAGES, &s, &st), [("MicrophoneSlash", cave::PLAIN, 20)]);
+    }
+    #[test]
+    fn a_voice_icon_says_where_somebody_is() {
+        let (mut s, mut st) = (Settings::default(), st());
+        let mut g = crate::state::Guild { name: "Server".into(), ..Default::default() };
+        g.roles.insert("9".into(), json!({ "permissions": "1049600" }));
+        g.channels.insert("7".into(), json!({ "id": "7", "type": 2, "name": "General" }));
+        st.guilds.insert("9".into(), g);
+        st.channel_guild.insert("7".into(), "9".into());
+        for (i, n) in [("2", "bob"), ("3", "Alice")] {
+            let u = st.users.entry(i.into()).or_default();
+            u.username = n.into();
+            st.note_voice(&json!({ "user_id": i, "channel_id": "7" }));
+        }
+        st.users.get_mut("2").unwrap().name = Some("Bobby".into());
+        assert_eq!(about_voice("7", &st), "In Voice Chat\nGeneral (Server)\nAlice, Bobby");
+        for i in 10..22 { st.note_voice(&json!({ "user_id": i.to_string(), "channel_id": "7" })) }
+        assert!(about_voice("7", &st).ends_with("Alice, Bobby, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User +2"));
+        for i in 10..22 { st.note_voice(&json!({ "user_id": i.to_string(), "channel_id": null })) }
+        // One you can't see is only told with ShowHiddenChannels.
+        st.guilds.get_mut("9").unwrap().roles.insert("9".into(), json!({ "permissions": "0" }));
+        s.plugins.show_hidden_channels = false;
+        assert!(icons("2", &s, &st).is_empty());
+        s.plugins.show_hidden_channels = true;
+        assert!(!icons("2", &s, &st).is_empty());
+        assert_eq!(about_voice("7", &st), "In a hidden voice channel\nGeneral (Server)\nAlice, Bobby");
+        // Somebody who moves changes both channels.
+        st.rooms.clear();
+        st.note_voice(&json!({ "user_id": "2", "channel_id": "8" }));
+        assert!(st.rooms.len() == 2 && about_voice("8", &st) == "In Voice Chat\nBobby");
+        st.note_voice(&json!({ "user_id": "2", "channel_id": null }));
+        assert_eq!(about_voice("8", &st), "");
     }
     #[test]
     fn newest_requests_first_without_moving_friends() {

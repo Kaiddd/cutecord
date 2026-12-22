@@ -118,8 +118,9 @@ impl App {
         let Some(t) = t.as_mut() else { return };
         let mut st = self.st();
         // Switching a plugin changes everyone's.
-        if t.show(&[s.plugins.platform_indicators, s.platform_in_list, s.platform_in_messages, s.plugins.user_voice_show, s.voice_in_profile, s.voice_in_member_list, s.voice_in_messages, s.show_mode == "eye"]) { let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).chain(&st.listed).cloned().collect(); st.changed.extend(all); }
-        for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { t.set(n, &if st.channel_guild.contains_key(&id) { channels::icons(&id, s, &st) } else { people::icons(&id, s, &st) }) } }
+        if t.show(&[s.plugins.platform_indicators, s.platform_in_list, s.platform_in_messages, s.plugins.user_voice_show, s.voice_in_profile, s.voice_in_member_list, s.voice_in_messages, s.show_mode == "eye"]) { let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).chain(&st.listed).cloned().collect(); st.changed.extend(all); let all: Vec<String> = st.voice.values().cloned().collect(); st.rooms.extend(all); }
+        if s.plugins.user_voice_show { for c in std::mem::take(&mut st.rooms) { if let Ok(n) = c.parse() { t.text(n, &people::about_voice(&c, &st)) } } }
+        for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { t.set(n, &if st.channel_guild.contains_key(&id) { channels::icons(&id, s, &st) } else { people::icons(&id, s, &st) }, st.voice.get(&id).and_then(|c| c.parse().ok())) } }
         if let Some((ids, e)) = channels::typing(s, &mut st) { t.typing(&ids); events.extend(e) }
     }
 
@@ -168,14 +169,18 @@ impl App {
         if self.s().plugins.keep_current_channel { let _ = std::fs::write(crate::settings::dir().join("last-channel"), format!("{} {ch}", g.as_deref().unwrap_or("@me"))); }
     }
 
-    /// KeepCurrentChannel: opens a channel, like a link to it does.
-    fn go_to(&self, g: &str, ch: &str) {
+    /// Opens a channel, like a link to it does.
+    fn go_to(&self, g: &str, ch: &str, after: Duration) {
         let (root, link) = (self.root.read().unwrap().clone(), channel_link(g, ch));
         self.rt.spawn(async move {
-            // Discord goes home after it switched.
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-            if let Err(e) = crate::install::launcher(&root).and_then(|l| launch::plain(&root, &l, &link)) { eprintln!("KeepCurrentChannel: {e:#}") }
+            tokio::time::sleep(after).await;
+            if let Err(e) = crate::install::launcher(&root).and_then(|l| launch::plain(&root, &l, &link)) { eprintln!("opening a channel: {e:#}") }
         });
+    }
+    /// UserVoiceShow: a click on somebody's icon goes to the channel they're in.
+    pub fn go_to_voice(&self, user: u64) {
+        let at = { let st = self.st(); st.voice.get(&user.to_string()).map(|c| (st.channel_guild.get(c).cloned(), c.clone())) };
+        if let Some((g, c)) = at { self.go_to(g.as_deref().unwrap_or("@me"), &c, Duration::ZERO) }
     }
 
     /// Shows a message as Discord has it: without its edits, or not at all if it's deleted.
@@ -632,7 +637,8 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "READY" => {
                 let was = st.me.clone();
                 ready(app, s, d, st);
-                if s.plugins.keep_current_channel { if let Some((g, ch)) = kept(&was, d, st) { app.go_to(&g, &ch) } }
+                // Discord goes home after it switched.
+                if s.plugins.keep_current_channel { if let Some((g, ch)) = kept(&was, d, st) { app.go_to(&g, &ch, Duration::from_millis(1500)) } }
                 if s.plugins.role_color_everywhere { colors::merged(d, st) }
             }
             "READY_SUPPLEMENTAL" => { for g in d.list("guilds") { for x in g.list("voice_states") { st.note_voice(x) } } if s.plugins.role_color_everywhere { colors::merged(d, st) } }
