@@ -531,6 +531,11 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
         if s.plugins.show_hidden_channels && st.hidden.contains(*ch) { return if method == "GET" { said(&json!([])) } else { NOTHING } }
         if let ["messages", id, more @ ..] = tail {
             if st.local.contains_key(*id) { return NOTHING }
+            // FakeNitro makes these look usable, but there are no links in reactions. Discord only takes them where one is already.
+            if let ("PUT", ["reactions", e, ..], true) = (method, more, s.plugins.fake_nitro) {
+                let e = e.rsplit(|c: char| !c.is_ascii_digit()).next().unwrap_or("");
+                if st.locked_emojis.contains(e) && st.messages.get(*id).is_some_and(|m| !m.msg.list("reactions").iter().any(|r| r["emoji"].s("id") == Some(e))) { return Reply::Local(400, json!({ "message": "Unknown Emoji", "code": 10014 }).to_string().into_bytes()) }
+            }
             if method == "DELETE" && more.is_empty() && messages::dismiss(id, &mut st) {
                 let g = st.channel_guild.get(*ch).cloned();
                 drop(st);
@@ -947,6 +952,14 @@ mod tests {
         app.settings.write().unwrap().disable_analytics = true;
         app.settings.write().unwrap().plugins.no_track = false;
         assert!(same(ask("POST", "/science", json!({ "events": [{ "type": "channel_opened" }] })).await));
+        // An emoji its server lost isn't one to react with.
+        app.st().note_emojis(&[json!({ "id": "11111111111111111", "name": "aA", "available": false }), json!({ "id": "11111111111111112", "name": "b", "available": true })], "3");
+        let react = |e: &'static str| { let app = app.clone(); async move { matches!(app.request(req("PUT", &format!("/channels/9/messages/5/reactions/{e}/@me"), Value::Null)).await, Reply::Local(400, _)) } };
+        assert_eq!([react("aA:11111111111111111").await, react("aA%3A11111111111111111").await, react("aA%3a11111111111111111").await, react("b:11111111111111112").await, react("%F0%9F%98%80").await], [false; 5]);
+        app.st().cache_message(&json!({ "id": "5", "channel_id": "9", "content": "hey", "author": { "id": "2", "username": "bob" } }));
+        assert_eq!([react("aA:11111111111111111").await, react("aA%3A11111111111111111").await, react("aA%3a11111111111111111").await, react("b:11111111111111112").await, react("%F0%9F%98%80").await], [true, true, true, false, false]);
+        app.st().react(&json!({ "message_id": "5", "emoji": { "id": "11111111111111111", "name": "aA" } }), 1);
+        assert!(!react("aA:11111111111111111").await);
         // What only exists here never reaches Discord.
         app.settings.write().unwrap().plugins.show_hidden_channels = true;
         app.st().hidden.insert("7".into());

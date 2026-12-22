@@ -133,6 +133,16 @@ pub fn stickers(b: &mut Value, channel: &str, s: &Settings, st: &State) -> bool 
     true
 }
 
+/// What a server lost with its boosts can be picked: sounds, and emojis and stickers, which then become links. `State` has
+/// seen what Discord really said about them before.
+pub fn unlock(v: &mut Value, s: &Settings) {
+    let has = |k: &str| v.get(k).is_some();
+    let sound = has("sound_id");
+    let sticker = v.s("id").is_some() && has("format_type") && s.fake_nitro_stickers;
+    let emoji = v.s("id").is_some() && has("require_colons") && has("animated") && s.fake_nitro_emojis;
+    if sound || sticker || emoji { v["available"] = true.into() }
+}
+
 /// Animated stickers come as a file with the sticker's id for a name. Only known ones, so that no other picture is taken for one.
 fn moving<'a>(a: &'a Value, known: &HashMap<String, Sticker>) -> Option<&'a str> { a.s("filename")?.strip_suffix(".gif").filter(|i| a.s("content_type") == Some("image/gif") && known.contains_key(*i)) }
 fn animated(m: &mut Value, known: &HashMap<String, Sticker>) {
@@ -305,6 +315,21 @@ mod tests {
         assert_eq!(sent(&s), "a [e: no](https://cdn.discordapp.com/emojis/22222222222222222.webp?size=48&name=no&lossless=true) b");
         s.fake_nitro_links = false;
         assert_eq!(sent(&s), "a https://cdn.discordapp.com/emojis/22222222222222222.webp?size=48&name=no&lossless=true b");
+    }
+    #[test]
+    fn what_a_server_lost_can_be_picked() {
+        let (mut s, mut st) = (Settings::default(), State::default());
+        let g = json!({ "id": "5", "properties": {}, "emojis": [{ "id": "11111111111111111", "name": "ok", "animated": false, "require_colons": true, "available": false }], "stickers": [{ "id": "3", "name": "a cat", "format_type": 1, "available": false }], "soundboard_sounds": [{ "sound_id": "4", "name": "quack", "available": false }], "available": false });
+        st.note_guild(&g);
+        st.channel_guild.insert("2".into(), "5".into());
+        let seen = |s: &Settings, st: &mut State| { let mut g = g.clone(); crate::plugins::rewrite(&mut g, s, st, None); [&g["emojis"][0], &g["stickers"][0], &g["soundboard_sounds"][0], &g].map(|x| x["available"] == true) };
+        assert_eq!(seen(&s, &mut st), [true, true, true, false]);
+        // Sent, they're links, also in their own server.
+        assert!(message(&mut json!({ "content": "<:ok:11111111111111111>" }), "2", false, &s, &st) && stickers(&mut json!({ "sticker_ids": ["3"] }), "2", &s, &st));
+        (s.fake_nitro_emojis, s.fake_nitro_stickers) = (false, false);
+        assert_eq!(seen(&s, &mut st), [false, false, true, false]);
+        s.plugins.fake_nitro = false;
+        assert_eq!(seen(&s, &mut st), [false; 4]);
     }
     #[test]
     fn only_stickers_that_need_it_become_links() {
