@@ -38,6 +38,7 @@ mod tools;
 mod ui;
 mod voice;
 mod volume;
+mod wholefile;
 mod win;
 
 use anyhow::{bail, Context, Result};
@@ -104,11 +105,11 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     add("force_owner_crown", &|| pe.crown_patch());
     if s.show_timeouts { add("show_hidden_things", &|| pe.timeout_patch()) }
     if s.show_invites_paused { add("show_hidden_things", &|| pe.invites_paused_patch()) }
-    if s.show_mod_view { add("show_hidden_things", &|| pe.mod_view_patch()) }
+    if s.show_mod_view { add("show_hidden_things", &|| pe.mod_view_patch()); add("show_hidden_things", &|| pe.own_mod_view_patch()) }
     add("color_sighted", &|| pe.status_patches());
     add("no_onboarding_delay", &|| pe.onboarding_patch());
     add("no_track", &|| pe.crash_report_patches());
-    add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes, s.loading_preset_quotes, s.loading_discord_quotes));
+    add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes, s.loading_preset_quotes, s.loading_discord_quotes, s.loading_event_quotes));
     // Can be switched while Discord runs.
     let phones = if safe::allowed() { pe.phone_patches(s.plugins.color_sighted) } else { Err(anyhow::anyhow!(safe::WHY)) };
     report.push(("PlatformIndicators' phones on avatars".into(), phones.as_ref().map(Vec::len).map_err(|e| { eprintln!("skipped: {e:#}"); format!("{e:#}") })));
@@ -130,7 +131,7 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, cave: Option<cave::Cave>, link: Option<(sidebar::Extension, Option<usize>)>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
-    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, kept: Option<sidebar::Extension>, dimmed: Option<sidebar::Extension>, shown: Option<sidebar::Extension>, folded: Option<sidebar::Extension>, grey: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, reply: Option<sidebar::Extension>, since: Option<sidebar::Extension>, clicks: Option<sidebar::Extension>, raw: Option<sidebar::Extension>, /// Makes a Nitro that's only pretended count for nothing in streams.
+    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, kept: Option<sidebar::Extension>, dimmed: Option<sidebar::Extension>, shown: Option<sidebar::Extension>, folded: Option<sidebar::Extension>, grey: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, whole: Option<sidebar::Extension>, reply: Option<sidebar::Extension>, since: Option<sidebar::Extension>, clicks: Option<sidebar::Extension>, raw: Option<sidebar::Extension>, /// Makes a Nitro that's only pretended count for nothing in streams.
     stream: Vec<scan::Patch>, /// PlatformIndicators' phones on avatars.
     phones: Vec<scan::Patch>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
@@ -164,12 +165,13 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let clicks = new(s.plugins.copy_file_contents || s.plugins.view_raw, if s.plugins.view_raw { "ViewRaw" } else { "CopyFileContents" }, clicks::find);
     // Not without a way to know that they're pressed.
     let copy = new(clicks.is_some() && s.plugins.copy_file_contents, "CopyFileContents", copyfile::find);
+    let whole = new(s.plugins.copy_file_contents, "CopyFileContents (whole files)", wholefile::find);
     let raw = new(clicks.is_some() && s.plugins.view_raw, "ViewRaw", rawbar::find);
     let reply = new(s.plugins.no_reply_mention, "NoReplyMention", reply::find);
     let since = new(s.plugins.sort_friend_requests && s.request_dates, "SortFriendRequests", since::find);
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
     let stream = if s.plugins.fake_nitro && !s.fake_nitro_stream_quality { pe.stream_patches().map(|[_, none]| none).unwrap_or_default() } else { vec![] };
-    let f = Found { key, patches, section, room, cave, link, phones, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, colors, author, copy, reply, since, clicks, raw, stream, video };
+    let f = Found { key, patches, section, room, cave, link, phones, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, colors, author, copy, whole, reply, since, clicks, raw, stream, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -219,6 +221,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             *app.copied.lock().unwrap() = copyfile::Copied::new(hook(f.copy.take(), copyfile::ROOM)?.unwrap_or(0));
             let clicks = hook(f.clicks.take(), clicks::ROOM)?.unwrap_or(0);
             app.clicks.store(clicks, Ordering::Relaxed);
+            app.whole.store(hook(f.whole.take(), wholefile::ROOM)?.unwrap_or(0), Ordering::Relaxed);
             app.raw_button.store(if clicks == 0 { 0 } else { hook(f.raw.take(), rawbar::ROOM)?.unwrap_or(0) }, Ordering::Relaxed);
             let mut marks = logged::Marks::new(hook(f.logged.take(), logged::ROOM)?.unwrap_or(0), p.pid);
             marks.style(&s);
@@ -319,7 +322,7 @@ fn main() {
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
             match video_module(&e) { Ok((n, p)) => println!("  video decoders: {} in {n}", p.len()), Err(e) => println!("  {e:#}") }
-            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("MessageLogger", kept::find), ("MessageLogger", dimmed::find), ("MessageLogger", shown::find), ("MessageLogger", folded::find), ("MessageLogger", grey::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find), ("CopyFileContents", copyfile::find), ("CopyFileContents, ViewRaw", clicks::find), ("ViewRaw", rawbar::find), ("NoReplyMention", reply::find), ("SortFriendRequests", since::find)] {
+            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("MessageLogger", kept::find), ("MessageLogger", dimmed::find), ("MessageLogger", shown::find), ("MessageLogger", folded::find), ("MessageLogger", grey::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find), ("CopyFileContents", copyfile::find), ("CopyFileContents (whole files)", wholefile::find), ("CopyFileContents, ViewRaw", clicks::find), ("ViewRaw", rawbar::find), ("NoReplyMention", reply::find), ("SortFriendRequests", since::find)] {
                 match scan::Pe::open(&e).and_then(|pe| find(&pe)) { Ok(x) => println!("  {name}: {}", x.changes()), Err(e) => println!("  {e:#}") }
             }
             println!("  rollout experiments: {}", scan::Pe::open(&e)?.rollout_experiments().unwrap_or_default().join(", "));
@@ -371,7 +374,7 @@ mod tests {
         add("phones", phones);
         assert_eq!(cave.cards().len(), 1);
         add("cards", cave.cards());
-        for (name, find) in [("favorites", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("voice", voice::find), ("reacted", reacted::find), ("logged", logged::find), ("kept", kept::find), ("dimmed", dimmed::find), ("shown", shown::find), ("folded", folded::find), ("grey", grey::find), ("colors", colors::find), ("author", author::find), ("copy", copyfile::find), ("clicks", clicks::find), ("raw", rawbar::find), ("reply", reply::find), ("since", since::find)] {
+        for (name, find) in [("favorites", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("voice", voice::find), ("reacted", reacted::find), ("logged", logged::find), ("kept", kept::find), ("dimmed", dimmed::find), ("shown", shown::find), ("folded", folded::find), ("grey", grey::find), ("colors", colors::find), ("author", author::find), ("copy", copyfile::find), ("whole", wholefile::find), ("clicks", clicks::find), ("raw", rawbar::find), ("reply", reply::find), ("since", since::find)] {
             add(name, find(&pe).unwrap().place(base, to).unwrap().1);
         }
         all.sort_unstable();

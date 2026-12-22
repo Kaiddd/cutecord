@@ -16,8 +16,8 @@ const SLOTS: usize = 1 << 14;
 const REST: usize = INDEX + SLOTS * 16;
 /// The thread message that asks for a reaction: its key, and where in the shared memory its list goes.
 const ASK: u32 = 0x8000 + 61;
-/// At most 5, like the mutual friends in a profile, 20 pixels big (Vencord: 24, scaled by 0.9).
-const LOOK: u64 = 5 | 1 << 16 | 0x101 << 32 | 1 << 48;
+/// At most 5, the last one being "+N" when there are more, 20 pixels big (Vencord: 24, scaled by 0.9).
+const LOOK: u64 = 5 | 0x101 << 32 | 1 << 48;
 
 // The last replaces the call that fills a reaction (rdi: message, rsi: its emoji: 1 and an id, or 0, then a name's
 // address and length at 24 and 32, and whether it's a super reaction). Drawing avatars needs what Discord calls its

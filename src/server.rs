@@ -1,7 +1,6 @@
 //! ServerInfo: the dialog with a server's details, and which friends, blocked and ignored people are in it.
-use crate::{pop::{Block, Dialog, Show}, app::App, state::*, tools::picture};
-use serde_json::Value;
-use std::collections::HashMap;
+use crate::{pop::{self, Block, Dialog, Fill, Person, Show}, app::App, state::*, tools::picture};
+use std::{collections::HashSet, sync::atomic::{AtomicU64, Ordering}};
 
 /// Whom a tab is about, by Discord's relationship type. Ignoring somebody is a mark of its own.
 const PEOPLE: [(&str, fn(u64, bool) -> bool); 3] = [("Friends", |t, _| t == 1), ("Blocked Users", |t, _| t == 2), ("Ignored Users", |_, i| i)];
@@ -46,72 +45,109 @@ fn parts(secs: u64) -> (String, String) {
     }
 }
 
-/// `own`: their picture in this server.
-pub fn avatar(cdn: &str, guild: &str, id: &str, own: Option<&str>, hash: Option<&str>) -> String {
-    match (own, hash) {
-        (Some(h), _) => format!("{cdn}/guilds/{guild}/users/{id}/avatars/{h}.png?size=64"),
-        (_, Some(h)) => format!("{cdn}/avatars/{id}/{h}.png?size=64"),
-        _ => format!("{cdn}/embed/avatars/{}.png", (id.parse::<u64>().unwrap_or(0) >> 22) % 6),
+/// A member's picture; `own` is the one they have only in this server.
+pub fn face(cdn: &str, guild: &str, id: &str, own: Option<&str>, hash: Option<&str>) -> String { still(&avatar(cdn, own.map(|_| guild), id, own.or(hash), 64), 64) }
+/// Somebody's picture, or Discord's for those without one. `hash` may be of a server's own.
+fn avatar(cdn: &str, guild: Option<&str>, id: &str, hash: Option<&str>, size: u32) -> String {
+    let own = guild.map_or(String::new(), |g| format!("/guilds/{g}/users/{id}"));
+    match hash {
+        Some(h) => large(&if guild.is_some() { format!("{cdn}{own}/avatars/{h}") } else { format!("{cdn}/avatars/{id}/{h}") }, h, size),
+        None => format!("{cdn}/embed/avatars/{}.png", (id.parse::<u64>().unwrap_or(0) >> 22) % 6),
     }
+}
+/// Only webp moves here; names of animated pictures start with a_.
+fn large(base: &str, hash: &str, size: u32) -> String { format!("{base}.webp?size={size}{}", if hash.starts_with("a_") { "&animated=true" } else { "" }) }
+/// The same picture as Windows can always read it.
+fn still(url: &str, size: u32) -> String { url.split_once(".webp?").map_or(url.into(), |(a, _)| format!("{a}.png?size={size}")) }
+
+/// "S" and "Cs" for "S" and "Cute server", as Discord shortens names.
+fn acronym(name: &str) -> String {
+    let (mut out, mut word) = (String::new(), false);
+    for c in name.replace("'s ", " ").chars() {
+        let w = c.is_ascii_alphanumeric() || c == '_';
+        if !(w && word || c.is_whitespace()) { out.push(c) }
+        word = w;
+    }
+    out
 }
 
 /// Vencord's fields, in its order. The owner's name and picture come first and take a request.
-fn fields(id: &str, g: &Guild) -> Vec<(&'static str, String)> {
+fn fields(id: &str, g: &Guild, me: &str) -> Vec<(&'static str, String)> {
     let or = |t: &Option<String>| t.clone().unwrap_or("-".into());
+    // Discord's own count: what you can see, with the categories.
+    let channels = g.channels.values().filter(|c| g.permissions(id, me, c) & VIEW_CHANNEL != 0).count();
     vec![
         ("Created At", local(snowflake_secs(id))), ("Joined At", g.joined.as_deref().and_then(secs_from_iso).map_or("-".into(), local)),
         ("Vanity Link", g.vanity.as_ref().map_or("-".into(), |v| format!("discord.gg/{v}"))), ("Preferred Locale", or(&g.locale)),
         ("Verification Level", ["None", "Low", "Medium", "High", "Highest"].get(g.verification as usize).unwrap_or(&"?").to_string()),
         ("Server Boosts", format!("{} (Level {})", g.boosts, g.tier)),
-        ("Channels", g.channels.values().filter(|c| c["type"] != 4).count().to_string()), ("Roles", g.roles.len().saturating_sub(1).to_string()),
+        ("Channels", if channels > 0 { channels.to_string() } else { "?".into() }), ("Roles", g.roles.len().saturating_sub(1).to_string()),
     ]
 }
 
 pub async fn info(app: &App, id: &str) -> Show {
-    let (fields, name, about, icon, banner, owner, wanted) = {
+    let (fields, name, about, icon, banner, owner, known) = {
         let st = app.st();
         let Some(g) = st.guilds.get(id) else { return Show::Sorry("This server isn't loaded".into()) };
-        let mut wanted: Vec<String> = st.relations.iter().filter(|(_, r)| PEOPLE.iter().any(|p| p.1(r.0, r.1))).map(|r| r.0.clone()).collect();
-        wanted.push(g.owner_id.clone());
-        (fields(id, g), g.name.clone(), g.description.clone(), g.icon.clone(), g.banner.clone(), g.owner_id.clone(), wanted)
+        let url = |kind: &str, h: &Option<String>, size| h.as_ref().map(|h| large(&format!("{}/{kind}/{id}/{h}", app.cdn), h, size));
+        (fields(id, g, &st.me), g.name.clone(), g.description.clone(), url("icons", &g.icon, 512), url("banners", &g.banner, 1024), g.owner_id.clone(), st.users.contains_key(&g.owner_id))
     };
-    let img = |kind: &'static str, h: Option<String>, size: u32| async move { crate::tools::picture(app, &format!("{}/{kind}/{id}/{}.png?size={size}", app.cdn, h?), size).await };
-    let known = app.st().users.contains_key(&owner);
-    let (icon, banner, members, who) = tokio::join!(img("icons", icon, 128), img("banners", banner, 1024), app.members(id, wanted), async { if known { None } else { app.lookup_json(&format!("/users/{owner}")).await } });
-    if let Some(u) = who { app.st().note_user(&u) }
-    let members: HashMap<String, Value> = members.into_iter().filter_map(|m| Some((m["user"].s("id")?.to_string(), m))).collect();
-
-    // (id, name, username, picture)
-    let person = |i: &str| {
+    if !known { if let Some(u) = app.lookup_json(&format!("/users/{owner}")).await { app.st().note_user(&u) } }
+    let (who, face) = {
         let st = app.st();
-        let u = st.users.get(i);
-        let m = members.get(i);
-        let user = m.and_then(|m| m["user"].s("username")).or(u.map(|u| u.username.as_str())).unwrap_or(i).to_string();
-        let name = m.and_then(|m| m.s("nick").or(m["user"].s("global_name"))).or(u.and_then(|u| u.name.as_deref())).unwrap_or(&user).to_string();
-        let hash = m.and_then(|m| m["user"].s("avatar")).or(u.and_then(|u| u.avatar.as_deref()));
-        (name, user, avatar(&app.cdn, id, i, m.and_then(|m| m.s("avatar")), hash))
+        let u = st.users.get(&owner);
+        let own = st.member_avatars.get(&(id.to_string(), owner.clone()));
+        (u.map_or(owner.clone(), |u| format!("@{}", u.name.as_ref().unwrap_or(&u.username))), avatar(&app.cdn, own.map(|_| id), &owner, own.map(String::as_str).or(u.and_then(|u| u.avatar.as_deref())), 512))
     };
-    let mut pics = vec![];
-    let badge = icon.is_some();
-    pics.extend(icon);
-    let mut load = |p: Option<crate::draw::Picture>| p.map(|p| { pics.push(p); pics.len() - 1 });
-    let (name1, _, url) = person(&owner);
-    let mut list = vec![("Server Owner".to_string(), name1, load(picture(app, &url, 64).await))];
+    let img = |u: Option<String>, size: u32| async move { let u = u?; Some((picture(app, &still(&u, size), size).await?, u)) };
+    let (icon, banner, face) = tokio::join!(img(icon, 128), img(banner, 1024), img(Some(face), 64));
+    let (mut pictures, mut views) = (vec![], vec![]);
+    let (badge, short) = (icon.is_some(), acronym(&name));
+    let mut load = |p: Option<(crate::draw::Picture, String)>| p.map(|(p, u)| { pictures.push(p); views.push((pictures.len() - 1, u)); pictures.len() - 1 });
+    load(icon);
+    let mut list = vec![("Server Owner".to_string(), who, load(face))];
     list.extend(fields.into_iter().map(|(a, b)| (a.to_string(), b, None)));
     let mut first: Vec<Block> = load(banner).map(Block::Banner).into_iter().collect();
     first.push(Block::Info(list));
-    let mut tabs = vec![("Server Info".to_string(), first)];
-    for (title, is) in PEOPLE {
-        let mut l: Vec<String> = { let st = app.st(); st.relations.iter().filter(|(i, r)| is(r.0, r.1) && members.contains_key(*i)).map(|r| r.0.clone()).collect() };
-        l.sort_by_key(|i| person(i).0.to_lowercase());
-        let who: Vec<_> = l.iter().map(|i| person(i)).collect();
-        // Enough to fill a few screens; the rest go without a picture.
-        let got = futures_util::future::join_all(who.iter().take(100).map(|w| picture(app, &w.2, 64))).await;
-        let mut got = got.into_iter().chain(std::iter::repeat_with(|| None));
-        let rows = who.into_iter().map(|(n, u, _)| (load(got.next().flatten()), n, u)).collect::<Vec<_>>();
-        tabs.push((format!("{title} ({})", rows.len()), vec![Block::Users(rows)]));
+    static SERIAL: AtomicU64 = AtomicU64::new(1);
+    let tabs = [("Server Info".to_string(), first)].into_iter().chain(PEOPLE.map(|p| (p.0.to_string(), vec![]))).collect();
+    Show::Dialog(Dialog { title: name, about, width: 800., badge, acronym: (!badge).then_some(short), pictures, views, tabs, server: id.into(), serial: SERIAL.fetch_add(1, Ordering::Relaxed), ..Default::default() })
+}
+
+/// Fills a tab: first with those who are known to be in the server, then with those Discord says are as well.
+pub async fn people(app: &App, guild: &str, serial: u64, tab: usize) {
+    let Some((title, is)) = tab.checked_sub(1).and_then(|n| PEOPLE.get(n)) else { return };
+    let (mut here, missing): (HashSet<String>, Vec<String>) = {
+        let st = app.st();
+        let (a, b): (Vec<_>, Vec<_>) = st.relations.iter().filter(|(_, r)| is(r.0, r.1)).map(|r| r.0.clone()).partition(|i| st.member_roles.contains_key(&(guild.to_string(), i.clone())));
+        (a.into_iter().collect(), b)
+    };
+    let show = |here: &HashSet<String>, pictures: Vec<Option<crate::draw::Picture>>| {
+        let (mut rows, _) = rows(app, here);
+        let mut own = vec![];
+        for (r, p) in rows.iter_mut().zip(pictures) { r.picture = p.map(|p| { own.push(p); own.len() - 1 }) }
+        pop::send(app, Show::Fill(Fill { serial, tab, name: format!("{title} ({})", rows.len()), blocks: vec![Block::Users(rows)], pictures: own }));
+    };
+    show(&here, vec![]);
+    if !missing.is_empty() {
+        for m in app.members(guild, missing).await { if let Some(i) = m["user"].s("id") { app.st().note_user(&m["user"]); here.insert(i.into()); } }
+        show(&here, vec![]);
     }
-    Show::Dialog(Dialog { title: name, about, width: 800., badge, pictures: pics, tabs, ..Default::default() })
+    // Enough to fill a few screens; the rest go without a picture.
+    let (_, urls) = rows(app, &here);
+    if !urls.is_empty() { let got = futures_util::future::join_all(urls.iter().take(100).map(|u| picture(app, u, 64))).await; show(&here, got) }
+}
+/// People by name, and where their pictures are.
+fn rows(app: &App, who: &HashSet<String>) -> (Vec<Person>, Vec<String>) {
+    let st = app.st();
+    let mut l: Vec<_> = who.iter().filter_map(|i| Some((i, st.users.get(i)?))).map(|(i, u)| {
+        let is = |s: &str| st.devices.get(i).and_then(|d| d.as_object()).is_some_and(|d| d.values().any(|v| v == s));
+        let status = if is("online") { 0x45a366 } else if is("idle") { 0xffc04e } else if is("dnd") { 0xda3e44 } else { 0x84858d };
+        let p = Person { picture: None, name: u.name.clone().unwrap_or(u.username.clone()), user: u.username.clone(), status: [16, 8, 0].map(|s| (status >> s & 255) as f32 / 255.) };
+        (p, still(&avatar(&app.cdn, None, i, u.avatar.as_deref(), 64), 64), i)
+    }).collect();
+    l.sort_by_cached_key(|(p, _, i)| (p.name.to_lowercase(), i.to_string()));
+    l.into_iter().map(|(p, u, _)| (p, u)).unzip()
 }
 
 #[cfg(test)]
@@ -122,11 +158,30 @@ mod tests {
     fn fields_are_vencords() {
         let mut st = State::default();
         st.note_guild(&json!({ "id": "9", "joined_at": "2024-01-01T00:00:00.000000+00:00", "member_count": 5, "premium_subscription_count": 3, "properties": { "name": "S", "vanity_url_code": "s", "preferred_locale": "en-US", "verification_level": 2, "premium_tier": 1, "description": "d" },
-            "roles": [{ "id": "9" }, { "id": "10" }], "channels": [{ "id": "1", "type": 0 }, { "id": "2", "type": 4 }] }));
-        let f = fields("9", &st.guilds["9"]);
+            "roles": [{ "id": "9", "permissions": "1024" }, { "id": "10" }], "channels": [{ "id": "1", "type": 0 }, { "id": "2", "type": 4 }, { "id": "3", "type": 0, "permission_overwrites": [{ "id": "9", "type": 0, "allow": "0", "deny": "1024" }] }] }));
+        let f = fields("9", &st.guilds["9"], "5");
         assert_eq!(f.iter().map(|f| f.0).collect::<Vec<_>>(), ["Created At", "Joined At", "Vanity Link", "Preferred Locale", "Verification Level", "Server Boosts", "Channels", "Roles"]);
-        assert_eq!(f[2..].iter().map(|f| f.1.as_str()).collect::<Vec<_>>(), ["discord.gg/s", "en-US", "Medium", "3 (Level 1)", "1", "1"]);
+        assert_eq!(f[2..].iter().map(|f| f.1.as_str()).collect::<Vec<_>>(), ["discord.gg/s", "en-US", "Medium", "3 (Level 1)", "2", "1"]);
+        assert_eq!(fields("8", &Guild::default(), "5")[6].1, "?");
         assert!(f[1].1.contains("2024") || f[1].1.contains("2023") || f[1].1.contains("24"));
         assert_eq!(secs_from_iso("2024-01-01T00:00:00.000000+00:00"), Some(1_704_067_200));
+    }
+    #[test]
+    fn names_are_shortened_like_discords() {
+        assert_eq!(["Cute server", "Ann's place", "a_b c-d", "Привет мир", "x & y"].map(acronym), ["Cs", "Ap", "ac-d", "Приветмир", "x&y"]);
+    }
+    #[test]
+    fn pictures_are_where_discord_has_them() {
+        assert_eq!(avatar("c", None, "5", Some("a_1"), 512), "c/avatars/5/a_1.webp?size=512&animated=true");
+        assert_eq!(still(&avatar("c", Some("9"), "5", Some("1"), 512), 64), "c/guilds/9/users/5/avatars/1.png?size=64");
+        assert_eq!(still(&avatar("c", None, "8388608", None, 512), 64), "c/embed/avatars/2.png");
+    }
+    #[tokio::test]
+    async fn rows_are_by_name_with_their_status() {
+        let app = App::new(Default::default()).unwrap();
+        { let mut st = app.st(); for (i, n) in [("5", "bob"), ("6", "Ann"), ("7", "zoe")] { st.note_user(&json!({ "id": i, "username": n })) } st.devices.insert("6".into(), json!({ "web": "dnd" })); }
+        let (r, urls) = rows(&app, &["5", "6", "404"].map(String::from).into());
+        assert_eq!(r.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Ann", "bob"]);
+        assert!(r[0].status[0] > 0.8 && r[1].status[0] < 0.6 && urls.len() == 2);
     }
 }

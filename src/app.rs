@@ -42,6 +42,8 @@ pub struct App {
     pub faces: Mutex<HashMap<String, Option<crate::draw::Picture>>>,
     /// Where the memory shared with clicks.rs' and rawbar.rs' code is (0: not there).
     pub clicks: AtomicUsize,
+    /// The same for wholefile.rs.
+    pub whole: AtomicUsize,
     pub raw_button: AtomicUsize,
     /// UserVoiceShow: whose icon was clicked last, and when, and the channel to join once it's open, with its name.
     clicked: Mutex<Option<(u64, Instant)>>,
@@ -109,7 +111,7 @@ impl App {
         Ok(Arc::new(Self {
             pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
@@ -158,9 +160,13 @@ impl App {
         if let Some((who, e)) = channels::typing(s, &mut st, &self.cdn) { t.typing(&who); events.extend(e) }
     }
 
-    /// Whether a message is a real one that can be replied to or edited.
     pub fn is_mine(&self, id: &str) -> bool { let st = self.st(); st.messages.get(id).and_then(|m| m.msg["author"].s("id")) == Some(&st.me) }
-    pub fn can_answer(&self, ch: &str, id: &str) -> bool { let st = self.st(); st.can(ch, SEND_MESSAGES) && !st.local.contains_key(id) && !st.deleted.contains_key(id) }
+    /// Whether a message is a real one that can be replied to or edited: not what only you can see, nor what Discord writes about a channel.
+    pub fn can_answer(&self, ch: &str, id: &str) -> bool {
+        let st = self.st();
+        let plain = st.messages.get(id).is_none_or(|m| bits(m.msg.get("flags")) & 64 == 0 && !matches!(m.msg["type"].as_u64(), Some(1..=6 | 12..=18 | 21 | 22)));
+        plain && st.can(ch, SEND_MESSAGES) && !st.local.contains_key(id) && !st.deleted.contains_key(id)
+    }
 
     /// MessageClickActions: only messages you may delete, exactly like Discord's own button.
     pub fn delete_message(self: &Arc<Self>, ch: &str, id: &str) {
@@ -171,7 +177,8 @@ impl App {
                 drop(st);
                 return self.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } }));
             }
-            let mine = st.messages.get(id).is_some_and(|m| m.msg["author"].s("id") == Some(&st.me));
+            // Also what an app of yours said when you used it.
+            let mine = st.messages.get(id).is_some_and(|m| [&m.msg["author"]["id"], &m.msg["interaction_metadata"]["authorizing_integration_owners"]["1"]].iter().any(|i| i.as_str() == Some(&st.me)));
             let manage = g.as_ref().and_then(|g| Some((g, st.guilds.get(g)?))).is_some_and(|(id, g)| g.channels.get(ch).is_some_and(|c| g.permissions(id, &st.me, c) & 1 << 13 != 0));
             if !mine && !manage { return }
         }
@@ -471,7 +478,7 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
     let s = app.s();
     let (segs, _) = parts(&r.url);
     let (method, segs) = (r.method, &segs[..]);
-    if s.plugins.no_track && is_tracking(segs) {
+    if s.plugins.no_track && is_tracking(segs) && (s.disable_analytics || !matches!(segs, ["science"] | ["track"])) {
         if !s.allow_badge_tracking || segs != ["science"] { return NOTHING }
         return badge_events(&r.body).map_or(NOTHING, |b| Reply::Change(b, false));
     }
@@ -675,7 +682,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "GUILD_MEMBER_UPDATE" if d["user"].s("id") == Some(&st.me) => if let Some(g) = &gid { if let Some(x) = st.guilds.get_mut(g) { x.my_roles = role_ids(d) } after = channels::refresh(g, s, st) },
             "GUILD_MEMBER_LIST_UPDATE" => channels::member_list(d, st),
             "THREAD_MEMBER_LIST_UPDATE" => channels::thread_list(d, st),
-            "GUILD_EMOJIS_UPDATE" => if let Some(g) = &gid { for e in d.list("emojis") { if let Some(i) = e.s("id") { st.emojis.insert(i.into(), g.clone()); } } },
+            "GUILD_EMOJIS_UPDATE" => if let Some(g) = &gid { st.note_emojis(d.list("emojis"), g) },
             "GUILD_STICKERS_UPDATE" => if let Some(g) = &gid { for x in d.list("stickers") { st.note_sticker(x, g) } },
             "USER_UPDATE" if d.s("id") == Some(&st.me) => {
                 if let Some(p) = d["premium_type"].as_u64() { st.premium = p }
@@ -718,6 +725,28 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn clicks_answer_and_delete_what_vencord_does() {
+        let app = App::new(quiet()).unwrap();
+        let asked = Arc::new(Mutex::new(vec![]));
+        let log = asked.clone();
+        *app.discord.lock().unwrap() = Some(Box::new(move |how, at| { log.lock().unwrap().push(format!("{how} {at}")); (204, Value::Null) }));
+        {
+            let mut st = app.st();
+            st.me = "5".into();
+            for (id, who, kind, flags, by) in [("1", "5", 0, 0, ""), ("2", "6", 19, 0, ""), ("3", "6", 6, 0, ""), ("4", "6", 20, 64, "5"), ("7", "6", 20, 0, "5"), ("8", "6", 20, 0, "6")] {
+                st.cache_message(&json!({ "id": id, "channel_id": "9", "type": kind, "flags": flags, "author": { "id": who }, "interaction_metadata": { "authorizing_integration_owners": { "1": by } } }));
+            }
+        }
+        assert_eq!(["1", "2", "3", "4", "7", "8"].map(|i| app.can_answer("9", i)), [true, true, false, false, true, true]);
+        for i in ["1", "2", "7", "8"] { app.delete_message("9", i) }
+        // Requests keep a distance.
+        for _ in 0..40 { tokio::time::sleep(Duration::from_millis(50)).await; if asked.lock().unwrap().len() > 1 { break } }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut asked = asked.lock().unwrap().clone();
+        asked.sort();
+        assert_eq!(asked, ["DELETE /channels/9/messages/1", "DELETE /channels/9/messages/7"]);
+    }
     use super::*;
     #[test]
     fn tracking_is_recognised_under_any_version() {
@@ -826,6 +855,10 @@ mod tests {
         assert!(same(app.clone().request(Arc::new(link::Request { method: "POST", url: "https://discord.com/api/v9/channels/9/messages".into(), body: vec![0x1f, 0x8b] })).await));
         // NoTrack.
         assert!(matches!(ask("POST", "/science", json!({ "events": [{ "type": "channel_opened" }] })).await, Reply::Local(204, _)));
+        app.settings.write().unwrap().disable_analytics = false;
+        assert!(same(ask("POST", "/science", json!({ "events": [{ "type": "channel_opened" }] })).await));
+        assert!(matches!(ask("POST", "/metrics/v2", json!({ "metrics": [] })).await, Reply::Local(204, _)));
+        app.settings.write().unwrap().disable_analytics = true;
         app.settings.write().unwrap().plugins.no_track = false;
         assert!(same(ask("POST", "/science", json!({ "events": [{ "type": "channel_opened" }] })).await));
         // What only exists here never reaches Discord.

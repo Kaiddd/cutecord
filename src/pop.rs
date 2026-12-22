@@ -13,7 +13,7 @@ pub const SHOW: u32 = WM_APP + 40;
 #[derive(Clone)]
 pub enum Press { Copy(String), Open(String), /// What's in the text field: use it, or go back to the original.
     Save, Reset, /// Tells whoever asked, once.
-    Answer(Asker, Answer) }
+    Answer(Asker, Answer), Restart, Close }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Answer { No, Yes, Always }
 pub type Asker = Arc<Mutex<Option<tokio::sync::oneshot::Sender<Answer>>>>;
@@ -21,8 +21,10 @@ pub type Asker = Arc<Mutex<Option<tokio::sync::oneshot::Sender<Answer>>>>;
 pub enum Block { /// The dialog's text field.
     Input, Heading(String), Text(String), /// Like a message.
     Said(String), Code(String),
-    /// Picture n across the dialog. / Name, value and a picture before it, three in a row. / Rows of picture, name and username.
-    Banner(usize), Info(Vec<(String, String, Option<usize>)>), Users(Vec<(Option<usize>, String, String)>) }
+    /// Picture n across the dialog. / Name, value and a picture before it, three in a row. / Rows of people.
+    Banner(usize), Info(Vec<(String, String, Option<usize>)>), Users(Vec<Person>) }
+#[derive(Clone)]
+pub struct Person { pub picture: Option<usize>, pub name: String, pub user: String, pub status: [f32; 3] }
 #[derive(Default, Clone)]
 pub struct Dialog {
     pub title: String, pub width: f32, pub blocks: Vec<Block>, pub buttons: Vec<(String, Press)>, pub pictures: Vec<Picture>,
@@ -32,11 +34,19 @@ pub struct Dialog {
     pub input: Option<(String, String, String)>,
     /// Under the title. / Pages with their names, which come after `blocks`, and the open one.
     pub about: Option<String>, pub tabs: Vec<(String, Vec<Block>)>, pub tab: usize,
+    /// ServerInfo: the server, a number of its own, what a server without an icon shows, where pictures are in full size,
+    /// the tabs that were asked for, and how far it's scrolled.
+    pub server: String, pub serial: u64, pub acronym: Option<String>, pub views: Vec<(usize, String)>, pub asked: Vec<usize>, pub scroll: f32,
+    /// What's shown again once this is closed.
+    pub back: Option<Box<Dialog>>,
 }
+/// What a tab of an open dialog shows from now on. Its blocks count these pictures from 0.
+pub struct Fill { pub serial: u64, pub tab: usize, pub name: String, pub blocks: Vec<Block>, pub pictures: Vec<Picture> }
 /// `at`: Discord's menu on the screen.
 pub struct Menu { pub at: RECT, pub icons: bool, pub target: Target, pub entries: Vec<Do> }
 pub enum Show { Menu(Menu), NoMenu, Dialog(Dialog), Toast(String), /// A toast about something that didn't work.
-    Sorry(String), Nothing, /// How long this account has been in the voice channel, next to its name (`at`: that line, up to the buttons).
+    Sorry(String), Nothing, Fill(Fill), /// A picture in full size, and its address, over the dialog that's open.
+    View(Picture, String), /// How long this account has been in the voice channel, next to its name (`at`: that line, up to the buttons).
     Timer { at: RECT, name: String, since: u64 }, NoTimer,
     /// MemberCount's line on top of the member list: online, all, in voice (empty: not shown).
     Count { at: RECT, n: [String; 3] }, NoCount, /// A tooltip like Discord's, below the middle of `at`.
@@ -60,7 +70,7 @@ struct Pop {
     body: Layer, foot: Layer, plain: bool, /// The menu grows upwards.
     /// The timer's start, and how wide the name before it is.
     since: u64, name: f32,
-    up: bool, hover: Option<Act>, drag: Option<(f32, f32)>, target: Option<Target>, press: Vec<Press>, dialog: Option<Dialog>, /// The text field, and whether text is being selected with the mouse.
+    up: bool, back: Option<Box<Dialog>>, hover: Option<Act>, drag: Option<(f32, f32)>, target: Option<Target>, press: Vec<Press>, dialog: Option<Dialog>, /// The text field, and whether text is being selected with the mouse.
     edit: Option<Edit>, pick: bool,
     /// Where Discord's menu shows its colour.
     probe: (i32, i32),
@@ -86,6 +96,8 @@ pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
         Show::Toast(t) => toast(app, owner, &t, DONE),
         Show::Sorry(t) => toast(app, owner, &t, INFO),
         Show::Nothing => Ok(()),
+        Show::Fill(f) => fill(app, owner, f),
+        Show::View(p, url) => match now_open() { Some(d) => dialog(app, owner, Dialog { back: Some(Box::new(d)), ..Dialog::picture(p, url) }), None => Ok(()) },
         Show::Timer { at, name, since } => timer(app, owner, at, &name, since),
         Show::NoTimer => { close(Kind::Timer); Ok(()) }
         Show::Count { at, n } => count(app, owner, at, &n),
@@ -164,7 +176,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
         let rt = d.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: dpi, dpiY: dpi, ..Default::default() })?;
         let mut o = RECT::default();
         GetWindowRect(owner, &mut o)?;
-        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0), tips: vec![], tip: None, lock: None })
+        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., back: None, hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0), tips: vec![], tip: None, lock: None })
     }
 }
 /// Puts it on the screen, instead of any other of its kind.
@@ -347,7 +359,7 @@ fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], w: f32, h: f32) -> Re
     if !p.tags.is_empty() {
         let t = p.tags.iter().map(|t| d.text(t, 12., 600, 300., 1)).collect::<Result<Vec<_>>>()?;
         let mut tx = x + (cw - t.iter().map(|t| t.1 + 16.).sum::<f32>() - 8. * (t.len() - 1) as f32) / 2.;
-        for (l, tw, th) in t { items.push(item(Shape::Pill, None, Some(l), tx, y, tw + 16., th + 8.)); tx += tw + 24. }
+        for (l, tw, th) in t { items.push(item(Shape::Tag, None, Some(l), tx, y, tw + 16., th + 8.)); tx += tw + 24. }
         y += 32.;
     }
     y += 8.;
@@ -413,6 +425,27 @@ fn toast(app: &Arc<App>, owner: HWND, t: &str, icon: &str) -> Result<()> {
     present(p)
 }
 
+impl Dialog {
+    pub fn picture(p: Picture, url: String) -> Self { Self { plain: true, pictures: vec![p], buttons: vec![("Open in Browser".into(), Press::Open(url))], ..Default::default() } }
+    /// Whether it was for this one.
+    fn fill(&mut self, f: &mut Fill) -> bool {
+        if self.serial != f.serial || f.tab >= self.tabs.len() { return false }
+        let from = self.pictures.len();
+        self.pictures.append(&mut f.pictures);
+        for b in &mut f.blocks { if let Block::Users(l) = b { for p in l { if let Some(n) = &mut p.picture { *n += from } } } }
+        self.tabs[f.tab] = (std::mem::take(&mut f.name), std::mem::take(&mut f.blocks));
+        true
+    }
+}
+/// The dialog with tabs that's open, as it is now.
+fn now_open() -> Option<Dialog> { POPS.with(|p| { let p = p.borrow(); let p = p.iter().find(|p| p.kind == Kind::Dialog)?; Some(Dialog { scroll: p.body.scroll, ..p.dialog.clone()? }) }) }
+fn fill(app: &Arc<App>, owner: HWND, mut f: Fill) -> Result<()> {
+    // A picture may be on top of it.
+    let under = POPS.with(|p| p.borrow_mut().iter_mut().find(|p| p.kind == Kind::Dialog).and_then(|p| p.back.as_mut()).is_some_and(|d| d.fill(&mut f)));
+    let Some(mut d) = now_open().filter(|_| !under) else { return Ok(()) };
+    if d.fill(&mut f) { dialog(app, owner, d) } else { Ok(()) }
+}
+
 /// How high the text field is.
 const INPUT: f32 = 164.;
 
@@ -436,16 +469,21 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
         let (x, cw) = (24., w - 48.);
         let mut y = 24.;
         let it = &mut body.items;
-        let left = if c.badge { it.push(item(Shape::Image(0, 16.), None, None, x, y, 48., 48.)); x + 60. } else { x };
+        // Pictures that can be opened in full size.
+        let view = |n: usize| c.views.iter().position(|v| v.0 == n).map(Act::View);
+        if let Some(t) = &c.acronym { let (l, ..) = d.text(t, 16., 500, 44., 1)?; it.push(item(Shape::Acronym, None, Some(l), x, y, 48., 48.)) }
+        let badge = c.badge || c.acronym.is_some();
+        if c.badge { it.push(item(Shape::Image(0, 16.), view(0), None, x, y, 48., 48.)) }
+        let left = if badge { x + 60. } else { x };
         let (t, _, th) = d.text(&c.title, 20., 700, w - left - 60., 1)?;
         let about = c.about.as_ref().map(|a| d.text(a, 14., 400, w - left - 60., 2)).transpose()?;
         let high = th + about.as_ref().map_or(0., |a| a.2 + 3.);
-        let top = if c.badge { y + (48. - high).max(0.) / 2. } else { y };
+        let top = if badge { y + (48. - high).max(0.) / 2. } else { y };
         it.push(item(Shape::Text(Ink::Text), None, Some(t), left, top, w - left - 60., th));
         if let Some((a, _, h)) = about { it.push(item(Shape::Text(Ink::Muted), None, Some(a), left, top + th + 3., w - left - 60., h)) }
         let (t, ..) = d.text(CLOSE, -17., 400, 24., 1)?;
         it.push(item(Shape::Icon, Some(Act::Close), Some(t), w - 48., y, 24., 24.));
-        y += if c.badge { high.max(48.) } else { high } + 20.;
+        y += if badge { high.max(48.) } else { high } + 20.;
         let mut tx = x;
         for (n, (name, _)) in c.tabs.iter().enumerate() {
             let on = n == c.tab;
@@ -464,23 +502,25 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
                 Block::Text(t) => { let (l, _, h) = d.text(t, 14., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Muted), None, Some(l), x, y, cw, h)); y += h + 20. }
                 Block::Said(t) => { let (l, _, h) = d.text(t, 16., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h)); y += h + 20. }
                 Block::Code(t) => { let (l, h) = d.code(t, cw - 24.)?; it.push(item(Shape::Code, None, None, x, y, cw, h + 20.)); it.push(item(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 10., cw - 24., h)); y += h + 40. }
-                Block::Banner(n) => { let h = (cw * 135. / 240.).min(334.); it.push(item(Shape::Image(*n, 8.), None, None, x, y, cw, h)); y += h + 20. }
+                Block::Banner(n) => { let h = (cw * 135. / 240.).min(334.); it.push(item(Shape::Image(*n, 8.), view(*n), None, x, y, cw, h)); y += h + 20. }
                 Block::Info(f) => {
                     let fw = cw / 3.;
                     for (i, (name, v, pic)) in f.iter().enumerate() {
                         let (fx, fy) = (x + (i % 3) as f32 * fw, y + (i / 3) as f32 * 66.);
                         let (a, _, h1) = d.text(name, 16., 600, fw - 12., 1)?;
                         it.push(item(Shape::Text(Ink::Text), None, Some(a), fx, fy, fw - 12., h1));
-                        let left = if let Some(p) = pic { it.push(item(Shape::Image(*p, 10.), None, None, fx, fy + h1 + 7., 20., 20.)); 25. } else { 0. };
+                        let left = if let Some(p) = pic { it.push(item(Shape::Image(*p, 10.), view(*p), None, fx, fy + h1 + 7., 20., 20.)); 25. } else { 0. };
                         let (b, _, h2) = d.text(v, 16., 400, fw - 12. - left, 1)?;
-                        it.push(item(Shape::Text(Ink::Muted), None, Some(b), fx + left, fy + h1 + 7., fw - 12. - left, h2));
+                        it.push(item(Shape::Text(if v.starts_with('@') || v.starts_with("discord.gg/") { Ink::Link } else { Ink::Muted }), None, Some(b), fx + left, fy + h1 + 7., fw - 12. - left, h2));
                     }
                     y += f.len().div_ceil(3) as f32 * 66. + 8.;
                 }
                 Block::Users(l) => {
-                    for (i, (pic, name, user)) in l.iter().enumerate() {
+                    for (i, Person { picture, name, user, status }) in l.iter().enumerate() {
                         let fy = y + i as f32 * 50.;
-                        it.push(item(Shape::Image(pic.unwrap_or(usize::MAX), 16.), None, None, x + 8., fy + 9., 32., 32.));
+                        it.push(item(Shape::Image(picture.unwrap_or(usize::MAX), 16.), None, None, x + 8., fy + 9., 32., 32.));
+                        // Dots are drawn at two thirds of their size.
+                        for (c, s) in [(d.bg, 24.), (*status, 15.)] { it.push(item(Shape::Dot(c), None, None, x + 35. - s / 2., fy + 36. - s / 2., s, s)) }
                         let ((a, _, h1), (b, _, h2)) = (d.text(name, 16., 600, cw - 70., 1)?, d.text(user, 14., 400, cw - 70., 1)?);
                         it.push(item(Shape::Text(Ink::Text), None, Some(a), x + 52., fy + (50. - h1 - h2) / 2., cw - 70., h1));
                         it.push(item(Shape::Text(Ink::Muted), None, Some(b), x + 52., fy + (50. - h1 - h2) / 2. + h1, cw - 70., h2));
@@ -495,6 +535,7 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
         let view = y.min(ah - 64. - fh);
         let (px, py) = ((aw - w) / 2., (ah - view - fh) / 2.);
         (body.height, body.x, body.y, body.w, body.view) = (y, px, py, w, view);
+        body.scroll = c.scroll.clamp(0., body.end());
         foot = Layer { items: vec![], height: fh, scroll: 0., x: px, y: py + view, w, view: fh };
         let mut right = w - 24.;
         for (n, (t, _)) in c.buttons.iter().enumerate() {
@@ -506,7 +547,7 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
     }
     d.set_pictures(c.pictures);
     let mut p = open(app, owner, Kind::Dialog, a, d)?;
-    p.dialog = keep;
+    (p.dialog, p.back) = (keep, c.back);
     if let Some((channel, id, text)) = c.input {
         let text = wide(&text);
         p.edit = Some(Edit { key: Key::Message, at: text.len(), from: text.len(), text, shift: 0. });
@@ -518,7 +559,8 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
 }
 
 /// What a message leads to once the window isn't in use anymore.
-enum After { Handled, Close, Run(Do, Target), Again(Dialog), /// EditMessages: the new text, or none for the original.
+enum After { Handled, Close, Run(Do, Target), Again(Dialog), /// A picture's address.
+    View(String), /// EditMessages: the new text, or none for the original.
     Write(Target, Option<String>) }
 
 impl Pop {
@@ -674,9 +716,21 @@ impl Pop {
                         Press::Open(u) => { crate::win::open(u); After::Handled }
                         Press::Save => self.save()?,
                         Press::Reset => After::Write(self.target.clone()?, None),
+                        Press::Restart => { self.app.restart.store(true, Ordering::Relaxed); After::Close }
+                        Press::Close => After::Close,
                         Press::Answer(to, a) => { if let Some(to) = to.lock().unwrap().take() { let _ = to.send(*a); } After::Close }
                     },
-                    Some(Act::Tab(n)) => { let mut d = self.dialog.take()?; if n == d.tab { self.dialog = Some(d); After::Handled } else { d.tab = n; After::Again(d) } }
+                    Some(Act::Tab(n)) => { let mut d = self.dialog.take()?; if n == d.tab { self.dialog = Some(d); After::Handled } else {
+                        (d.tab, d.scroll) = (n, 0.);
+                        // Like in Vencord, who's in the server is only looked up for a tab that's opened, and once.
+                        if !d.server.is_empty() && n > 0 && !d.asked.contains(&n) {
+                            d.asked.push(n);
+                            let (app, server, serial) = (self.app.clone(), d.server.clone(), d.serial);
+                            self.app.rt.spawn(async move { crate::server::people(&app, &server, serial, n).await });
+                        }
+                        After::Again(d)
+                    } }
+                    Some(Act::View(n)) => After::View(self.dialog.as_ref()?.views.get(n)?.1.clone()),
                     Some(Act::Edit(_)) => After::Handled,
                     Some(_) => After::Close,
                     None if self.kind == Kind::Dialog && (x < self.body.x || x > self.body.x + self.body.w || y < self.body.y || y > self.body.y + whole) => After::Close,
@@ -717,7 +771,15 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match done {
         None => return unsafe { DefWindowProcW(h, m, w, l) },
         Some((_, _, _, After::Handled)) => {}
-        Some((k, _, _, After::Close)) => close(k),
+        Some((k, owner, app, After::Close)) => match POPS.with(|p| p.borrow_mut().iter_mut().find(|p| p.hwnd == h).and_then(|p| p.back.take())) {
+            Some(d) => if let Err(e) = dialog(&app, owner, *d) { eprintln!("showing something failed: {e}"); close(k) },
+            None => close(k),
+        },
+        Some((_, _, app, After::View(url))) => {
+            let to = app.clone();
+            // Animated ones are shown as they start.
+            app.rt.spawn(async move { send(&to, match tools::picture(&to, &url.replace(".webp?", ".png?").replace("&animated=true", ""), 1024).await { Some(p) => Show::View(p, url), None => Show::Sorry("Couldn't load the image".into()) }) });
+        }
         Some((k, _, app, After::Write(t, text))) => { close(k); if let Target::Message { channel, id } = t { app.fake_message(&channel, &id, text) } }
         Some((_, owner, app, After::Again(d))) => if let Err(e) = dialog(&app, owner, d) { eprintln!("showing something failed: {e}") },
         Some((k, owner, app, After::Run(d, t))) => {
@@ -743,6 +805,75 @@ mod tests {
         let (room, r) = (RECT { left: 0, top: 0, right: 1000, bottom: 800 }, |top, bottom| RECT { left: 100, top, right: 300, bottom });
         assert_eq!(place(r(100, 300), 60, 9, room), RECT { left: 100, top: 291, right: 300, bottom: 351 });
         assert_eq!(place(r(10, 795), 60, 9, room), RECT { left: 299, top: 735, right: 499, bottom: 795 });
+    }
+    /// ServerInfo's dialog, off-screen: tabs fill once they're opened, and pictures open over it.
+    #[test]
+    fn server_dialog() {
+        let Some(out) = std::env::var_os("CUTECORD_TEST_SHOTS") else { return };
+        unsafe { std::env::set_var("CUTECORD_SANDBOX", "1") };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let app = crate::app::App::new(Default::default()).unwrap();
+        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) { *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect() }
+        // No pictures: nothing is loaded from the network, and the owner is known.
+        let guild = serde_json::json!({ "id": "9", "joined_at": "2024-01-01T00:00:00+00:00", "properties": { "name": "Cute server", "vanity_url_code": "cute", "description": "Hello", "owner_id": "5", "preferred_locale": "en-US" }, "roles": [{ "id": "9", "permissions": "1024" }], "channels": [{ "id": "1", "type": 0 }] });
+        { let mut st = app.st(); st.note_guild(&guild); st.me = "4".into(); st.note_user(&serde_json::json!({ "id": "5", "username": "ann" })) }
+        let Show::Dialog(mut d) = rt.block_on(crate::server::info(&app, "9")) else { panic!() };
+        assert_eq!((d.acronym.as_deref(), d.badge, d.tabs.iter().map(|t| t.0.as_str()).collect::<Vec<_>>()), (Some("Cs"), false, vec!["Server Info", "Friends", "Blocked Users", "Ignored Users"]));
+        // One red dot, for the owner.
+        let mut bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+        bmp.resize(54, 0);
+        bmp.extend([0, 0, 255, 0]);
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        let red = || Picture::decode(&bmp, 64).unwrap();
+        let own = d.pictures.len();
+        d.views = vec![(own, "https://example.invalid/a.webp?size=512".into())];
+        d.pictures.push(red());
+        if let Some(Block::Info(l)) = d.tabs[0].1.iter_mut().find(|b| matches!(b, Block::Info(_))) { assert_eq!(l[0].1, "@ann"); l[0].2 = Some(own) } else { panic!() }
+        let serial = d.serial;
+        // Not asked for in a test.
+        d.asked = vec![1];
+        unsafe {
+            let owner = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 900, 700, None, None, None, None).unwrap();
+            let shot = |name: &str| POPS.with(|p| {
+                let p = p.borrow();
+                let p = p.iter().find(|p| p.kind == Kind::Dialog).unwrap();
+                let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: p.w, biHeight: -p.h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+                let mut px = vec![0u8; (p.w * p.h * 4) as usize];
+                GetDIBits(p.dc, p.bmp, 0, p.h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+                std::fs::write(std::path::Path::new(&out).join(format!("{name}_{}x{}.bgra", p.w, p.h)), px).unwrap();
+            });
+            // Clicks the middle of whatever does this.
+            let click = |a: Act| POPS.with(|p| {
+                let mut p = p.borrow_mut();
+                let p = p.iter_mut().find(|p| p.kind == Kind::Dialog).unwrap();
+                let i = p.body.items.iter().find(|i| i.act == Some(a)).unwrap();
+                let (x, y) = ((p.body.x + i.x + i.w / 2.) * p.d.scale, (p.body.y + i.y + i.h / 2.) * p.d.scale);
+                p.event(WM_LBUTTONUP, WPARAM(0), LPARAM((y as isize) << 16 | x as isize))
+            });
+            dialog(&app, owner, d).unwrap();
+            shot("server");
+            assert!(matches!(click(Act::View(0)), Some(After::View(u)) if u.ends_with("a.webp?size=512")));
+            let Some(After::Again(d)) = click(Act::Tab(1)) else { panic!() };
+            dialog(&app, owner, d).unwrap();
+            let who = |n: usize| Fill { serial, tab: 1, name: format!("Friends ({n})"), blocks: vec![Block::Users((0..n).map(|i| Person { picture: (i == 0).then_some(0), name: format!("Friend {i}"), user: format!("friend{i}"), status: GREEN }).collect())], pictures: vec![red()] };
+            fill(&app, owner, who(2)).unwrap();
+            // One for another dialog changes nothing.
+            fill(&app, owner, Fill { serial: serial + 1, ..who(5) }).unwrap();
+            shot("server_friends");
+            let now = now_open().unwrap();
+            assert_eq!((now.tab, now.tabs[1].0.as_str(), now.pictures.len()), (1, "Friends (2)", own + 2));
+            assert!(matches!(&now.tabs[1].1[0], Block::Users(l) if l[0].picture == Some(own + 1)));
+            // Somebody is found while a picture is on top, which leads back.
+            dialog(&app, owner, Dialog { back: Some(Box::new(now)), ..Dialog::picture(red(), "u".into()) }).unwrap();
+            fill(&app, owner, who(3)).unwrap();
+            let h = POPS.with(|p| p.borrow().iter().find(|p| p.kind == Kind::Dialog && p.plain).unwrap().hwnd);
+            proc(h, WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0));
+            assert_eq!(now_open().unwrap().tabs[1].0, "Friends (3)");
+            close_all();
+            assert!(now_open().is_none());
+            let _ = DestroyWindow(owner);
+        }
     }
     /// Types into the message editor and draws it off-screen, without Discord: `CUTECORD_TEST_SHOTS=folder cargo test editor`.
     #[test]

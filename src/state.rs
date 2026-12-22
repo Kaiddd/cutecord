@@ -169,6 +169,9 @@ pub struct State {
     /// Whose icons may have to change.
     pub changed: HashSet<String>,
     pub emojis: HashMap<String, String>,
+    /// The ones among them that can't be used right now, and those that come with one of these roles, like a Twitch subscription's.
+    pub locked_emojis: HashSet<String>,
+    pub role_emojis: HashMap<String, Vec<String>>,
     pub stickers: HashMap<String, Sticker>,
     /// (server, user) -> roles, as far as seen.
     pub member_roles: HashMap<(String, String), Vec<String>>,
@@ -325,9 +328,20 @@ impl State {
     }
     /// The avatar somebody has only in the server on screen, and the server.
     pub fn server_avatar(&self, who: &str) -> Option<(String, String)> { Some((self.screen.clone(), self.member_avatars.get(&(self.screen.clone(), who.to_string()))?.clone())) }
+    pub fn note_emojis(&mut self, all: &[Value], guild: &str) {
+        for e in all {
+            let Some(i) = e.s("id") else { continue };
+            self.emojis.insert(i.into(), guild.into());
+            if e["available"] == false { self.locked_emojis.insert(i.into()); } else { self.locked_emojis.remove(i); }
+            if e["managed"] == true { self.role_emojis.insert(i.into(), role_ids(e)); }
+        }
+    }
+    /// Whether an emoji comes with a role this account has.
+    pub fn has_role_emoji(&self, id: &str) -> bool { self.role_emojis.get(id).is_some_and(|r| self.emojis.get(id).and_then(|g| self.guilds.get(g)).is_some_and(|g| g.my_roles.iter().any(|m| r.contains(m)))) }
     pub fn note_guild(&mut self, g: &Value) {
         let Some(id) = g.s("id") else { return };
         if g.get("roles").is_some() { self.recolor.insert((id.into(), String::new())); }
+        self.note_emojis(g.list("emojis"), id);
         let props = g.get("properties").unwrap_or(g);
         let e = self.guilds.entry(id.into()).or_default();
         if !e.raw.is_object() { e.raw = json!({}) }
@@ -346,7 +360,6 @@ impl State {
         if g.get("roles").is_some() { e.roles = g.list("roles").iter().filter_map(|r| Some((r.s("id")?.to_string(), r.clone()))).collect() }
         if g.get("emojis").is_some() {
             e.emojis = g.list("emojis").len();
-            for m in g.list("emojis") { if let Some(i) = m.s("id") { self.emojis.insert(i.into(), id.into()); } }
         }
         if g.get("stickers").is_some() { e.stickers = g.list("stickers").len(); }
         for m in g.list("members") {

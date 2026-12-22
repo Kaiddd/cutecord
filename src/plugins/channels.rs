@@ -263,7 +263,7 @@ pub fn member(id: &str, channel: &str, st: &State, cdn: &str) -> (String, String
     let (u, g) = (st.users.get(id), st.channel_guild.get(channel).map_or("", String::as_str));
     let k = (g.to_string(), id.to_string());
     let name = st.member_nicks.get(&k).or(u.and_then(|u| u.name.as_ref().or(Some(&u.username)))).cloned();
-    (name.unwrap_or_else(|| "Unknown user".into()), crate::server::avatar(cdn, g, id, st.member_avatars.get(&k).map(String::as_str), u.and_then(|u| u.avatar.as_deref())))
+    (name.unwrap_or_else(|| "Unknown user".into()), crate::server::face(cdn, g, id, st.member_avatars.get(&k).map(String::as_str), u.and_then(|u| u.avatar.as_deref())))
 }
 
 /// The messages of a channel with a lock screen: one with everything on the lock screen, and what else Discord told about it.

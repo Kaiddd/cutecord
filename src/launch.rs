@@ -218,6 +218,18 @@ pub fn poke(pid: u32, at: usize, b: &[u8]) {
     }
 }
 
+/// Reads memory shared with the running client.
+pub fn peek(pid: u32, at: usize, len: usize) -> Option<Vec<u8>> {
+    let mut b = vec![0; len];
+    unsafe {
+        let h = OpenProcess(PROCESS_VM_READ, 0, pid);
+        if h.is_null() { return None }
+        let ok = ReadProcessMemory(h, at as _, b.as_mut_ptr() as _, len, std::ptr::null_mut()) != 0;
+        CloseHandle(h);
+        ok.then_some(b)
+    }
+}
+
 /// Patches that can be put in and taken out while Discord runs.
 #[derive(Default)]
 pub struct Live { patches: Vec<Patch>, on: bool }
