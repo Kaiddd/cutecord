@@ -14,12 +14,14 @@ fn logged(m: &Value, s: &Settings, st: &State) -> bool {
         && !(s.logger_ignore_self && author(m) == st.me)
         && !(s.logger_ignore_bots && m["author"]["bot"] == true)
         && !s.logger_ignore_users.iter().any(|u| u == author(m))
+        // Vencord's own bot, where people ask for help with Vencord.
+        && !(author(m) == "1017176847865352332" && m.s("channel_id").and_then(|c| st.guilds.get(st.channel_guild.get(c)?)?.channels.get(c).or(st.threads.get(c))?.s("parent_id")) == Some("1108135649699180705"))
         // Only shown to you, so never deleted for anybody else.
         && m["flags"].as_u64().unwrap_or(0) & 64 == 0
         && !m.s("channel_id").is_some_and(|c| {
             let guild = st.channel_guild.get(c);
             // A thread's channel and a channel's category count too.
-            let parent = guild.and_then(|g| st.guilds.get(g)?.channels.get(c)?.s("parent_id"));
+            let parent = guild.and_then(|g| st.guilds.get(g)?.channels.get(c).or(st.threads.get(c))?.s("parent_id"));
             s.logger_ignore_channels.iter().any(|x| x == c || Some(&**x) == parent) || guild.is_some_and(|g| s.logger_ignore_servers.contains(g))
         })
 }
@@ -37,7 +39,7 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
     let old = st.messages.get(&id).and_then(|c| Some(Old { text: c.msg.s("content")?.into(), at: written(&c.msg).into() }));
     if let Some(old) = old {
         let changed = Some(old.text.as_str()) != m.s("content") && m.get("edited_timestamp").is_some_and(|t| !t.is_null());
-        if changed && s.log_edits && !old.text.is_empty() && logged(m, s, st) && ours {
+        if changed && s.log_edits && logged(m, s, st) && ours {
             let e = st.edits.entry(id.clone()).or_default();
             if e.last().is_none_or(|l| l.text != old.text) { e.push(old) }
         }
@@ -93,7 +95,8 @@ fn dimmed(old: &str, mark: &str) -> String {
     // "(edited)" goes after the last line, or below a code block.
     let code = old.trim_end().ends_with("```") && fences % 2 == 0;
     let t = out.trim_end_matches('\n');
-    if t.is_empty() { return String::new() }
+    // A picture that got a text later.
+    if t.is_empty() { return format!("-# {MARK}{mark}\n") }
     if code { return format!("{t}\n-# {MARK}{mark}\n") }
     // One of these left open in the text would end at the first one of ours.
     let last = t.rsplit('\n').next().unwrap_or("");
@@ -340,6 +343,9 @@ mod tests {
         // The author's own edits stay hidden behind it, and nothing made up is remembered as theirs.
         assert_eq!(shown(msg(100, "newer", true), &s, &mut st), "made up");
         assert_eq!((st.messages["100"].msg.s("content"), &st.edits["100"][0].text[..], st.edits["100"].len()), (Some("newer"), "real", 1));
+        // A picture without a text said nothing, which counts too.
+        shown(msg(101, "", false), &s, &mut st);
+        assert_eq!(shown(msg(101, "text", true), &s, &mut st), "-# (edited)\ntext");
         s.plugins.edit_messages = false;
         assert_eq!(shown(msg(100, "newer", true), &s, &mut st), "-# real (edited)\nnewer");
     }
@@ -357,6 +363,14 @@ mod tests {
         assert!(is(&m, Settings::default()) && !is(&bot, Settings::default()) && is(&bot, Settings { logger_ignore_bots: false, ..Default::default() }) && !is(&private, Settings::default()));
         for c in ["9", "8"] { assert!(!is(&m, Settings { logger_ignore_channels: vec![c.into()], ..Default::default() })) }
         assert!(!is(&m, Settings { logger_ignore_servers: vec!["4".into()], ..Default::default() }) && !is(&m, Settings { logger_ignore_users: vec!["2".into()], ..Default::default() }));
+        // A thread's channel, and Vencord's bot in the channels for help.
+        st.channel_guild.insert("7".into(), "4".into());
+        st.threads.insert("7".into(), json!({ "id": "7", "parent_id": "9" }));
+        st.channel_guild.insert("6".into(), "4".into());
+        st.guilds.get_mut("4").unwrap().channels.insert("6".into(), json!({ "id": "6", "parent_id": "1108135649699180705" }));
+        let is = |ch: &str, who: &str, s: Settings| { let mut m = m.clone(); (m["channel_id"], m["author"]["id"]) = (ch.into(), who.into()); logged(&m, &s, &st) };
+        assert!(is("7", "2", Settings::default()) && !is("7", "2", Settings { logger_ignore_channels: vec!["9".into()], ..Default::default() }));
+        assert!(is("6", "2", Settings::default()) && !is("6", "1017176847865352332", Settings::default()) && is("9", "1017176847865352332", Settings::default()));
         st.edits.insert("1".into(), ["one\ntwo", "three"].map(|t| Old { text: t.into(), ..Default::default() }).into());
         let mut shown = |inline_edits| { let mut m = m.clone(); decorate(&mut m, &Settings { inline_edits, ..Default::default() }, &mut st); m["content"].clone() };
         assert_eq!((shown(true), shown(false)), (json!("-# one\n-# two (edited)\n-# three (edited)\na"), json!("a")));
@@ -426,7 +440,7 @@ mod tests {
         for (i, t) in ["one\n\n# two", "```rs\nlet a;\n\nb\n```", "x ```a``` y\nz", "``` open\nb", "now"].iter().enumerate() { incoming(&mut msg(1, t, i > 0), &s, &mut st); }
         let text = |s: &Settings, st: &mut State| { let mut m = msg(1, "now", true); decorate(&mut m, s, st); m["content"].as_str().unwrap().replace(MARK, "~").replace(EDITED, "(E)") };
         assert_eq!(text(&s, &mut st), "-# ~one\n-# ~# two (E)\n```rs\nlet a;\n\nb\n```\n-# ~(E)\nx ```a``` y\n-# ~z (E)\n-# ~``` open\n-# ~b (E)\nnow");
-        for (old, new) in [("a __b", "-# ~a __b (edited)\n"), ("a __b__ ~~c~~", "-# ~a __b__ ~~c~~ (E)\n"), ("a\nx ```b``` c", "-# ~a\nx ```b``` c (edited)\n")] { assert_eq!(dimmed(old, EDITED).replace(MARK, "~").replace(EDITED, "(E)"), new) }
+        for (old, new) in [("", "-# ~(E)\n"), ("a __b", "-# ~a __b (edited)\n"), ("a __b__ ~~c~~", "-# ~a __b__ ~~c~~ (E)\n"), ("a\nx ```b``` c", "-# ~a\nx ```b``` c (edited)\n")] { assert_eq!(dimmed(old, EDITED).replace(MARK, "~").replace(EDITED, "(E)"), new) }
         // Each says when it was replaced: by the next one, the last by what's there now.
         st.edits.insert("1".into(), vec![Old { text: "a".into(), at: "2026-01-02T03:04:05+00:00".into() }, Old { text: "b".into(), at: "2026-01-05T12:00:00+00:00".into() }]);
         st.channel_guild.insert("9".into(), "4".into());
