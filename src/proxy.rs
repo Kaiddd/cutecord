@@ -167,9 +167,12 @@ impl App {
         let g = st.channel_guild.get(ch).cloned();
         if messages::dismiss(id, &mut st) { drop(st); return self.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } })) }
         st.edits.remove(id);
+        st.lost.remove(id);
         drop(st);
         self.show_message(ch, id);
     }
+    /// The same for everything in a channel.
+    pub fn forget_channel(&self, ch: &str) { let ids = self.st().log_of(ch); for id in ids { self.forget_message(ch, &id) } }
     /// Has Discord show a message as it should look now.
     fn show_message(&self, ch: &str, id: &str) {
         let mut st = self.st();
@@ -622,7 +625,10 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "VOICE_STATE_UPDATE" => st.note_voice(d),
             "SESSIONS_REPLACE" => people::sessions(d.as_array().map_or(&[], |a| a), st),
             "TYPING_START" => channels::typing_start(d, st),
-            "MESSAGE_CREATE" => if let (Some(c), Some(u)) = (d.s("channel_id"), d["author"].s("id")) { channels::typing_stop(c, u, st) },
+            "MESSAGE_CREATE" => {
+                if s.plugins.message_logger { messages::nonce(d, st) }
+                if let (Some(c), Some(u)) = (d.s("channel_id"), d["author"].s("id")) { channels::typing_stop(c, u, st) }
+            }
             "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" if s.plugins.message_logger => {
                 let (keep, gone) = messages::deleted(d, s, st);
                 // Before Discord draws them again.

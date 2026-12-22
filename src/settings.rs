@@ -102,6 +102,7 @@ pub const OPTIONS: &[Opt] = &[
     opt("loading_preset_quotes", "loading_quotes", "Enable Plugin Preset Quotes", Kind::Switch, "Enable the quotes preset by this plugin"),
     opt("loading_discord_quotes", "loading_quotes", "Enable Discord Preset Quotes", Kind::Switch, "Enable Discord's preset quotes"),
     opt("loading_quotes", "loading_quotes", "Additional Quotes", Kind::Lines, "Additional custom quotes to possibly appear"),
+    opt("count_in_list", "member_count", "Member List", Kind::Switch, "Show member count in the member list"),
     opt("voice_activity", "member_count", "Voice Activity", Kind::Switch, "Show voice activity with member count in the member list"),
     opt("click_to_delete", "message_click_actions", "Enable Delete On Click", Kind::Switch, "Enable delete on click while holding backspace"),
     opt("click_to_edit", "message_click_actions", "Enable Double Click To Edit", Kind::Switch, "Enable double click to edit"),
@@ -110,6 +111,7 @@ pub const OPTIONS: &[Opt] = &[
     opt("delete_style", "message_logger", "Delete Style", Kind::Choice(&[("note", "Note below the message"), ("text", "Red text"), ("overlay", "Red overlay")]), "The style of deleted messages"),
     opt("log_deletes", "message_logger", "Log Deletes", Kind::Switch, "Whether to log deleted messages"),
     opt("log_edits", "message_logger", "Log Edits", Kind::Switch, "Whether to log edited messages"),
+    opt("log_attachments", "message_logger", "Log Deleted Attachments", Kind::Switch, "Whether to log deleted attachments"),
     opt("inline_edits", "message_logger", "Inline Edits", Kind::Switch, "Whether to display edit history as part of message content"),
     opt("logger_ignore_bots", "message_logger", "Ignore Bots", Kind::Switch, "Whether to ignore messages by bots"),
     opt("logger_ignore_self", "message_logger", "Ignore Self", Kind::Switch, "Whether to ignore messages by yourself"),
@@ -184,6 +186,7 @@ pub struct Settings {
     pub typing_by_ignored_users: bool,
     pub typing_by_blocked_users: bool,
     pub original_images_in_chat: bool,
+    pub count_in_list: bool,
     pub voice_activity: bool,
     pub role_chat_mentions: bool,
     pub role_member_list: bool,
@@ -196,6 +199,7 @@ pub struct Settings {
     pub delete_style: String,
     pub log_deletes: bool,
     pub log_edits: bool,
+    pub log_attachments: bool,
     pub inline_edits: bool,
     pub logger_ignore_bots: bool,
     pub logger_ignore_self: bool,
@@ -251,7 +255,7 @@ fn mode<'a, D: serde::Deserializer<'a>>(d: D) -> Result<String, D::Error> {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            plugins: Default::default(), name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "note".into(), log_deletes: true, log_edits: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
+            plugins: Default::default(), name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, timer_format: "stopwatch".into(), original_images_in_chat: false, count_in_list: true, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "note".into(), log_deletes: true, log_edits: true, log_attachments: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
             channel_filter: "all".into(), show_mode: "lock".into(), platform_in_list: true, platform_in_messages: true, voice_in_profile: true, voice_in_member_list: true, voice_in_messages: true, typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,

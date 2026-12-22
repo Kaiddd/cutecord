@@ -27,6 +27,11 @@ fn logged(m: &Value, s: &Settings, st: &State) -> bool {
 pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
     let id = m.s("id").unwrap_or("").to_string();
     if st.local.contains_key(&id) { return }
+    // In files, like text, only what other people took away: Discord sends the account's own back when it edits a message.
+    if s.log_edits && s.log_attachments && m["attachments"].is_array() && author(m) != st.me && !st.deleted.contains_key(&id) && logged(m, s, st) {
+        let gone: Vec<Value> = st.messages.get(&id).map_or(&[][..], |c| c.msg.list("attachments")).iter().filter(|a| !m.list("attachments").iter().any(|b| b.s("id") == a.s("id"))).cloned().collect();
+        if !gone.is_empty() { st.lost.entry(id.clone()).or_default().extend(gone) }
+    }
     let old = st.messages.get(&id).and_then(|c| c.msg.s("content")).map(str::to_string);
     if let Some(old) = old {
         let changed = Some(old.as_str()) != m.s("content") && m.get("edited_timestamp").is_some_and(|t| !t.is_null());
@@ -56,7 +61,7 @@ pub fn picture(a: &mut Value, s: &Settings) {
     if a.s("proxy_url").is_some() && pixels > 0 && (pixels <= 2000 * 1200 || s.original_images_in_chat) { a["proxy_url"] = url.into() }
 }
 
-/// Puts a message's old versions above its text, in Discord's small grey text.
+/// Puts a message's old versions above its text, in Discord's small grey text, and files an edit took from it back.
 pub fn decorate(m: &mut Value, s: &Settings, st: &State) {
     let id = m.s("id").unwrap_or("");
     let mut text = String::new();
@@ -65,6 +70,8 @@ pub fn decorate(m: &mut Value, s: &Settings, st: &State) {
         let lines: Vec<_> = old.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("-# {l}")).collect();
         if !lines.is_empty() { text += &format!("{} (edited)\n", lines.join("\n")) }
     }
+    let lost = st.lost.get(id).filter(|_| s.log_attachments).cloned().unwrap_or_default();
+    for a in &lost { text += &format!("-# {} (deleted)\n", a.s("filename").unwrap_or("file").replace(['_', '*', '~', '`', '|'], " ")) }
     text += fake.map(String::as_str).or(m.s("content")).unwrap_or("");
     if let Some(at) = st.deleted.get(id) {
         if !st.red || !s.red_deletes() { text += &format!("\n-# deleted <t:{at}:R>") }
@@ -72,6 +79,13 @@ pub fn decorate(m: &mut Value, s: &Settings, st: &State) {
         else if !text.is_empty() && !st.plain.contains(id) { text.push(' ') }
     }
     m["content"] = text.trim_start_matches('\n').into();
+    if let Some(a) = m.get_mut("attachments").and_then(Value::as_array_mut) { for l in lost { if !a.iter().any(|b| b.s("id") == l.s("id")) { a.push(l) } } }
+}
+
+/// A new message with an older one's id as its nonce takes that one's place, which isn't an edit and so wouldn't be logged.
+pub fn nonce(m: &mut Value, st: &State) {
+    let takes = |n: &str| Some(n) != m.s("id") && st.messages.contains_key(n);
+    if author(m) != st.me && m.s("nonce").is_some_and(takes) { m.as_object_mut().unwrap().remove("nonce"); }
 }
 
 /// MESSAGE_DELETE / MESSAGE_DELETE_BULK: messages to show again (not decorated yet), and the ids that really go away.
@@ -93,6 +107,7 @@ pub fn deleted(d: &Value, s: &Settings, st: &mut State) -> (Vec<Value>, Vec<Stri
 pub fn dismiss(id: &str, st: &mut State) -> bool {
     if st.deleted.remove(id).is_none() { return false }
     st.edits.remove(id);
+    st.lost.remove(id);
     st.plain.remove(id);
     if let Some(m) = st.messages.remove(id) { if let Some(l) = m.msg.s("channel_id").and_then(|c| st.deleted_by_channel.get_mut(c)) { l.retain(|x| x != id) } }
     true
@@ -192,6 +207,34 @@ mod tests {
         assert_eq!(old.as_array().unwrap().len(), 1);
         assert!(dismiss("200", &mut st) && !dismiss("200", &mut st));
         assert_eq!(deleted(&json!({ "ids": ["777"] }), &s, &mut st), (vec![], vec!["777".to_string()]));
+    }
+    #[test]
+    fn files_an_edit_took_away_stay() {
+        let (mut s, mut st) = (Settings::default(), State { me: "1".into(), ..Default::default() });
+        let with = |files: &[&str]| { let mut m = msg(100, "hi", true); m["attachments"] = files.iter().map(|f| json!({ "id": f, "filename": format!("{f}_.png") })).collect(); m };
+        let shown = |m: Value, s: &Settings, st: &mut State| { let mut m = m; incoming(&mut m, s, st); (m["content"].as_str().unwrap().to_string(), m.list("attachments").iter().map(|a| a["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()) };
+        assert_eq!(shown(with(&["a", "b"]), &s, &mut st), ("hi".into(), vec!["a".into(), "b".into()]));
+        for _ in 0..2 { assert_eq!(shown(with(&["b"]), &s, &mut st), ("-# a .png (deleted)\nhi".into(), vec!["b".into(), "a".into()])) }
+        assert!(st.has_history("100") && st.log_of("9") == ["100"] && st.log_of("8").is_empty());
+        // What's remembered is what Discord has.
+        assert_eq!(st.messages["100"].msg.list("attachments").len(), 1);
+        s.log_attachments = false;
+        assert_eq!(shown(with(&["b"]), &s, &mut st), ("hi".into(), vec!["b".into()]));
+        // Deleting it afterwards and clearing that leaves nothing behind.
+        deleted(&json!({ "id": "100", "channel_id": "9" }), &s, &mut st);
+        assert!(dismiss("100", &mut st) && !st.has_history("100"));
+        // The account's own.
+        let mut st = State { me: "2".into(), ..Default::default() };
+        s.log_attachments = true;
+        shown(with(&["a"]), &s, &mut st);
+        assert_eq!(shown(with(&[]), &s, &mut st), ("hi".into(), vec![]));
+    }
+    #[test]
+    fn nothing_takes_another_messages_place() {
+        let (s, mut st) = (Settings::default(), State { me: "1".into(), ..Default::default() });
+        incoming(&mut msg(100, "a", false), &s, &mut st);
+        let after = |n: &str, by: &str| { let mut m = msg(200, "", false); m["nonce"] = n.into(); m["author"]["id"] = by.into(); nonce(&mut m, &st); m.get("nonce").is_some() };
+        assert!(!after("100", "2") && after("100", "1") && after("55", "2") && after("200", "2"));
     }
     #[test]
     fn edited_here_but_not_in_the_log() {

@@ -166,6 +166,8 @@ pub struct State {
     pub plain: HashSet<String>,
     pub deleted_by_channel: HashMap<String, Vec<String>>,
     pub edits: HashMap<String, Vec<String>>,
+    /// Files that an edit took from a message.
+    pub lost: HashMap<String, Vec<Value>>,
     /// Who is typing where, and until when.
     pub typing: HashMap<String, HashMap<String, u64>>,
     /// The channels whose rows have typing dots now.
@@ -238,6 +240,15 @@ impl State {
         l.retain(|r| r["count"].as_i64().unwrap_or(0) > 0);
     }
 
+    /// Whether MessageLogger has something to clear for a message.
+    pub fn has_history(&self, id: &str) -> bool { self.deleted.contains_key(id) || self.edits.contains_key(id) || self.lost.contains_key(id) }
+    /// The messages of a channel for which it does.
+    pub fn log_of(&self, ch: &str) -> Vec<String> {
+        let mut ids: Vec<_> = self.deleted.keys().chain(self.edits.keys()).chain(self.lost.keys()).filter(|i| self.messages.get(*i).is_some_and(|m| m.msg.s("channel_id") == Some(ch))).cloned().collect();
+        ids.sort(); ids.dedup();
+        ids
+    }
+
     pub fn cache_message(&mut self, m: &Value) {
         let Some(id) = m.s("id") else { return };
         if self.deleted.contains_key(id) { return }
@@ -245,7 +256,7 @@ impl State {
             self.order.push_back(id.into());
             while self.order.len() > MAX_MESSAGES {
                 let Some(old) = self.order.pop_front() else { break };
-                if self.deleted.contains_key(&old) { self.order.push_back(old); if self.deleted.len() >= MAX_MESSAGES { break } } else { self.messages.remove(&old); self.edits.remove(&old); }
+                if self.deleted.contains_key(&old) { self.order.push_back(old); if self.deleted.len() >= MAX_MESSAGES { break } } else { self.messages.remove(&old); self.edits.remove(&old); self.lost.remove(&old); }
             }
         }
     }

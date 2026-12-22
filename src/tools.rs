@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::{sync::{atomic::Ordering, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Do { Raw, CopyFile, WhoReacted, SaveVoice, Edit, Highlight, Forget, CopyUrl, Avatar, ServerAvatar, Decoration, Banner, ServerInfo }
+pub enum Do { Raw, CopyFile, WhoReacted, SaveVoice, Edit, Highlight, Forget, ForgetAll, CopyUrl, Avatar, ServerAvatar, Decoration, Banner, ServerInfo }
 
 impl Do {
     /// Icon and name. Only message menus have icons in Discord.
@@ -21,6 +21,7 @@ impl Do {
             Do::Edit => ("\u{E70F}", "Edit Locally"),
             Do::Highlight => ("\u{E7B3}", "Toggle Deleted Highlight"),
             Do::Forget => ("\u{E81C}", "Clear Message History"),
+            Do::ForgetAll => ("\u{E81C}", "Clear Message Log"),
             Do::CopyUrl => ("\u{E71B}", "Copy User URL"),
             Do::Avatar => ("\u{E91B}", "View Avatar"),
             Do::ServerAvatar => ("\u{E91B}", "View Server Avatar"),
@@ -32,21 +33,24 @@ impl Do {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Target { Message { channel: String, id: String }, User(String), Guild(String) }
+pub enum Target { Message { channel: String, id: String }, User(String), Guild(String), Channel(String) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Of { Message, User, Guild, /// The menu under the open server's name.
+pub enum Of { Message, User, Guild, Channel, /// The menu under the open server's name.
     Header }
 
 /// What a menu is for, by its entries' ids (`cm3-root-copy-link`), which don't depend on the language.
 pub fn menu_of<'a>(ids: impl IntoIterator<Item = &'a str>) -> Option<Of> {
+    let mut channel = None;
     ids.into_iter().find_map(|i| match i.split_once("-root-").filter(|(a, _)| a.starts_with("cm"))?.1 {
         "add-reaction" | "quick-0" | "forward" | "mark-unread" | "copy-text" => Some(Of::Message),
         "user-profile" | "message-user" => Some(Of::User),
         "premium-subscribe" | "app-directory" => Some(Of::Header),
         "mark-guild-read" | "guild-notifications" | "hide-muted-channels" => Some(Of::Guild),
+        // Also in the menu of a direct message, which is somebody's.
+        "mark-channel-read" | "mute-channel" | "unmute-channel" | "edit-channel" | "channel-copy-link" => { channel = Some(Of::Channel); None }
         _ => None,
-    })
+    }).or(channel)
 }
 
 /// One element of Discord's accessibility tree.
@@ -107,6 +111,13 @@ pub fn target(of: Of, nodes: &[Node], (x, y): (i32, i32), st: &State) -> Option<
             found.map(|i| Target::User(i.into()))
         }
         (Of::Header, _) => match &st.open { Some(c) => st.channel_guild.get(c).cloned(), None => st.subscribed.clone() }.map(Target::Guild),
+        (Of::Channel, _) => {
+            let row = row()?;
+            let names: Vec<&str> = nodes.iter().filter(|c| c.inside(row)).map(|c| c.name.trim()).collect();
+            // Only one with a log gets an entry, so others with its name don't matter.
+            let mut l = st.guilds.get(&st.screen)?.channels.iter().filter(|(i, c)| c.s("name").is_some_and(|n| names.contains(&n)) && !st.log_of(i).is_empty());
+            match (l.next(), l.next()) { (Some((i, _)), None) => Some(Target::Channel(i.clone())), _ => None }
+        }
         (Of::Guild, _) => {
             let row = row()?;
             let names: Vec<&str> = nodes.iter().filter(|c| c.inside(row)).map(|c| c.name.trim()).collect();
@@ -142,12 +153,13 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
             let Some(m) = st.messages.get(id).map(|c| &c.msg) else { return vec![] };
             vec![(p.copy_file_contents && text_file(m).is_some(), Do::CopyFile), (p.voice_download && app.voice.load(Ordering::Relaxed) == 0 && voice_file(m).is_some(), Do::SaveVoice), (p.who_reacted && app.reacted.lock().unwrap().at == 0 && !m.list("reactions").is_empty(), Do::WhoReacted),
                 (p.view_raw && s.raw_in_message_menu, Do::Raw), (p.edit_messages && m["author"].s("id") != Some(&st.me) && !st.local.contains_key(id), Do::Edit),
-                (st.red && s.red_deletes() && st.deleted.contains_key(id), Do::Highlight), (st.deleted.contains_key(id) || st.edits.contains_key(id), Do::Forget)]
+                (st.red && s.red_deletes() && st.deleted.contains_key(id), Do::Highlight), (st.has_history(id), Do::Forget)]
         }
         Target::User(id) => {
             let u = st.users.get(id);
             vec![(p.view_icons && u.is_some_and(|u| u.avatar.is_some()), Do::Avatar), (p.view_icons && st.server_avatar(id).is_some(), Do::ServerAvatar), (p.view_icons, Do::Banner), (p.view_icons && u.is_some_and(|u| u.decoration.is_some()), Do::Decoration), (p.copy_user_urls, Do::CopyUrl), (p.view_raw, Do::Raw)]
         }
+        Target::Channel(id) => vec![(p.message_logger && !st.log_of(id).is_empty(), Do::ForgetAll)],
         Target::Guild(id) => {
             let Some(g) = st.guilds.get(id) else { return vec![] };
             vec![(p.server_info, Do::ServerInfo), (p.view_icons && g.icon.is_some(), Do::Avatar), (p.view_icons && g.banner.is_some(), Do::Banner), (p.view_raw, Do::Raw)]
@@ -191,6 +203,7 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
         }
         (Do::Highlight, Target::Message { channel, id }) => { app.toggle_highlight(channel, id); Show::Nothing }
         (Do::Forget, Target::Message { channel, id }) => { app.forget_message(channel, id); Show::Nothing }
+        (Do::ForgetAll, Target::Channel(id)) => { app.forget_channel(id); Show::Nothing }
         (_, Target::Message { channel, id }) => {
             let Some(m) = app.st().messages.get(id).map(|c| c.msg.clone()) else { return say("This message isn't loaded anymore") };
             match d { Do::CopyFile => told(copy_file(app, &m).await), Do::SaveVoice => told(save_voice(app, &m).await), Do::WhoReacted => who_reacted(app, channel, id, &m).await, _ => Show::Nothing }
@@ -356,6 +369,8 @@ mod tests {
         assert_eq!(menu_of(["Item 1", "cm1-root-quick-0"]), Some(Of::Message));
         assert_eq!(menu_of(["cm12-root-user-profile"]), Some(Of::User));
         assert_eq!(menu_of(["cm3-root-mark-guild-read"]), Some(Of::Guild));
+        assert_eq!(menu_of(["cm3-root-mark-channel-read", "cm3-root-edit-channel"]), Some(Of::Channel));
+        assert_eq!(menu_of(["cm3-root-mark-channel-read", "cm3-root-user-profile"]), Some(Of::User));
         assert_eq!(menu_of(["rail-home", "cm1-root-premium-subscribe"]), Some(Of::Header));
         assert_eq!(menu_of(["cm3-root-something", "rail-home"]), None);
     }
@@ -388,9 +403,20 @@ mod tests {
         assert_eq!(target(Of::Guild, &list, (30, 110), &st), None);
     }
     #[test]
+    fn channels_with_a_log() {
+        let mut st = state();
+        for (c, name) in [("5", "general"), ("6", "general"), ("7", "memes")] { st.guilds.get_mut("9").unwrap().channels.insert(c.into(), json!({ "id": c, "name": name })); }
+        st.screen = "9".into();
+        let list = vec![n(Role::Row, "", "general, unread", 0, 0, 200, 30), n(Role::Text, "", "general", 30, 5, 80, 20), n(Role::Row, "", "memes", 0, 30, 200, 30), n(Role::Text, "", "memes", 30, 35, 80, 20)];
+        assert_eq!(target(Of::Channel, &list, (50, 10), &st), None);
+        st.edits.insert("77".into(), vec!["before".into()]);
+        assert_eq!(target(Of::Channel, &list, (50, 10), &st), Some(Target::Channel("5".into())));
+        assert_eq!(target(Of::Channel, &list, (50, 40), &st), None);
+    }
+    #[test]
     fn avatars_of_one_server() {
         let (mut st, s) = (State { screen: "9".into(), ..Default::default() }, Settings::default());
-        let mut member = |st: &mut State, g: &str, a: Value| crate::plugins::rewrite(&mut json!({ "guild_id": g, "members": [{ "user": { "id": "2", "username": "bob", "avatar": "x" }, "avatar": a, "roles": [] }] }), &s, st, None);
+        let member = |st: &mut State, g: &str, a: Value| crate::plugins::rewrite(&mut json!({ "guild_id": g, "members": [{ "user": { "id": "2", "username": "bob", "avatar": "x" }, "avatar": a, "roles": [] }] }), &s, st, None);
         member(&mut st, "8", "other".into());
         assert_eq!(st.server_avatar("2"), None);
         member(&mut st, "9", "a_1".into());

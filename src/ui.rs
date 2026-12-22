@@ -269,7 +269,7 @@ struct Count {
 }
 impl Count {
     fn check(&mut self, app: &App, hwnd: HWND, tree: impl Fn() -> Option<Tree>, covered: bool, clicked: bool) {
-        let on = !covered && app.s().plugins.member_count;
+        let on = !covered && { let s = app.s(); s.plugins.member_count && s.count_in_list };
         if self.next.is_some_and(|n| Instant::now() < n) && (on || self.sent.is_none()) { return }
         self.next = Some(Instant::now() + Duration::from_millis(100));
         let want = if on { self.place(app, hwnd, tree, clicked) } else { None }.and_then(|r| {
