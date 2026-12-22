@@ -8,10 +8,28 @@ use std::path::Path;
 pub struct Section { pub name: String, pub rva: usize, pub vsize: usize, pub raw: usize, pub raw_size: usize }
 
 pub struct Pe { map: memmap2::Mmap, pub sections: Vec<Section>, /// The address the file is written for.
-    pub base: usize }
+    pub base: usize, /// Every call in the code, by what it calls: (target, site). Made when it's first needed.
+    calls: std::sync::OnceLock<Vec<(u32, u32)>> }
 
 fn u16_at(d: &[u8], o: usize) -> Option<usize> { Some(u16::from_le_bytes(d.get(o..o + 2)?.try_into().ok()?) as usize) }
 fn u32_at(d: &[u8], o: usize) -> Option<usize> { Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?) as usize) }
+
+/// Looks through a lot at once, on several cores. `find` gets a part and how much of it is its own (the rest is only there for
+/// what goes on past the end), and gives back where things start and end in it. Not for what may repeat without a gap.
+fn everywhere(d: &[u8], find: impl Fn(&[u8], usize) -> Vec<(usize, usize)> + Sync) -> Vec<(usize, usize)> {
+    const MORE: usize = 1 << 12;
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(12);
+    let step = d.len().div_ceil(threads).max(1 << 20);
+    let parts: Vec<_> = std::thread::scope(|sc| {
+        let find = &find;
+        let hs: Vec<_> = (0..d.len()).step_by(step).map(|a| sc.spawn(move || (a, find(&d[a..d.len().min(a + step + MORE)], step)))).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut out: Vec<(usize, usize)> = vec![];
+    // One after another, as if it had been a single look.
+    for (a, v) in parts { for (x, y) in v { if out.last().is_none_or(|l| l.1 <= a + x) { out.push((a + x, a + y)) } } }
+    out
+}
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Patch { pub what: std::borrow::Cow<'static, str>, pub rva: usize, pub old: Vec<u8>, pub new: Vec<u8> }
@@ -36,7 +54,7 @@ impl Pe {
             Some((sections, u64::from_le_bytes(map.get(pe + 48..pe + 56)?.try_into().ok()?) as usize))
         };
         let (sections, base) = parse().context("not a 64-bit PE file")?;
-        Ok(Self { map, sections, base })
+        Ok(Self { map, sections, base, calls: Default::default() })
     }
 
     pub fn section(&self, name: &str) -> Result<(&Section, &[u8])> {
@@ -92,7 +110,7 @@ impl Pe {
 
     pub fn find_rdata(&self, needle: &[u8]) -> Result<Vec<usize>> {
         let (s, d) = self.section(".rdata")?;
-        Ok(memchr::memmem::find_iter(d, needle).map(|o| s.rva + o).collect())
+        Ok(everywhere(d, |d, n| memchr::memmem::find_iter(d, needle).take_while(|o| *o < n).map(|o| (o, o + needle.len())).collect()).into_iter().map(|m| s.rva + m.0).collect())
     }
 
     /// `lea reg, [rip+x]` sites resolving to `target`.
@@ -123,7 +141,7 @@ impl Pe {
 
     pub fn is_code(&self, rva: usize) -> Result<bool> { let s = self.section(".text")?.0; Ok(rva >= s.rva && rva < s.rva + s.vsize) }
     /// Where a pattern is in the code.
-    pub fn code_matches(&self, re: &regex::bytes::Regex) -> Result<Vec<usize>> { let (s, d) = self.section(".text")?; Ok(re.find_iter(d).map(|m| s.rva + m.start()).collect()) }
+    pub fn code_matches(&self, re: &regex::bytes::Regex) -> Result<Vec<usize>> { let (s, d) = self.section(".text")?; Ok(everywhere(d, |d, n| re.find_iter(d).map(|m| (m.start(), m.end())).take_while(|m| m.0 < n).collect()).into_iter().map(|m| s.rva + m.0).collect()) }
 
     pub fn text_start(&self) -> Result<usize> { Ok(self.section(".text")?.0.rva) }
 
@@ -143,9 +161,27 @@ impl Pe {
     /// `call rel32` sites that target `f`.
     pub fn callers(&self, f: usize) -> Result<Vec<usize>> {
         let (s, d) = self.section(".text")?;
-        Ok(memchr::memchr_iter(0xe8, d).filter(|&i| i + 5 <= d.len()
-            && (s.rva + i + 5) as i64 + i32::from_le_bytes(d[i + 1..i + 5].try_into().unwrap()) as i64 == f as i64)
-            .map(|i| s.rva + i).collect())
+        let all = self.calls.get_or_init(|| {
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(12);
+            let step = d.len().div_ceil(threads).max(1);
+            let mut all: Vec<(u32, u32)> = std::thread::scope(|sc| {
+                let hs: Vec<_> = (0..d.len()).step_by(step).map(|a| sc.spawn(move || {
+                    let mut v: Vec<_> = memchr::memchr_iter(0xe8, &d[a..d.len().min(a + step)]).filter_map(|i| {
+                        let i = a + i;
+                        let to = (s.rva + i + 5) as i64 + i32::from_le_bytes(d.get(i + 1..i + 5)?.try_into().ok()?) as i64;
+                        (to >= s.rva as i64 && to < (s.rva + s.vsize) as i64).then_some((to as u32, (s.rva + i) as u32))
+                    }).collect();
+                    v.sort_unstable();
+                    v
+                })).collect();
+                hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+            });
+            // Parts that are in order already.
+            all.sort();
+            all
+        });
+        let from = all.partition_point(|c| (c.0 as usize) < f);
+        Ok(all[from..].iter().take_while(|c| c.0 as usize == f).map(|c| c.1 as usize).collect())
     }
 
     /// Start of the function containing `rva`, from the exception directory.
@@ -648,6 +684,19 @@ impl Pe {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn looking_on_several_cores_finds_the_same() {
+        let mut d = vec![0u8; 5 << 20];
+        let mut n = 7u32;
+        for b in &mut d { n = n.wrapping_mul(1103515245).wrapping_add(12345); *b = (n >> 16) as u8 & 3 }
+        // Also what lies across the parts' ends.
+        for i in 1..5 { d[(i << 20) - 3..(i << 20) + 3].copy_from_slice(&[9; 6]) }
+        for re in [r"(?s-u)\x09{6}", r"(?s-u)\x01\x02.\x01", r"(?s-u)\x03{2,9}"] {
+            let re = regex::bytes::Regex::new(re).unwrap();
+            let one: Vec<_> = re.find_iter(&d).map(|m| (m.start(), m.end())).collect();
+            assert!(!one.is_empty() && one == everywhere(&d, |d, n| re.find_iter(d).map(|m| (m.start(), m.end())).take_while(|m| m.0 < n).collect()), "{re}");
+        }
+    }
     use super::*;
     fn hexed(b: &[u8]) -> String { b.iter().map(|b| format!("{b:02x}")).collect() }
     /// Against a real client, only where CUTECORD_TEST_EXE names one.

@@ -14,7 +14,7 @@ const ORIGINAL: &str = "discord-original.exe";
 static MARK: [u8; 59] = *b"cutecord-stand-in;discord-launcher-capability-version=2;\0\0\0";
 
 fn var(k: &str) -> Result<PathBuf> { std::env::var_os(k).map(PathBuf::from).with_context(|| format!("%{k}% isn't set")) }
-fn program() -> Result<PathBuf> { Ok(var("LOCALAPPDATA")?.join("cutecord").join("cutecord.exe")) }
+pub fn program() -> Result<PathBuf> { Ok(var("LOCALAPPDATA")?.join("cutecord").join("cutecord.exe")) }
 
 fn is_ours(p: &Path) -> bool { std::fs::read(p).is_ok_and(|b| memchr::memmem::find(&b, &std::hint::black_box(&MARK)[..18]).is_some()) }
 

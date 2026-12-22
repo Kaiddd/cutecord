@@ -61,37 +61,55 @@ fn find_client(root: &Path) -> Result<PathBuf> {
 /// What was found in this Discord version, for the Patch Helper page: what, and how many or why not.
 pub type Report = Vec<(String, std::result::Result<usize, String>)>;
 
-fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<scan::Patch>, Option<sidebar::Extension>, Option<room::Room>, Option<cave::Cave>, Option<(sidebar::Extension, Option<usize>)>, Vec<scan::Patch>, Report)> {
-    let pe = scan::Pe::open(exe)?;
-    let (mut p, mut report) = (vec![], Report::new());
+fn patches(pe: &scan::Pe, s: &settings::Settings, sandbox: bool) -> Result<(Vec<scan::Patch>, Option<sidebar::Extension>, Option<room::Room>, Option<cave::Cave>, Option<(sidebar::Extension, Option<usize>)>, Vec<scan::Patch>, Report)> {
+    // Everything that doesn't need the others is looked for at the same time.
+    std::thread::scope(|sc| {
+    let mut report = Report::new();
+    let (link, section, room) = (sc.spawn(|| if safe::allowed() { link::find(pe) } else { Err(anyhow::anyhow!(safe::WHY)) }), sc.spawn(|| sidebar::find(pe)), sc.spawn(|| room::find(pe)));
+    let single = sc.spawn(|| singles(pe, s));
+    let phones = sc.spawn(|| if safe::allowed() { pe.phone_patches(s.plugins.color_sighted) } else { Err(anyhow::anyhow!(safe::WHY)) });
     // Everything that needs to know what's going on in Discord goes through this.
-    let link = match if safe::allowed() { link::find(&pe) } else { Err(anyhow::anyhow!(safe::WHY)) } {
+    let link = match done(link) {
         Ok(x) => { report.push(("Connection".into(), Ok(x.0.changes()))); Some(x) }
         Err(e) => { eprintln!("skipped: {e:#}"); report.push(("Connection".into(), Err(format!("{e:#}")))); None }
     };
     // Everything else is optional: if an update moved it, the rest still works.
-    let section = match sidebar::find(&pe) {
+    let section = match done(section) {
         Ok(x) => { report.push(("Settings section".into(), Ok(x.changes()))); Some(x) }
         Err(e) => { eprintln!("skipped: {e:#}"); report.push(("Settings section".into(), Err(format!("{e:#}")))); None }
     };
-    let room = match room::find(&pe) {
+    let room = match done(room) {
         Ok(x) => { report.push(("Context menus".into(), Ok(x.changes()))); Some(x) }
         Err(e) => { eprintln!("skipped: {e:#}"); report.push(("Context menus".into(), Err(format!("{e:#}")))); None }
     };
     let mut cave = cave::Cave::default();
-    let tools = cave.tools(&pe);
+    let tools = cave.tools(pe);
     for (what, find) in [("Icons next to names", cave::Cave::names as fn(&mut cave::Cave, &scan::Pe) -> Result<()>), ("Channel rows", cave::Cave::text_rows), ("Ends of channel rows", cave::Cave::dots)] {
         let before = cave.changes();
-        report.push((what.into(), match &tools { Ok(()) => find(&mut cave, &pe).map(|_| cave.changes() - before).map_err(|e| format!("{e:#}")), Err(e) => Err(format!("{e:#}")) }));
+        report.push((what.into(), match &tools { Ok(()) => find(&mut cave, pe).map(|_| cave.changes() - before).map_err(|e| format!("{e:#}")), Err(e) => Err(format!("{e:#}")) }));
         if let Some((_, Err(e))) = report.last() { eprintln!("skipped: {e}") }
     }
     // Not seen working in a client yet.
     for (what, find) in [("PlatformIndicators' icons", cave::Cave::own_icons as fn(&mut cave::Cave, &scan::Pe) -> Result<()>), ("Typing dots in text channels", cave::Cave::text_dots), ("Muted look of voice channels", cave::Cave::looks), ("Icons in messages", cave::Cave::messages), ("Icons in direct messages", cave::Cave::dms), ("Icons on profiles", cave::Cave::profiles), ("PlatformIndicators as badges", cave::Cave::badges), ("PlatformIndicators over the user panel", cave::Cave::account), ("PlatformIndicators on embeds of profiles", cave::Cave::embeds), ("Texts of icons", cave::Cave::tips), ("Avatars of who is typing", cave::Cave::avatars), ("Avatars that are cut out where they overlap", cave::Cave::stacks), ("MemberCount on servers' tooltips", cave::Cave::servers), ("CallTimer on cards in voice channels", cave::Cave::times), ("ViewIcons on profiles", cave::Cave::pictures), ("CallTimer in the voice panel", cave::Cave::panel), ("UserVoiceShow's colours", cave::Cave::colours), ("UserVoiceShow in the list of friends", cave::Cave::friends), ("Pages of voice channels that can't be joined", cave::Cave::openings)] {
-        let r = if !safe::allowed() { Err(safe::WHY.into()) } else { find(&mut cave, &pe).map(|_| 1).map_err(|e| format!("{e:#}")) };
+        let r = if !safe::allowed() { Err(safe::WHY.into()) } else { find(&mut cave, pe).map(|_| 1).map_err(|e| format!("{e:#}")) };
         if let Err(e) = &r { eprintln!("skipped: {e}") }
         report.push((what.into(), r));
     }
     let cave = (cave.changes() > 0).then_some(cave);
+    let (mut p, more) = single.join().unwrap();
+    report.extend(more);
+    // Can be switched while Discord runs.
+    let phones = done(phones);
+    report.push(("PlatformIndicators' phones on avatars".into(), phones.as_ref().map(Vec::len).map_err(|e| { eprintln!("skipped: {e:#}"); format!("{e:#}") })));
+    // Only a test client talks to anything but Discord.
+    if sandbox { p.push(pe.endpoint_override_patch()?); p.extend(pe.sandbox_patches()?) }
+    Ok((p, section, room, cave, link, phones.unwrap_or_default(), report))
+    })
+}
+
+/// Plugins that only change a few bytes.
+fn singles(pe: &scan::Pe, s: &settings::Settings) -> (Vec<scan::Patch>, Report) {
+    let (mut p, mut report) = (vec![], Report::new());
     let mut add = |id: &str, r: &dyn Fn() -> Result<Vec<scan::Patch>>| if s.plugins.get(id) == Some(true) {
         let name = settings::info(id).map_or(id, |p| p.name).to_string();
         match r() { Ok(x) => { match report.last_mut() { Some((n, Ok(c))) if *n == name => *c += x.len(), _ => report.push((name, Ok(x.len()))) } p.extend(x) } Err(e) => { eprintln!("skipped: {e:#}"); report.push((name, Err(format!("{e:#}")))) } }
@@ -110,12 +128,18 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     add("no_onboarding_delay", &|| pe.onboarding_patch());
     add("no_track", &|| pe.crash_report_patches());
     add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes, s.loading_preset_quotes, s.loading_discord_quotes, s.loading_event_quotes));
-    // Can be switched while Discord runs.
-    let phones = if safe::allowed() { pe.phone_patches(s.plugins.color_sighted) } else { Err(anyhow::anyhow!(safe::WHY)) };
-    report.push(("PlatformIndicators' phones on avatars".into(), phones.as_ref().map(Vec::len).map_err(|e| { eprintln!("skipped: {e:#}"); format!("{e:#}") })));
-    // Only a test client talks to anything but Discord.
-    if sandbox { p.push(pe.endpoint_override_patch()?); p.extend(pe.sandbox_patches()?) }
-    Ok((p, section, room, cave, link, phones.unwrap_or_default(), report))
+    (p, report)
+}
+
+/// One that breaks on something unexpected is only missing, like one that finds nothing.
+fn done<T>(h: std::thread::ScopedJoinHandle<Result<T>>) -> Result<T> { h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("broke while looking"))) }
+
+/// Runs these at the same time.
+fn together<T: Send>(pe: &scan::Pe, find: &[Option<fn(&scan::Pe) -> Result<T>>]) -> Vec<Option<Result<T>>> {
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = find.iter().map(|f| f.map(|f| sc.spawn(move || f(pe)))).collect();
+        hs.into_iter().map(|h| h.map(done)).collect()
+    })
 }
 
 /// The module that decodes video, and what to change in it.
@@ -138,37 +162,46 @@ struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     safe::starting(exe);
     let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
-    let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {} {}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)), s.plugins, s.at_start(), safe::allowed());
+    let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {} {}", stamp(exe), install::program().ok().filter(|p| p.is_file()).or_else(|| std::env::current_exe().ok()).and_then(|p| stamp(&p)), s.plugins, s.at_start(), safe::allowed());
     let file = settings::dir().join("found.json");
     if let Some(f) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Found>(&b).ok()) { if f.key == key { return Ok(f) } }
-    let (patches, section, room, cave, link, phones, mut report) = patches(exe, s, sandbox)?;
-    let video = s.plugins.disable_hardware_acceleration.then(|| video_module(exe).map_err(|e| format!("{e:#}")));
-    if let Some(v) = &video { report.push(("DisableHardwareAcceleration".into(), v.as_ref().map(|v| v.1.len()).map_err(Clone::clone))) }
     let pe = scan::Pe::open(exe)?;
-    let mut hook = |on: bool, name: &str, find: fn(&scan::Pe) -> Result<sidebar::Extension>| on.then(|| find(&pe)).and_then(|r| {
-        report.push((name.into(), r.as_ref().map(|x| x.changes()).map_err(|e| format!("{e:#}"))));
-        r.map_err(|e| eprintln!("skipped: {e:#}")).ok()
+    type Find = fn(&scan::Pe) -> Result<sidebar::Extension>;
+    let new = |find: Find| if safe::allowed() { find } else { |_: &scan::Pe| bail!(safe::WHY) };
+    let hooks: [(bool, &str, Find); 17] = [
+        (s.plugins.favorite_emoji_first, "FavoriteEmojiFirst", favorites::find),
+        (s.plugins.voice_download, "VoiceDownload", voice::find),
+        // Not seen working for long yet: off after a crash.
+        (s.plugins.who_reacted, "WhoReacted", new(reacted::find)),
+        (s.plugins.message_logger || s.colored_messages(), if s.plugins.message_logger { "MessageLogger" } else { "RoleColorEverywhere (messages)" }, new(logged::find)),
+        (s.plugins.message_logger, "MessageLogger", new(kept::find)),
+        (s.plugins.message_logger, "MessageLogger", new(dimmed::find)),
+        (s.plugins.message_logger, "MessageLogger", new(shown::find)),
+        (s.plugins.message_logger && s.collapse_deleted, "MessageLogger", new(folded::find)),
+        (s.plugins.message_logger, "MessageLogger", new(grey::find)),
+        (s.plugins.role_color_everywhere, "RoleColorEverywhere", new(colors::find)),
+        (s.plugins.show_me_your_name, "ShowMeYourName", new(author::find)),
+        (s.plugins.copy_file_contents || s.plugins.view_raw, if s.plugins.view_raw { "ViewRaw" } else { "CopyFileContents" }, new(clicks::find)),
+        // Not without a way to know that they're pressed.
+        (s.plugins.copy_file_contents, "CopyFileContents", new(copyfile::find)),
+        (s.plugins.copy_file_contents, "CopyFileContents (whole files)", new(wholefile::find)),
+        (s.plugins.view_raw, "ViewRaw", new(rawbar::find)),
+        (s.plugins.no_reply_mention, "NoReplyMention", new(reply::find)),
+        (s.plugins.sort_friend_requests && s.request_dates, "SortFriendRequests", new(since::find)),
+    ];
+    let (first, got, video) = std::thread::scope(|sc| {
+        let got = sc.spawn(|| together(&pe, &hooks.map(|h| h.0.then_some(h.2))));
+        let video = sc.spawn(|| s.plugins.disable_hardware_acceleration.then(|| video_module(exe).map_err(|e| format!("{e:#}"))));
+        (patches(&pe, s, sandbox), got.join().unwrap(), video.join().unwrap())
     });
-    let favorites = hook(s.plugins.favorite_emoji_first, "FavoriteEmojiFirst", favorites::find);
-    let voice = hook(s.plugins.voice_download, "VoiceDownload", voice::find);
-    // Not seen working for long yet: off after a crash.
-    let mut new = |on: bool, name: &str, find| hook(on, name, if safe::allowed() { find } else { |_| bail!(safe::WHY) });
-    let reacted = new(s.plugins.who_reacted, "WhoReacted", reacted::find);
-    let logged = new(s.plugins.message_logger || s.colored_messages(), if s.plugins.message_logger { "MessageLogger" } else { "RoleColorEverywhere (messages)" }, logged::find);
-    let kept = new(s.plugins.message_logger, "MessageLogger", kept::find);
-    let dimmed = new(s.plugins.message_logger, "MessageLogger", dimmed::find);
-    let shown = new(s.plugins.message_logger, "MessageLogger", shown::find);
-    let folded = new(s.plugins.message_logger && s.collapse_deleted, "MessageLogger", folded::find);
-    let grey = new(s.plugins.message_logger, "MessageLogger", grey::find);
-    let colors = new(s.plugins.role_color_everywhere, "RoleColorEverywhere", colors::find);
-    let author = new(s.plugins.show_me_your_name, "ShowMeYourName", author::find);
-    let clicks = new(s.plugins.copy_file_contents || s.plugins.view_raw, if s.plugins.view_raw { "ViewRaw" } else { "CopyFileContents" }, clicks::find);
-    // Not without a way to know that they're pressed.
-    let copy = new(clicks.is_some() && s.plugins.copy_file_contents, "CopyFileContents", copyfile::find);
-    let whole = new(s.plugins.copy_file_contents, "CopyFileContents (whole files)", wholefile::find);
-    let raw = new(clicks.is_some() && s.plugins.view_raw, "ViewRaw", rawbar::find);
-    let reply = new(s.plugins.no_reply_mention, "NoReplyMention", reply::find);
-    let since = new(s.plugins.sort_friend_requests && s.request_dates, "SortFriendRequests", since::find);
+    let (patches, section, room, cave, link, phones, mut report) = first?;
+    if let Some(v) = &video { report.push(("DisableHardwareAcceleration".into(), v.as_ref().map(|v| v.1.len()).map_err(Clone::clone))) }
+    let mut got: Vec<_> = hooks.iter().zip(got).map(|(h, r)| r.and_then(|r| {
+        report.push((h.1.into(), r.as_ref().map(|x| x.changes()).map_err(|e| format!("{e:#}"))));
+        r.map_err(|e| eprintln!("skipped: {e:#}")).ok()
+    })).collect();
+    let [favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, colors, author, clicks, mut copy, whole, mut raw, reply, since] = std::array::from_fn(|i| got[i].take());
+    if clicks.is_none() { (copy, raw) = (None, None) }
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
     let stream = if s.plugins.fake_nitro && !s.fake_nitro_stream_quality { pe.stream_patches().map(|[_, none]| none).unwrap_or_default() } else { vec![] };
     let f = Found { key, patches, section, room, cave, link, phones, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, colors, author, copy, whole, reply, since, clicks, raw, stream, video };
@@ -318,18 +351,23 @@ fn main() {
     let r = match args.first().and_then(|a| a.to_str()) {
         Some("check") => find_client(&root).and_then(|e| {
             let s = settings::Settings { plugins: settings::Plugins { no_track: true, loading_quotes: true, experiments: true, no_unblock_to_jump: true, permission_free_will: true, force_owner_crown: true, show_hidden_things: true, color_sighted: true, no_onboarding_delay: true, ..Default::default() }, ..Default::default() };
-            let (p, .., report) = patches(&e, &s, false)?;
+            let pe = scan::Pe::open(&e)?;
+            let (p, .., report) = patches(&pe, &s, false)?;
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
             match video_module(&e) { Ok((n, p)) => println!("  video decoders: {} in {n}", p.len()), Err(e) => println!("  {e:#}") }
-            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("MessageLogger", kept::find), ("MessageLogger", dimmed::find), ("MessageLogger", shown::find), ("MessageLogger", folded::find), ("MessageLogger", grey::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find), ("CopyFileContents", copyfile::find), ("CopyFileContents (whole files)", wholefile::find), ("CopyFileContents, ViewRaw", clicks::find), ("ViewRaw", rawbar::find), ("NoReplyMention", reply::find), ("SortFriendRequests", since::find)] {
-                match scan::Pe::open(&e).and_then(|pe| find(&pe)) { Ok(x) => println!("  {name}: {}", x.changes()), Err(e) => println!("  {e:#}") }
+            let hooks = [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("MessageLogger", kept::find), ("MessageLogger", dimmed::find), ("MessageLogger", shown::find), ("MessageLogger", folded::find), ("MessageLogger", grey::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find), ("CopyFileContents", copyfile::find), ("CopyFileContents (whole files)", wholefile::find), ("CopyFileContents, ViewRaw", clicks::find), ("ViewRaw", rawbar::find), ("NoReplyMention", reply::find), ("SortFriendRequests", since::find)];
+            for ((name, _), r) in hooks.iter().zip(together(&pe, &hooks.map(|h| Some(h.1)))) {
+                if let Some(r) = r { match r { Ok(x) => println!("  {name}: {}", x.changes()), Err(e) => println!("  {e:#}") } }
             }
-            println!("  rollout experiments: {}", scan::Pe::open(&e)?.rollout_experiments().unwrap_or_default().join(", "));
+            println!("  rollout experiments: {}", pe.rollout_experiments().unwrap_or_default().join(", "));
             if p.is_empty() || report.iter().any(|r| r.1.is_err()) { bail!("some patches are missing") }
             Ok(())
         }),
-        Some("install") => install::install(&root),
+        Some("install") => install::install(&root).map(|_| {
+            // So that the next start doesn't have to look for everything.
+            if let Err(e) = find_client(&root).and_then(|e| found(&e, &settings::Settings::load(), false)) { eprintln!("{e:#}") }
+        }),
         Some("uninstall") => install::uninstall(&root),
         Some("wait") if args.len() > 1 => { install::wait(Path::new(&args[1])); Ok(()) }
         // From the stand-in. Whatever goes wrong here, the user gets Discord.
@@ -359,7 +397,7 @@ mod tests {
         let Some(exe) = std::env::var_os("CUTECORD_TEST_EXE").map(PathBuf::from) else { return };
         let mut s = settings::Settings::default();
         for p in settings::PLUGINS { s.plugins.set(p.id, true); }
-        let (patches, section, room, cave, link, phones, report) = patches(&exe, &s, false).unwrap();
+        let (patches, section, room, cave, link, phones, report) = patches(&scan::Pe::open(&exe).unwrap(), &s, false).unwrap();
         assert!(report.iter().all(|r| r.1.is_ok()));
         let pe = scan::Pe::open(&exe).unwrap();
         let (base, to) = (pe.base, pe.base + 0x3000_0000);
