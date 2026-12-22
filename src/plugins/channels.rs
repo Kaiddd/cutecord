@@ -137,24 +137,60 @@ pub fn member_list(d: &Value, st: &mut State) {
     if !groups.is_empty() { g.listed = Some(groups.iter().filter(|g| g.s("id") != Some("offline")).filter_map(|g| g["count"].as_u64()).sum()) }
 }
 
-/// The messages of a hidden channel: what Discord told about it.
+/// "1 day, 2 hours and 30 minutes".
+fn lasting(secs: u64) -> String {
+    let parts: Vec<String> = [(604_800, u64::MAX, "week"), (86400, 7, "day"), (3600, 24, "hour"), (60, 60, "minute"), (1, 60, "second")].into_iter()
+        .map(|(unit, most, name)| (secs / unit % most, name)).filter(|p| p.0 > 0).map(|(n, name)| format!("{n} {name}{}", if n == 1 { "" } else { "s" })).collect();
+    match &parts[..] { [] => "Off".into(), [one] => one.clone(), [first @ .., last] => format!("{} and {last}", first.join(", ")) }
+}
+
+/// The messages of a hidden channel: one with everything on Vencord's lock screen, and what else Discord told about it.
 pub fn local_history(channel: &str, s: &Settings, st: &mut State) -> Option<Value> {
     if !s.plugins.show_hidden_channels || !st.hidden.contains(channel) { return None }
     let gid = st.channel_guild.get(channel)?;
     let g = st.guilds.get(gid)?;
     let c = g.channels.get(channel)?;
-    let mut f = vec![field("Created", format!("<t:{}:f>", snowflake_secs(channel)))];
-    if let Some(t) = c.s("topic").filter(|t| !t.is_empty()) { f.push(json!({ "name": "Topic", "value": t.chars().take(1000).collect::<String>(), "inline": false })) }
-    if let Some(l) = c.s("last_message_id") { f.push(field(if matches!(c["type"].as_u64(), Some(15 | 16)) { "Last post" } else { "Last message" }, format!("<t:{}:R>", snowflake_secs(l)))) }
-    if let Some(p) = c.s("last_pin_timestamp") { f.push(field("Last pin", p.get(..10).unwrap_or(p).into())) }
-    if let Some(n) = c["rate_limit_per_user"].as_u64().filter(|n| *n > 0) { f.push(field("Slowmode", format!("{n} s"))) }
-    if let Some(n) = c["bitrate"].as_u64().filter(|_| matches!(c["type"].as_u64(), Some(2 | 13))) { f.push(field("Bitrate", format!("{} kbps", n / 1000))) }
-    if let Some(n) = c["user_limit"].as_u64().filter(|n| *n > 0) { f.push(field("User limit", n.to_string())) }
-    if c["nsfw"] == true { f.push(field("Age-restricted", "Yes".into())) }
-    let allowed: Vec<String> = c.list("permission_overwrites").iter().filter(|o| bits(o.get("allow")) & VIEW_CHANNEL != 0)
-        .filter_map(|o| Some(if bits(o.get("type")) == 1 { format!("<@{}>", o.s("id")?) } else { format!("<@&{}>", o.s("id")?) })).take(40).collect();
-    f.push(json!({ "name": "Who can see it", "value": if allowed.is_empty() { "Only admins".into() } else { allowed.join(" ") }, "inline": false }));
-    let m = local_message(channel, "", json!({ "flags": 0, "embeds": [{ "type": "rich", "title": c.s("name").unwrap_or(""), "description": "You don't have access to this channel. Discord sent its details, but never its messages.", "color": 0xf5a9b8, "fields": f }] }));
+    let n = |k: &str| c[k].as_u64().unwrap_or(0);
+    let flag = |c: &Value, f: u64| c["flags"].as_u64().unwrap_or(0) & f != 0;
+    // Discord withholds the name of some, and may make up the rest.
+    const OBFUSCATED: u64 = 1 << 17;
+    let (kind, secret) = (n("type"), flag(c, OBFUSCATED));
+    let (forum, voice) = (matches!(kind, 15 | 16), matches!(kind, 2 | 13));
+    let name = match kind { 0 => "text", 2 => "voice", 5 => "announcement", 13 => "stage", 15 => "forum", 16 => "media", _ => "unknown" };
+    let whole = |name: &str, value: String| json!({ "name": name, "value": value, "inline": false });
+    let mut f = vec![];
+    if voice {
+        let mut u: Vec<String> = st.voice.iter().filter(|v| v.1 == channel).map(|v| format!("<@{}>", v.0)).collect();
+        u.sort_unstable();
+        f.push(if u.is_empty() { whole("Connected", "Nobody is connected right now.".into()) } else { whole(&format!("Connected - {}", u.len()), u.iter().take(40).cloned().collect::<Vec<_>>().join(" ")) });
+    }
+    f.push(field("Category", match c.s("parent_id") { None => "None".into(), Some(p) => g.channels.get(p).filter(|p| !flag(p, OBFUSCATED)).and_then(|p| p.s("name")).unwrap_or("Hidden Category Name").into() }));
+    f.push(field("Created", format!("<t:{}:D>", snowflake_secs(channel))));
+    if !secret {
+        if kind != 5 { f.push(field(if forum { "Post slowmode" } else { "Slowmode" }, lasting(n("rate_limit_per_user")))) }
+        if forum { f.push(field("Slowmode in posts", lasting(n("default_thread_rate_limit_per_user")))) }
+        if forum || matches!(kind, 0 | 5) { f.push(field(if forum { "Hides inactive posts after" } else { "Hides inactive threads after" }, lasting(60 * c["default_auto_archive_duration"].as_u64().unwrap_or(4320)))) }
+        if kind == 15 { f.push(field("Default layout", match n("default_forum_layout") { 1 => "List", 2 => "Gallery", _ => "Not set" }.into())) }
+        if forum { f.push(field("Default sort order", if n("default_sort_order") == 1 { "Creation date" } else { "Latest activity" }.into())) }
+        if voice {
+            f.push(field("Bitrate", format!("{} kbps", (if kind == 13 { n("bitrate").min(64000) } else { n("bitrate") } + 500) / 1000)));
+            f.push(field("User limit", match n("user_limit") { 0 => "Unlimited".into(), l => format!("{l} users") }));
+            f.push(field("Video quality", if n("video_quality_mode") == 2 { "720p" } else { "Auto" }.into()));
+            if kind == 2 && c.get("rtc_region").is_some() { f.push(field("Region", c.s("rtc_region").unwrap_or("Automatic").into())) }
+        }
+        if let Some(l) = c.s("last_message_id") { f.push(field(if forum { "Last post" } else { "Last message" }, format!("<t:{}:R>", snowflake_secs(l)))) }
+        if let Some(p) = c.s("last_pin_timestamp") { f.push(field("Last pin", p.get(..10).unwrap_or(p).into())) }
+        let allowed: Vec<String> = c.list("permission_overwrites").iter().filter(|o| bits(o.get("allow")) & VIEW_CHANNEL != 0)
+            .filter_map(|o| Some(if bits(o.get("type")) == 1 { format!("<@{}>", o.s("id")?) } else { format!("<@&{}>", o.s("id")?) })).take(40).collect();
+        f.push(whole("Who can see it", if allowed.is_empty() { "Only admins".into() } else { allowed.join(" ") }));
+    }
+    let tags = [("Age-restricted", c["nsfw"] == true), ("Spoiler", flag(c, 1 << 21)), ("Posts require a tag", flag(c, 1 << 4))].iter().filter(|t| t.1).map(|t| format!("`{}`", t.0)).collect::<Vec<_>>().join(" ");
+    let (title, mut about) = match secret {
+        true => (format!("Hidden {name} channel"), vec!["You don't have access, so Discord hides its name and contents.".to_string()]),
+        false => (c.s("name").unwrap_or("").to_string(), vec![c.s("topic").unwrap_or("").chars().take(1024).collect(), format!("You don't have access to this {name} channel."), tags]),
+    };
+    about.retain(|t| !t.is_empty());
+    let m = local_message(channel, "", json!({ "flags": 0, "embeds": [{ "type": "rich", "title": format!("\u{1f512} {title}"), "description": about.join("\n\n"), "color": 0xf5a9b8, "fields": f }] }));
     let m = backdate(m, channel);
     st.local.insert(m.s("id")?.into(), channel.into());
     Some(json!([m]))
@@ -211,6 +247,30 @@ mod tests {
         let m = local_history("175928847299117200", &s, &mut st).unwrap();
         assert!(m[0]["embeds"][0]["fields"].to_string().contains("<@&2>"));
         assert!(local_history("175928847299117100", &s, &mut st).is_none());
+    }
+    #[test]
+    fn a_hidden_channel_says_everything_vencord_does() {
+        let (s, mut st, _) = setup();
+        let mut show = |c: Value| {
+            st.guilds.get_mut(G).unwrap().channels.insert("175928847299117200".into(), c);
+            st.hidden.insert("175928847299117200".into());
+            let e = local_history("175928847299117200", &s, &mut st).unwrap()[0]["embeds"][0].take();
+            let f = e["fields"].as_array().unwrap().iter().map(|f| format!("{}: {}", f["name"].as_str().unwrap(), f["value"].as_str().unwrap())).collect::<Vec<_>>().join("\n");
+            (e["title"].as_str().unwrap().to_string(), e["description"].as_str().unwrap().to_string(), f)
+        };
+        let (t, d, f) = show(json!({ "type": 0, "name": "staff", "topic": "t", "nsfw": true, "parent_id": "175928847299117400", "rate_limit_per_user": 5400, "permission_overwrites": [] }));
+        assert_eq!((&*t, &*d), ("\u{1f512} staff", "t\n\nYou don't have access to this text channel.\n\n`Age-restricted`"));
+        for l in ["Category: cat", "Slowmode: 1 hour and 30 minutes", "Hides inactive threads after: 3 days", "Who can see it: Only admins"] { assert!(f.contains(l), "{f}") }
+        let (_, d, f) = show(json!({ "type": 2, "name": "v", "bitrate": 64000, "user_limit": 5, "rtc_region": null }));
+        assert_eq!(d, "You don't have access to this voice channel.");
+        for l in ["Connected: Nobody is connected right now.", "Category: None", "Slowmode: Off", "Bitrate: 64 kbps", "User limit: 5 users", "Video quality: Auto", "Region: Automatic"] { assert!(f.contains(l), "{f}") }
+        let (_, d, f) = show(json!({ "type": 15, "name": "f", "flags": 16, "default_forum_layout": 2, "default_sort_order": 1, "default_auto_archive_duration": 10080 }));
+        assert!(d.ends_with("`Posts require a tag`"));
+        for l in ["Post slowmode: Off", "Slowmode in posts: Off", "Hides inactive posts after: 1 week", "Default layout: Gallery", "Default sort order: Creation date"] { assert!(f.contains(l), "{f}") }
+        // Discord keeps this one's name to itself.
+        let (t, d, f) = show(json!({ "type": 0, "name": "___", "flags": 1 << 17, "topic": "x" }));
+        assert!(t.ends_with("Hidden text channel") && d.starts_with("You don't have access, so") && f.lines().count() == 2);
+        assert_eq!(lasting(8 * 86400 + 61), "1 week, 1 day, 1 minute and 1 second");
     }
     #[test]
     fn the_filter_decides_which_hidden_channels_are_listed() {
