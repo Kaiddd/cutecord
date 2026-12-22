@@ -48,7 +48,7 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
         // Null, for one that's gone, makes Discord say it was deleted.
         if let Some(r) = r.or_else(|| m["message_reference"].s("message_id").filter(|r| st.gone.contains(*r)).map(|_| Value::Null)) { m["referenced_message"] = r }
     }
-    if s.plugins.fake_nitro { super::outgoing::unfake(m, s) }
+    if s.plugins.fake_nitro { super::outgoing::unfake(m, s, &st.stickers) }
     decorate(m, s, st);
 }
 
