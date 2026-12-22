@@ -1,6 +1,6 @@
 //! The loopback proxy between Discord and discord.com. Addresses carry a random key, so nothing else
 //! on this PC can use it. If anything here can't handle some traffic, that traffic passes unchanged.
-use crate::{author, codec::Codec, colors, copyfile, favorites, launch, logged, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
+use crate::{author, codec::Codec, colors, copyfile, favorites, launch, logged, pop::{self, Answer, Show}, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
 use anyhow::Result;
 use axum::{body::Body, extract::{ws::{self, WebSocket}, FromRequestParts, Request, State as Ax, WebSocketUpgrade}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}, Router};
 use bytes::Bytes;
@@ -50,6 +50,8 @@ pub struct App {
     pub author: Mutex<author::Names>,
     /// NoReplyMention: whom Discord mentions in new replies.
     pub reply: Mutex<reply::Replies>,
+    /// FakeNitro without better streams: what to change in Discord while Nitro is only pretended, and whether it is.
+    pub stream: Mutex<(Vec<crate::scan::Patch>, bool)>,
     /// Discord's own font files, from the installed client.
     pub fonts: RwLock<Vec<Vec<u8>>>,
     /// The icons next to names, in Discord's memory.
@@ -82,7 +84,7 @@ impl App {
         Ok(Arc::new(Self {
             up: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), copied: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), stream: Default::default(), copied: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.
@@ -361,11 +363,14 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
         ["channels", ch, "messages"] | ["channels", ch, "messages", _] if method == Method::POST || method == Method::PATCH => {
             if let Ok(mut b) = serde_json::from_slice::<Value>(&bytes) {
                 let before = b.clone();
-                outgoing::message(&mut b, ch, method == Method::PATCH, &s, &app.st());
+                let mut fake = outgoing::message(&mut b, ch, method == Method::PATCH, &s, &app.st());
                 if s.plugins.fake_nitro && s.fake_nitro_stickers && method == Method::POST {
                     app.note_stickers(&b).await;
-                    outgoing::stickers(&mut b, ch, &s, &app.st());
+                    fake |= outgoing::stickers(&mut b, ch, &s, &app.st());
                 }
+                let ask = fake && !s.fake_nitro_no_embed_check && !app.st().can(ch, EMBED_LINKS);
+                // Discord's own answer to a message that isn't allowed: the text stays, marked as not sent.
+                if ask && !anyway(&app).await { return Ok(json_response(StatusCode::FORBIDDEN, &json!({ "message": "Missing Permissions", "code": 50013 }))) }
                 if b != before { bytes = serde_json::to_vec(&b)?.into(); changed = true }
             }
         }
@@ -405,6 +410,18 @@ async fn rest_call(app: Shared, rest: String, req: Request) -> Result<Response> 
     let mut r = Response::new(Body::from(out));
     *r.status_mut() = status; *r.headers_mut() = headers;
     Ok(r)
+}
+
+/// FakeNitro: asks whether to send links that won't show a picture. Closing the dialog is a no.
+async fn anyway(app: &App) -> bool {
+    if app.ui.load(Ordering::Relaxed) == 0 { return true }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx = Arc::new(Mutex::new(Some(tx)));
+    pop::send(app, Show::Dialog(outgoing::hold_on(&tx)));
+    drop(tx);
+    let r = rx.await.unwrap_or(Answer::No);
+    if r == Answer::Always { let mut s = app.settings.write().unwrap(); s.fake_nitro_no_embed_check = true; s.save() }
+    r != Answer::No
 }
 
 fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
@@ -539,6 +556,19 @@ fn client_frame(app: &App, text: &str) -> Option<String> {
     }
 }
 
+/// FakeNitro: an account without Nitro looks like it has it.
+fn pretend(app: &App, s: &Settings, st: &State, user: &mut Value) {
+    let on = s.plugins.fake_nitro && st.premium == 0;
+    if on { user["premium_type"] = 2.into() }
+    let mut l = app.stream.lock().unwrap();
+    if l.0.is_empty() || l.1 == on { return }
+    match crate::launch::change(app.pid.load(Ordering::Relaxed), &l.0) {
+        // The next change goes back.
+        Ok(()) => { l.1 = on; for p in &mut l.0 { std::mem::swap(&mut p.old, &mut p.new) } }
+        Err(e) => eprintln!("stream quality: {e:#}"),
+    }
+}
+
 fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     let (users, auth) = (std::mem::take(&mut st.users), std::mem::take(&mut st.auth));
     // A new session replaces everything Discord sends again; the logger's messages stay.
@@ -567,7 +597,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     if s.plugins.volume_booster { volume::incoming(&mut d["user_settings_proto"], &s.boosted_volumes) }
     people::sort_requests(d, s);
     people::sessions(d.list("sessions"), st);
-    if s.plugins.fake_nitro && st.premium == 0 { d["user"]["premium_type"] = 2.into() }
+    pretend(app, s, st, &mut d["user"]);
     if s.plugins.experiments { for k in ["flags", "public_flags"] { d["user"][k] = (d["user"][k].as_u64().unwrap_or(0) | 1).into() } }
 }
 
@@ -621,7 +651,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "GUILD_STICKERS_UPDATE" => if let Some(g) = &gid { for x in d.list("stickers") { st.note_sticker(x, g) } },
             "USER_UPDATE" if d.s("id") == Some(&st.me) => {
                 if let Some(p) = d["premium_type"].as_u64() { st.premium = p }
-                if s.plugins.fake_nitro && st.premium == 0 { d["premium_type"] = 2.into() }
+                pretend(app, s, st, d);
                 if s.plugins.experiments { for k in ["flags", "public_flags"] { d[k] = (d[k].as_u64().unwrap_or(0) | 1).into() } }
             }
             "USER_GUILD_SETTINGS_UPDATE" => channels::note_muted(d, st),

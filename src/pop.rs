@@ -3,7 +3,7 @@
 //! Discord draws its menu; the entries continue it in the same colours and sizes. The windows belong to
 //! Discord's and never take the keyboard from it, except for an open dialog.
 use crate::{draw::*, proxy::App, tools::{self, Do, Target}};
-use std::{cell::RefCell, sync::{atomic::Ordering, Arc}};
+use std::{cell::RefCell, sync::{atomic::Ordering, Arc, Mutex}};
 use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Gdi::*},
     System::LibraryLoader::GetModuleHandleW, UI::{Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
 
@@ -12,7 +12,11 @@ pub const SHOW: u32 = WM_APP + 40;
 
 #[derive(Clone)]
 pub enum Press { Copy(String), Open(String), /// What's in the text field: use it, or go back to the original.
-    Save, Reset }
+    Save, Reset, /// Tells whoever asked, once.
+    Answer(Asker, Answer) }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Answer { No, Yes, Always }
+pub type Asker = Arc<Mutex<Option<tokio::sync::oneshot::Sender<Answer>>>>;
 #[derive(Clone)]
 pub enum Block { /// The dialog's text field.
     Input, Heading(String), Text(String), Code(String), Fields(Vec<(String, String)>), /// Picture and name.
@@ -541,6 +545,7 @@ impl Pop {
                         Press::Open(u) => { crate::win::open(u); After::Handled }
                         Press::Save => self.save()?,
                         Press::Reset => After::Write(self.target.clone()?, None),
+                        Press::Answer(to, a) => { if let Some(to) = to.lock().unwrap().take() { let _ = to.send(*a); } After::Close }
                     },
                     Some(Act::Tab(n)) => { let mut d = self.dialog.take()?; if n == d.tab { self.dialog = Some(d); After::Handled } else { d.tab = n; After::Again(d) } }
                     Some(Act::Edit(_)) => After::Handled,

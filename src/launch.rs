@@ -224,6 +224,9 @@ pub fn poke(pid: u32, at: usize, b: &[u8]) {
     }
 }
 
+/// Patches the running client.
+pub fn change(pid: u32, patches: &[Patch]) -> Result<()> { let p = Proc::open(pid)?; let b = image_base(p.h)?; patches.iter().try_for_each(|x| apply(p.h, b, x)) }
+
 /// Patches a client that hasn't started running, and lets it run.
 pub fn begin(p: &Proc, patches: &[Patch], section: Option<&Extension>, room: Option<(&Room, (f32, f32))>, cave: Option<&Cave>) -> Result<Option<Table>> {
     let b = image_base(p.h)?;

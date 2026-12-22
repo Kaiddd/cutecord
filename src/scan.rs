@@ -549,6 +549,28 @@ impl Pe {
         }
         Ok(out)
     }
+    /// FakeNitro, stream quality: one function says who may stream how, from a table of resolution, frame rate, preset
+    /// (0xff: any), and what that takes: a server with a level, the level, one kind of Nitro, the other. Two changes:
+    /// nothing takes anything, and (for the option being off) Nitro doesn't count.
+    pub fn stream_patches(&self) -> Result<[Vec<Patch>; 2]> {
+        // movzx ebx, [who + one]; test [who + other], 1; je; mov ecx, 12; lea rsi, [table]; ...; cmp rcx, end; ...; test bl, 1; je
+        let re = regex::bytes::Regex::new(r"(?s-u)\x56\x57\x55\x53\x44\x8b\x54\x24\x50\x44\x8b\x5c\x24\x48\x0f\xb6\x59(.)\xf6\x41(.)\x01\x0f\x84\x83\x00\x00\x00\xb9\x0c\x00\x00\x00\x48\x8d\x35(....)\xeb\x17.{6}\x48\x83\xc1\x10\x48\x81\xf9(....)\x0f\x84.{98}\xf6\xc3\x01\x0f\x84")?;
+        let v = self.code_matches(&re)?;
+        let [f] = v[..] else { bail!("stream quality: found {} checks", v.len()) };
+        let c = self.bytes(f, 0xa4).and_then(|d| re.captures(d)).context("stream quality: other code")?;
+        let n = |i: usize| i32::from_le_bytes(c[i].try_into().unwrap()) as isize as usize;
+        let table = (f + 0x28).wrapping_add(n(3));
+        let rows = self.bytes(table, n(4).saturating_sub(12)).context("stream quality: no table")?;
+        let mut all = vec![];
+        for (i, r) in rows.chunks(16).enumerate() {
+            let (height, rate) = (u32::from_le_bytes(r[..4].try_into()?), u32::from_le_bytes(r[4..8].try_into()?));
+            if height > 4320 || !(1..=240).contains(&rate) || !matches!(r[8], 0..=3 | 0xff) || r[9] > 1 || r[10] > 3 || r[11] > 1 || r[12] > 1 || r[13..] != [0; 3] { bail!("stream quality: other table") }
+            if r[9..13] != [0; 4] { all.push(Patch { what: "stream quality".into(), rva: table + i * 16 + 9, old: r[9..13].into(), new: vec![0; 4] }) }
+        }
+        // Some rows are for everybody, which shows that zeros mean that.
+        if c[1][0] + 1 != c[2][0] || all.is_empty() || all.len() == rows.len() / 16 { bail!("stream quality: something else") }
+        Ok([all, [0x15, 0xa1].map(|o| Patch { what: "stream quality".into(), rva: f + o, old: vec![1], new: vec![0] }).into()])
+    }
 }
 
 #[cfg(test)]
@@ -568,5 +590,7 @@ mod tests {
         let some = lines(&[], true, true).len();
         assert!(some > 0 && some < all && lines(&[], false, true).is_empty() && !lines(&[], false, false).is_empty());
         assert!(!pe.f1_patch().unwrap().is_empty());
+        let [all, none] = pe.stream_patches().unwrap();
+        assert_eq!((all.len(), none.len()), (11, 2));
     }
 }

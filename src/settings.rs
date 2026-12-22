@@ -96,8 +96,10 @@ pub const OPTIONS: &[Opt] = &[
     opt("fake_nitro_sticker_size", "fake_nitro", "Sticker Size", SIZES, "Size of the stickers when sending"),
     opt("fake_nitro_transform_stickers", "fake_nitro", "Transform Stickers", Kind::Switch, "Whether to transform fake stickers into real ones"),
     opt("fake_nitro_transform_compound", "fake_nitro", "Transform Compound Sentence", Kind::Switch, "Whether to transform fake stickers and emojis in compound sentences (sentences with more content than just the fake emoji or sticker link)"),
+    opt("fake_nitro_stream_quality", "fake_nitro", "Enable Stream Quality Bypass", Kind::Switch, "Allow streaming in nitro quality"),
     opt("fake_nitro_links", "fake_nitro", "Use Hyper Links", Kind::Switch, "Whether to use hyperlinks when sending fake emojis and stickers"),
     opt("fake_nitro_link_text", "fake_nitro", "Hyper Link Text", Kind::Text, "What text the hyperlink should use. {{NAME}} will be replaced with the emoji/sticker name."),
+    opt("fake_nitro_no_embed_check", "fake_nitro", "Disable Embed Permission Check", Kind::Switch, "Whether to disable the embed permission check when sending fake emojis and stickers"),
     opt("original_images_in_chat", "fix_images_quality", "Original Images In Chat", Kind::Switch, "Also load very large images (above 2.4 megapixels) as they are. May cause lag."),
     opt("loading_preset_quotes", "loading_quotes", "Enable Plugin Preset Quotes", Kind::Switch, "Enable the quotes preset by this plugin"),
     opt("loading_discord_quotes", "loading_quotes", "Enable Discord Preset Quotes", Kind::Switch, "Enable Discord's preset quotes"),
@@ -229,6 +231,8 @@ pub struct Settings {
     pub fake_nitro_transform_emojis: bool,
     pub fake_nitro_transform_stickers: bool,
     pub fake_nitro_transform_compound: bool,
+    pub fake_nitro_stream_quality: bool,
+    pub fake_nitro_no_embed_check: bool,
     pub fake_nitro_links: bool,
     pub fake_nitro_link_text: String,
     pub text_replace: Vec<Rule>,
@@ -267,7 +271,7 @@ impl Default for Settings {
             channel_filter: "all".into(), show_mode: "lock".into(), platform_in_list: true, platform_in_messages: true, voice_in_profile: true, voice_in_member_list: true, voice_in_messages: true, typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
-            fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
+            fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_stream_quality: true, fake_nitro_no_embed_check: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
             reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, inverse_shift_reply: false, fake_nitro_emoji_size: 48, text_replace: vec![], raw_in_message_menu: true, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], allow_badge_tracking: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., boosted_volumes: Default::default(),
         }
     }
@@ -321,7 +325,7 @@ impl Settings {
     pub fn at_start(&self) -> String {
         let p = &self.plugins;
         let q = p.loading_quotes.then_some((self.loading_preset_quotes, self.loading_discord_quotes, &self.loading_quotes));
-        format!("{q:?} {} {} {} {:?} {:?} {:?}", p.message_logger, self.red_deletes(), self.colored_messages(), p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier),
+        format!("{q:?} {:?} {} {} {} {:?} {:?} {:?}", p.fake_nitro.then_some(self.fake_nitro_stream_quality), p.message_logger, self.red_deletes(), self.colored_messages(), p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)), p.volume_booster.then_some(self.volume_multiplier),
             p.show_hidden_things.then_some((self.show_timeouts, self.show_invites_paused, self.show_mod_view)))
     }
     /// Replaces everything with a file made by Export.

@@ -1,8 +1,8 @@
 //! What the user sends: NoReplyMention, TextReplace and FakeNitro.
-use crate::{settings::{Rule, Settings}, state::{Json, State, EXTERNAL_EMOJIS, EXTERNAL_STICKERS}};
+use crate::{pop::{Answer, Asker, Block, Dialog, Press}, settings::{Rule, Settings}, state::{Json, State, EXTERNAL_EMOJIS, EXTERNAL_STICKERS}};
 use regex::Regex;
 use serde_json::{json, Value};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// A rule's expression, written like in Vencord: `teh` or `/teh/gi`. Also whether it replaces every match.
 pub fn pattern(find: &str) -> Result<(fancy_regex::Regex, bool), String> {
@@ -48,12 +48,12 @@ pub fn replace(text: &str, rules: &[Rule]) -> String {
 /// Where Vencord's server shares rules.
 const RULES_CHANNEL: &str = "1102784112584040479";
 
-/// `POST /channels/{id}/messages` and `PATCH .../messages/{id}` bodies.
-pub fn message(b: &mut Value, channel: &str, editing: bool, s: &Settings, st: &State) {
+/// `POST /channels/{id}/messages` and `PATCH .../messages/{id}` bodies. Says whether FakeNitro put links into it.
+pub fn message(b: &mut Value, channel: &str, editing: bool, s: &Settings, st: &State) -> bool {
     if s.plugins.text_replace && !s.text_replace.is_empty() && channel != RULES_CHANNEL {
         if let Some(c) = b.s("content").filter(|c| !c.is_empty()) { let n = replace(c, &s.text_replace); if !n.trim().is_empty() { b["content"] = n.into() } }
     }
-    if s.plugins.fake_nitro && s.fake_nitro_emojis { nitro(b, channel, s, st) }
+    let fake = s.plugins.fake_nitro && s.fake_nitro_emojis && nitro(b, channel, s, st);
     if s.plugins.no_reply_mention && !st.reply_default && !editing && b.get("message_reference").and_then(|r| r.s("message_id")).is_some() && b["message_reference"]["type"].as_u64().unwrap_or(0) == 0 {
         let to = b["message_reference"].s("message_id").and_then(|m| st.messages.get(m)).and_then(|m| m.msg["author"].s("id")).unwrap_or("");
         let roles = st.channel_guild.get(channel).and_then(|g| st.member_roles.get(&(g.clone(), to.into())));
@@ -62,6 +62,17 @@ pub fn message(b: &mut Value, channel: &str, editing: bool, s: &Settings, st: &S
             if !b["allowed_mentions"].is_object() { b["allowed_mentions"] = json!({ "parse": ["users", "roles", "everyone"] }) }
             b["allowed_mentions"]["replied_user"] = false.into();
         }
+    }
+    fake
+}
+
+/// The question before links are sent where nobody will see a picture.
+pub fn hold_on(to: &Asker) -> Dialog {
+    Dialog {
+        title: "Hold on!".into(), width: 480.,
+        blocks: vec![Block::Text("You are trying to send/edit a message that contains a FakeNitro emoji or sticker, however you do not have permissions to embed links in the current channel. Are you sure you want to send this message? Your FakeNitro items will appear as a link only.".into())],
+        buttons: [("Send Anyway", Answer::Yes), ("Cancel", Answer::No), ("Don't Show Again", Answer::Always)].map(|(t, a)| (t.into(), Press::Answer(Arc::clone(to), a))).into(),
+        ..Default::default()
     }
 }
 
@@ -80,7 +91,7 @@ fn link(url: &str, size: u32, name: &str, s: &Settings) -> String {
 }
 fn space(next: Option<char>) -> &'static str { if next.is_none_or(char::is_whitespace) { "" } else { " " } }
 
-fn nitro(b: &mut Value, channel: &str, s: &Settings, st: &State) {
+fn nitro(b: &mut Value, channel: &str, s: &Settings, st: &State) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     // An escaped emoji (`\<:x:1>`) is text the user wants to see.
     let re = RE.get_or_init(|| Regex::new(r"(\\?)<(a?):(\w{2,32}):(\d{17,20})>").unwrap());
@@ -94,18 +105,19 @@ fn nitro(b: &mut Value, channel: &str, s: &Settings, st: &State) {
             let l = link(&format!("https://cdn.discordapp.com/emojis/{}.{}", &m[4], if &m[2] == "a" { "gif" } else { "webp" }), s.fake_nitro_emoji_size, &m[3], s);
             format!("{}{l}{}", space(c[..all.start()].chars().next_back()), space(c[all.end()..].chars().next()))
         }).into_owned();
-        if n != c { b["content"] = n.into() }
+        if n != c { b["content"] = n.into(); return true }
     }
+    false
 }
 
 /// Stickers the account can't send here become links. Ones nothing is known about are left to Discord.
-pub fn stickers(b: &mut Value, channel: &str, s: &Settings, st: &State) {
+pub fn stickers(b: &mut Value, channel: &str, s: &Settings, st: &State) -> bool {
     let here = st.channel_guild.get(channel);
     let ids: Vec<String> = b.list("sticker_ids").iter().filter_map(|i| i.as_str().map(Into::into)).collect();
     let (ok, bad): (Vec<_>, Vec<_>) = ids.into_iter().partition(|i| st.stickers.get(i).is_none_or(|x| {
         x.guild.is_empty() || x.available && (Some(&x.guild) == here || st.premium > 1 && st.can(channel, EXTERNAL_STICKERS))
     }));
-    if bad.is_empty() { return }
+    if bad.is_empty() { return false }
     let mut c = b.s("content").unwrap_or("").to_string();
     for i in &bad {
         let x = &st.stickers[i];
@@ -113,6 +125,7 @@ pub fn stickers(b: &mut Value, channel: &str, s: &Settings, st: &State) {
     }
     b["content"] = c.into();
     if ok.is_empty() { b.as_object_mut().unwrap().remove("sticker_ids"); } else { b["sticker_ids"] = json!(ok) }
+    true
 }
 
 /// Turns FakeNitro's links back into emojis and stickers, only in what this client gets to see.
@@ -191,6 +204,28 @@ mod tests {
         let mut b = json!({ "content": "<a:ok:11111111111111111>" });
         message(&mut b, "2", false, &s, &st);
         assert_eq!(b["content"], "<a:ok:11111111111111111>");
+    }
+    #[test]
+    fn asks_before_links_without_a_picture() {
+        let (s, mut st) = (Settings::default(), State::default());
+        let sent = |c: &str| message(&mut json!({ "content": c }), "2", false, &s, &st);
+        assert!(sent("<:no:22222222222222222>") && !sent(r"hi \<:no:22222222222222222>") && !sent("teh"));
+        assert!(!stickers(&mut json!({ "sticker_ids": ["3"] }), "2", &s, &st));
+        st.note_sticker(&json!({ "id": "3", "name": "a cat", "format_type": 4 }), "other");
+        assert!(stickers(&mut json!({ "sticker_ids": ["3"] }), "2", &s, &st));
+        let ask = || { let (tx, rx) = tokio::sync::oneshot::channel(); (Arc::new(std::sync::Mutex::new(Some(tx))), rx) };
+        for (n, want) in [Answer::Yes, Answer::No, Answer::Always].into_iter().enumerate() {
+            let (tx, mut rx) = ask();
+            let d = hold_on(&tx);
+            let Press::Answer(to, a) = &d.buttons[n].1 else { panic!() };
+            let _ = to.lock().unwrap().take().unwrap().send(*a);
+            assert_eq!(rx.try_recv(), Ok(want));
+        }
+        // Closed without an answer.
+        let (tx, rx) = ask();
+        let d = hold_on(&tx);
+        drop((tx, d));
+        assert!(rx.blocking_recv().is_err());
     }
     #[test]
     fn fake_links_stand_apart_and_follow_the_options() {

@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 pub const APP_ID: &str = "1000000000000000001";
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
+pub const EMBED_LINKS: u64 = 1 << 14;
 pub const EXTERNAL_EMOJIS: u64 = 1 << 18;
 pub const EXTERNAL_STICKERS: u64 = 1 << 37;
 const ADMINISTRATOR: u64 = 1 << 3;

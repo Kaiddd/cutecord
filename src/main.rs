@@ -81,6 +81,7 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
         match r() { Ok(x) => { match report.last_mut() { Some((n, Ok(c))) if *n == name => *c += x.len(), _ => report.push((name, Ok(x.len()))) } p.extend(x) } Err(e) => { eprintln!("skipped: {e:#}"); report.push((name, Err(format!("{e:#}")))) } }
     };
     add("volume_booster", &|| pe.volume_patches(s.volume_multiplier));
+    if s.fake_nitro_stream_quality { add("fake_nitro", &|| pe.stream_patches().map(|[all, _]| all)) }
     add("disable_call_idle", &|| pe.call_idle_patch());
     add("no_unblock_to_jump", &|| pe.unblock_to_jump_patch());
     add("no_f1", &|| pe.f1_patch());
@@ -110,7 +111,8 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, cave: Option<cave::Cave>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
-    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, kept: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, reply: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
+    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, kept: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, reply: Option<sidebar::Extension>, /// Makes a Nitro that's only pretended count for nothing in streams.
+    stream: Vec<scan::Patch>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     safe::starting(exe);
@@ -138,7 +140,8 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let copy = new(s.plugins.copy_file_contents, "CopyFileContents", copyfile::find);
     let reply = new(s.plugins.no_reply_mention, "NoReplyMention", reply::find);
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
-    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, colors, author, copy, reply, video };
+    let stream = if s.plugins.fake_nitro && !s.fake_nitro_stream_quality { pe.stream_patches().map(|[_, none]| none).unwrap_or_default() } else { vec![] };
+    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, colors, author, copy, reply, stream, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -211,6 +214,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             let mut replies = reply::Replies::new(hook(f.reply.take(), reply::ROOM)?.unwrap_or(0), p.pid);
             { let mut st = app.st(); st.reply_default = replies.on(); replies.update(&st, &s); }
             *app.reply.lock().unwrap() = replies;
+            *app.stream.lock().unwrap() = (std::mem::take(&mut f.stream), false);
             let room = f.room.as_ref().map(|r| (r, pop::room(tools::most(&s))));
             *app.icons.lock().unwrap() = launch::begin(&p, &f.patches, f.section.as_ref(), room, f.cave.as_ref())?;
             Ok(f)
