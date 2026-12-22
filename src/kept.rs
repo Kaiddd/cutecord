@@ -243,7 +243,7 @@ mod tests {
 
     // A stand-in for Discord's functions: says what it got, and changes everything a function may change.
     core::arch::global_asm!(r#"
-    cc_test_kept:
+    cc_test_keeping:
         mov rax, rcx
         add rax, rdx
         add rax, r8
@@ -256,7 +256,7 @@ mod tests {
         mov r11, -1
         ret
     "#);
-    extern "C" { fn cc_test_kept(); }
+    extern "C" { fn cc_test_keeping(); }
 
     #[test]
     fn deleted_messages_offer_less() {
@@ -264,7 +264,7 @@ mod tests {
         let ids: Vec<u64> = (1..3000).map(|i| 1_400_000_000_000_000_000 + (i << 22)).collect();
         let room = logged::tests::filled(&ids);
         let (mut c, parts, slots) = code();
-        for (i, v) in [room.as_ptr() as u64, cc_test_kept as *const () as u64, cc_test_kept as *const () as u64, cc_test_kept as *const () as u64, 1 << 0 | 1 << 5 | 1 << 63, 0x50, 0x80, 0x18, 8, 16, 24, 32, cc_test_kept as *const () as u64].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
+        for (i, v) in [room.as_ptr() as u64, cc_test_keeping as *const () as u64, cc_test_keeping as *const () as u64, cc_test_keeping as *const () as u64, 1 << 0 | 1 << 5 | 1 << 63, 0x50, 0x80, 0x18, 8, 16, 24, 32, cc_test_keeping as *const () as u64].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
         unsafe {
             let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
             std::ptr::copy_nonoverlapping(c.as_ptr(), at, c.len());
