@@ -134,6 +134,7 @@ pub async fn info(app: &App, id: &str) -> Show {
         (u.map_or(owner.clone(), |u| format!("@{}", u.name.as_ref().unwrap_or(&u.username))), avatar(&app.cdn, own.map(|_| id), &owner, own.map(String::as_str).or(u.and_then(|u| u.avatar.as_deref())), 512))
     };
     let img = |u: Option<String>, size: u32| async move { let u = u?; Some((picture(app, &still(&u, size), size).await?, u)) };
+    let whose = owner.parse().unwrap_or(0);
     let (icon, banner, face) = tokio::join!(img(icon, 128), img(banner, 1024), img(Some(face), 64));
     let (mut pictures, mut views) = (vec![], vec![]);
     let (badge, short) = (icon.is_some(), acronym(&name));
@@ -145,7 +146,7 @@ pub async fn info(app: &App, id: &str) -> Show {
     first.push(Block::Info(list));
     static SERIAL: AtomicU64 = AtomicU64::new(1);
     let tabs = [("Server Info".to_string(), first)].into_iter().chain(PEOPLE.map(|p| (p.0.to_string(), vec![]))).collect();
-    Show::Dialog(Dialog { title: name, about, width: 800., badge, acronym: (!badge).then_some(short), pictures, views, tabs, server: id.into(), serial: SERIAL.fetch_add(1, Ordering::Relaxed), ..Default::default() })
+    Show::Dialog(Dialog { title: name, about, width: 800., badge, acronym: (!badge).then_some(short), pictures, views, tabs, server: id.into(), owner: whose, serial: SERIAL.fetch_add(1, Ordering::Relaxed), ..Default::default() })
 }
 
 /// Fills a tab: first with those who are known to be in the server, then with those Discord says are as well.
@@ -177,7 +178,8 @@ fn rows(app: &App, who: &HashSet<String>) -> (Vec<Person>, Vec<String>) {
     let mut l: Vec<_> = who.iter().filter_map(|i| Some((i, st.users.get(i)?))).map(|(i, u)| {
         let is = |s: &str| st.devices.get(i).and_then(|d| d.as_object()).is_some_and(|d| d.values().any(|v| v == s));
         let status = if is("online") { 0x45a366 } else if is("idle") { 0xffc04e } else if is("dnd") { 0xda3e44 } else { 0x84858d };
-        let p = Person { picture: None, name: u.name.clone().unwrap_or(u.username.clone()), user: u.username.clone(), status: [16, 8, 0].map(|s| (status >> s & 255) as f32 / 255.), id: i.parse().unwrap_or(0) };
+        let mobile = st.devices.get(i).and_then(|d| d.as_object()).is_some_and(|d| d.get("mobile").is_some_and(|m| m == "online") && d.len() == 1);
+        let p = Person { doing: st.doing.get(i).cloned().unwrap_or_default(), mobile, picture: None, name: u.name.clone().unwrap_or(u.username.clone()), user: u.username.clone(), status: [16, 8, 0].map(|s| (status >> s & 255) as f32 / 255.), id: i.parse().unwrap_or(0) };
         (p, still(&avatar(&app.cdn, None, i, u.avatar.as_deref(), 64), 64), i)
     }).collect();
     l.sort_by_cached_key(|(p, _, i)| (p.name.to_lowercase(), i.to_string()));
@@ -213,9 +215,15 @@ mod tests {
     #[tokio::test]
     async fn rows_are_by_name_with_their_status() {
         let app = App::new(Default::default()).unwrap();
-        { let mut st = app.st(); for (i, n) in [("5", "bob"), ("6", "Ann"), ("7", "zoe")] { st.note_user(&json!({ "id": i, "username": n })) } st.devices.insert("6".into(), json!({ "web": "dnd" })); }
+        { let mut st = app.st(); for (i, n) in [("5", "bob"), ("6", "Ann"), ("7", "zoe")] { st.note_user(&json!({ "id": i, "username": n })) } st.devices.insert("6".into(), json!({ "web": "dnd" })); st.devices.insert("5".into(), json!({ "mobile": "online" })); crate::plugins::people::presence(&json!({ "user": { "id": "6" }, "activities": [{ "type": 0, "name": "Chess" }] }), &mut st); }
         let (r, urls) = rows(&app, &["5", "6", "404"].map(String::from).into());
         assert_eq!(r.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Ann", "bob"]);
         assert!(r[0].status[0] > 0.8 && r[1].status[0] < 0.6 && urls.len() == 2);
+        assert_eq!(r.iter().map(|p| (p.doing.as_str(), p.mobile)).collect::<Vec<_>>(), [("Playing Chess", false), ("", true)]);
+        // A custom status comes first; it goes away with the last activity.
+        for (a, want) in [(json!([{ "type": 0, "name": "Chess" }, { "type": 4, "state": "hi", "emoji": { "name": "😀" } }]), "😀 hi"), (json!([{ "type": 4, "emoji": { "name": "ok", "id": "1" } }]), ":ok:"), (json!([]), "")] {
+            crate::plugins::people::presence(&json!({ "user": { "id": "6" }, "activities": a }), &mut app.st());
+            assert_eq!(rows(&app, &["6".to_string()].into()).0[0].doing, want);
+        }
     }
 }

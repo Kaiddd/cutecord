@@ -164,6 +164,8 @@ pub struct State {
     pub open: Option<String>,
     /// The server whose member list the client asked for last.
     pub subscribed: Option<String>,
+    /// ServerInfo: what somebody is doing, as it's said under their name.
+    pub doing: HashMap<String, String>,
     /// On which devices somebody is, with the status of each.
     pub devices: HashMap<String, Value>,
     /// Whose icons may have to change.

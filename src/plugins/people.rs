@@ -62,9 +62,24 @@ pub fn seen(v: &Value, st: &mut State) {
 
 /// PlatformIndicators, UserVoiceShow: remembers what the icons next to a name depend on.
 pub fn presence(v: &Value, st: &mut State) {
-    let Some(d) = v.get("client_status").filter(|d| d.is_object()) else { return };
     let Some(id) = v.get("user").and_then(|u| u.s("id")).or(v.s("user_id")) else { return };
+    if let Some(a) = v.get("activities").and_then(Value::as_array) { match doing(a) { Some(t) => { st.doing.insert(id.into(), t); } None => { st.doing.remove(id); } } }
+    let Some(d) = v.get("client_status").filter(|d| d.is_object()) else { return };
     if id != st.me && st.devices.get(id) != Some(d) { st.devices.insert(id.into(), d.clone()); st.changed.insert(id.into()); }
+}
+
+/// A custom status, or else what somebody plays, streams, listens to or watches.
+fn doing(all: &[Value]) -> Option<String> {
+    let kind = |a: &Value| a["type"].as_u64();
+    if let Some(a) = all.iter().find(|a| kind(a) == Some(4)) {
+        let e = &a["emoji"];
+        let e = e.s("name").map(|n| if e.s("id").is_some() { format!(":{n}:") } else { n.into() });
+        let t: Vec<String> = e.into_iter().chain(a.s("state").map(Into::into)).filter(|t| !t.is_empty()).collect();
+        if !t.is_empty() { return Some(t.join(" ")) }
+    }
+    let a = all.iter().find(|a| matches!(kind(a), Some(0..=3 | 5)))?;
+    let what = match kind(a)? { 0 => "Playing", 1 => "Streaming", 2 => "Listening to", 3 => "Watching", _ => "Competing in" };
+    Some(format!("{what} {}", a.s("name")?))
 }
 
 /// Your own devices come as sessions. Of several on one kind of device the most active one counts.

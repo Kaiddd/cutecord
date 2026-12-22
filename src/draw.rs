@@ -62,7 +62,8 @@ pub enum Key { /// What a message says, over several lines.
     Try, Find(bool) }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Ink { Text, Muted, Link, /// Discord's red, for what can't be undone.
+pub enum Ink { Text, Muted, Link, /// Only there while it's pointed at.
+    Hovered, /// Discord's red, for what can't be undone.
     Danger }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Shape { Text(Ink), Card, Warning, Chip, Line, Switch(bool), Button(bool), Icon, Field(Key), Code,
@@ -80,7 +81,8 @@ pub enum Shape { Text(Ink), Card, Warning, Chip, Line, Switch(bool), Button(bool
     Lit, /// The lock on a hidden channel's page. / A round picture's stand-in with the first letter of a name. / A tag with fully round ends.
     Lock, Initial, Tag,
     /// MemberCount's: a dot, a ring, a microphone, and text, each in its colour.
-    Dot([f32; 3]), Ring([f32; 3]), Mic([f32; 3]), Tint([f32; 3]) }
+    Dot([f32; 3]), /// Somebody who's only there on their phone.
+    Phone([f32; 3]), Ring([f32; 3]), Mic([f32; 3]), Tint([f32; 3]) }
 pub struct Item { pub shape: Shape, pub act: Option<Act>, pub layout: Option<IDWriteTextLayout>, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub dim: bool, /// How parts of its text look.
     pub marks: Vec<(usize, usize, Tint)> }
 #[derive(Clone, Copy, PartialEq)]
@@ -380,7 +382,7 @@ impl Draw {
                         }
                         // Over the text, since emojis have colours of their own.
                         let hidden = i.marks.iter().filter(|m| m.2 == Tint::Unseen).flat_map(|m| ranges(t, m.0, m.1));
-                        put(t, x, y, &match k { Ink::Text => brush(ink, fade)?, Ink::Muted => brush(ink, 0.7 * fade)?, Ink::Link => brush(link, fade)?, Ink::Danger => brush([0.941, 0.278, 0.278], 1.)? });
+                        put(t, x, y, &match k { Ink::Text => brush(ink, fade)?, Ink::Muted => brush(ink, 0.7 * fade)?, Ink::Hovered => brush(ink, if on { 0.7 } else { 0. })?, Ink::Link => brush(link, fade)?, Ink::Danger => brush([0.941, 0.278, 0.278], 1.)? });
                         for r in hidden { rt.FillRoundedRectangle(&round(x + r.left, y + r.top + 1., r.width, r.height - 2., 3.), &brush([0, 1, 2].map(|n| ink[n] * 0.4 + self.bg[n] * 0.6), 1.)?) }
                     },
                     Shape::Card | Shape::Warning => {
@@ -440,6 +442,11 @@ impl Draw {
                     Shape::Lit => if on { rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush(ink, 0.06)?) },
                     Shape::Under => if on { rt.FillRectangle(&rect(x, y + i.h - 3., i.w, 1.), &brush(link, 1.)?) },
                     Shape::Blank => {}
+                    Shape::Phone(c) => {
+                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 2.), &brush(c, 1.)?);
+                        rt.FillRectangle(&rect(x + 2., y + 2.5, i.w - 4., i.h - 6.5), &brush(self.bg, 1.)?);
+                        rt.FillRectangle(&rect(x + i.w / 2. - 1., y + i.h - 3., 2., 1.5), &brush(self.bg, 1.)?);
+                    }
                     Shape::Quote => rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.w / 2.), &brush(ink, 0.2)?),
                     Shape::Hit => if on { rt.FillRectangle(&rect(x + 12., y + i.h - 2., i.w - 24., 2.), &brush(ink, 0.6)?) },
                     Shape::Dot(c) => rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + i.w / 2., Y: y + i.h / 2. }, radiusX: i.w / 3., radiusY: i.h / 3. }, &brush(c, 1.)?),

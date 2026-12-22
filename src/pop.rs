@@ -25,7 +25,8 @@ pub enum Block { /// The dialog's text field.
     /// Picture n across the dialog. / Name, value and a picture before it, three in a row. / Rows of people.
     Banner(usize), Info(Vec<(String, String, Option<usize>)>), Users(Vec<Person>) }
 #[derive(Clone)]
-pub struct Person { pub picture: Option<usize>, pub name: String, pub user: String, pub status: [f32; 3], pub id: u64 }
+pub struct Person { /// What they're doing, and whether they're only there on their phone.
+    pub doing: String, pub mobile: bool, pub picture: Option<usize>, pub name: String, pub user: String, pub status: [f32; 3], pub id: u64 }
 #[derive(Default, Clone)]
 pub struct Dialog {
     pub title: String, pub width: f32, pub blocks: Vec<Block>, pub buttons: Vec<(String, Press)>, pub pictures: Vec<Picture>,
@@ -37,7 +38,8 @@ pub struct Dialog {
     pub about: Option<String>, pub tabs: Vec<(String, Vec<Block>)>, pub tab: usize,
     /// ServerInfo: the server, a number of its own, what a server without an icon shows, where pictures are in full size,
     /// the tabs that were asked for, and how far it's scrolled.
-    pub server: String, pub serial: u64, pub acronym: Option<String>, pub views: Vec<(usize, String)>, pub asked: Vec<usize>, pub scroll: f32,
+    pub server: String, /// Whose server it is.
+    pub owner: u64, pub serial: u64, pub acronym: Option<String>, pub views: Vec<(usize, String)>, pub asked: Vec<usize>, pub scroll: f32,
     /// The spoilers of this tab that were opened.
     pub seen: Vec<usize>,
     /// What's shown again once this is closed.
@@ -583,20 +585,26 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
                         let (a, _, h1) = d.text(name, 16., 600, fw - 12., 1)?;
                         it.push(item(Shape::Text(Ink::Text), None, Some(a), fx, fy, fw - 12., h1));
                         let left = if let Some(p) = pic { it.push(item(Shape::Image(*p, 10.), view(*p), None, fx, fy + h1 + 7., 20., 20.)); 25. } else { 0. };
-                        let (b, _, h2) = d.text(v, 16., 400, fw - 12. - left, 1)?;
-                        it.push(item(Shape::Text(if v.starts_with('@') || v.starts_with("discord.gg/") { Ink::Link } else { Ink::Muted }), None, Some(b), fx + left, fy + h1 + 7., fw - 12. - left, h2));
+                        let (b, b_w, h2) = d.text(v, 16., 400, fw - 12. - left, 1)?;
+                        let mention = c.owner != 0 && i == 0 && v.starts_with('@');
+                        if mention { let w = b_w.min(fw - 12. - left); let mut t = item(Shape::Text(Ink::Text), Some(Act::Profile(c.owner)), Some(b), fx + left, fy + h1 + 7., w, h2); t.marks.push((0, v.encode_utf16().count(), Tint::Mention(None))); it.push(t); continue }
+                        it.push(item(Shape::Text(if v.starts_with("discord.gg/") { Ink::Link } else { Ink::Muted }), None, Some(b), fx + left, fy + h1 + 7., fw - 12. - left, h2));
                     }
                     y += f.len().div_ceil(3) as f32 * 66. + 8.;
                 }
                 Block::Users(l) => {
-                    for (i, Person { picture, name, user, status, id }) in l.iter().enumerate() {
+                    for (i, Person { doing, mobile, picture, name, user, status, id }) in l.iter().enumerate() {
                         let fy = y + i as f32 * 50.;
                         it.push(item(Shape::Lit, Some(Act::Profile(*id)), None, x, fy, cw, 50.));
                         it.push(item(Shape::Image(picture.unwrap_or(usize::MAX), 16.), None, None, x + 8., fy + 9., 32., 32.));
                         // Dots are drawn at two thirds of their size.
-                        for (c, s) in [(d.bg, 24.), (*status, 15.)] { it.push(item(Shape::Dot(c), None, None, x + 35. - s / 2., fy + 36. - s / 2., s, s)) }
-                        let ((a, _, h1), (b, _, h2)) = (d.text(name, 16., 600, cw - 70., 1)?, d.text(user, 14., 400, cw - 70., 1)?);
+                        if *mobile { it.push(item(Shape::Dot(d.bg), None, None, x + 24., fy + 25., 20., 20.)); it.push(item(Shape::Phone(*status), None, None, x + 30., fy + 28., 9., 14.)) }
+                        else { for (c, s) in [(d.bg, 24.), (*status, 15.)] { it.push(item(Shape::Dot(c), None, None, x + 35. - s / 2., fy + 36. - s / 2., s, s)) } }
+                        let ((a, w1, h1), (b, _, h2)) = (d.text(name, 16., 600, cw - 70., 1)?, d.text(doing, 14., 400, cw - 70., 1)?);
+                        let h2 = if doing.is_empty() { 0. } else { h2 };
                         it.push(item(Shape::Text(Ink::Text), None, Some(a), x + 52., fy + (50. - h1 - h2) / 2., cw - 70., h1));
+                        // The username, while the row is pointed at.
+                        if w1 < cw - 130. { let (u, uw, uh) = d.text(user, 14., 400, cw - 76. - w1, 1)?; it.push(item(Shape::Text(Ink::Hovered), Some(Act::Profile(*id)), Some(u), x + 58. + w1, fy + (50. - h1 - h2) / 2. + (h1 - uh) / 2., uw, uh)) }
                         it.push(item(Shape::Text(Ink::Muted), None, Some(b), x + 52., fy + (50. - h1 - h2) / 2. + h1, cw - 70., h2));
                     }
                     y += l.len() as f32 * 50. + 12.;
@@ -951,7 +959,7 @@ mod tests {
             assert!(matches!(click(Act::View(0)), Some(After::View(u)) if u.ends_with("a.webp?size=512")));
             let Some(After::Again(d)) = click(Act::Tab(1)) else { panic!() };
             dialog(&app, owner, d).unwrap();
-            let who = |n: usize| Fill { serial, tab: 1, name: format!("Friends ({n})"), blocks: vec![Block::Users((0..n).map(|i| Person { picture: (i == 0).then_some(0), name: format!("Friend {i}"), user: format!("friend{i}"), status: GREEN, id: i as u64 + 1 }).collect())], pictures: vec![red()] };
+            let who = |n: usize| Fill { serial, tab: 1, name: format!("Friends ({n})"), blocks: vec![Block::Users((0..n).map(|i| Person { picture: (i == 0).then_some(0), name: format!("Friend {i}"), doing: if i == 0 { "Playing Chess".into() } else { String::new() }, mobile: i == 1, user: format!("friend{i}"), status: GREEN, id: i as u64 + 1 }).collect())], pictures: vec![red()] };
             fill(&app, owner, who(2)).unwrap();
             // One for another dialog changes nothing.
             fill(&app, owner, Fill { serial: serial + 1, ..who(5) }).unwrap();
