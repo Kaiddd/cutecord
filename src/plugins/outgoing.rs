@@ -70,6 +70,7 @@ pub fn note_roles(v: &Value, guild: Option<&str>, st: &mut State) {
     let Some(g) = guild else { return };
     let (m, who) = if let (Some(m), Some(u)) = (v.get("member"), v["author"].s("id")) { (m, u) } else if let Some(u) = v["user"].s("id") { (v, u) } else if let (Some(m), Some(u)) = (v.get("member"), v.s("id")) { (m, u) } else { return };
     st.note_roles(g, who, m);
+    st.note_member_avatar(g, who, m);
 }
 
 /// A link the way FakeNitro writes it, set apart from the text around it.
