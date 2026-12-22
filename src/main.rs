@@ -121,6 +121,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             std::thread::sleep(Duration::from_millis(200));
         };
         app.pid.store(0, Ordering::Relaxed);
+        install::settle(&root);
         eprintln!("Discord exited: {code}");
         args.clear();
         if again { continue }
@@ -160,6 +161,7 @@ fn main() {
         }),
         Some("install") => install::install(&root),
         Some("uninstall") => install::uninstall(&root),
+        Some("wait") if args.len() > 1 => { install::wait(Path::new(&args[1])); Ok(()) }
         // From the stand-in. Whatever goes wrong here, the user gets Discord.
         Some("launch") if args.len() > 1 => {
             let (root, args) = (PathBuf::from(&args[1]), args[2..].to_vec());

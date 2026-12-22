@@ -5,8 +5,8 @@
 //! to it: the stand-in starts cutecord, which has the original launch the client. If cutecord is gone or
 //! fails, the stand-in just starts the original.
 use anyhow::{bail, Context, Result};
-use std::{ffi::OsString, path::{Path, PathBuf}, process::Command, time::{Duration, SystemTime}};
-use windows_sys::Win32::{Foundation::HMODULE, System::LibraryLoader::*, UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY}};
+use std::{ffi::OsString, os::windows::process::CommandExt, path::{Path, PathBuf}, process::{Command, Stdio}, time::{Duration, SystemTime}};
+use windows_sys::Win32::{Foundation::HMODULE, System::{LibraryLoader::*, Threading::DETACHED_PROCESS}, UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY}};
 
 const ORIGINAL: &str = "discord-original.exe";
 /// How cutecord recognizes itself. The second half tells Discord's updater what the launcher can do, as in Discord's own.
@@ -94,7 +94,7 @@ fn resources(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A Discord update can bring its launcher back; while cutecord runs it takes that place again.
+/// Discord's updater puts its launcher back every now and then. While cutecord runs, it takes that place again.
 pub fn keep(root: PathBuf) {
     std::thread::spawn(move || {
         let stamp = |p: &Path| std::fs::metadata(p).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
@@ -102,17 +102,26 @@ pub fn keep(root: PathBuf) {
         let (mut good, mut last) = (None, None);
         loop {
             let s = stamp(&exe);
-            // Only once it has stopped changing, and only while cutecord is installed.
-            if s.is_some() && s != good && s == last && root.join(ORIGINAL).is_file() {
-                if is_ours(&exe) { good = s } else {
-                    match patch(&root) { Ok(()) => eprintln!("put cutecord back after an update"), Err(e) => eprintln!("putting cutecord back: {e:#}") }
-                    good = stamp(&exe);
-                }
-            }
+            // Only once it has stopped changing.
+            if s.is_some() && s != good && s == last { settle(&root); good = stamp(&exe) }
             last = s;
             std::thread::sleep(Duration::from_secs(2));
         }
     });
+}
+/// Takes the launcher's place again if it lost it, as long as cutecord is installed.
+pub fn settle(root: &Path) {
+    if !root.join(ORIGINAL).is_file() || is_ours(&root.join("Discord.exe")) { return }
+    match patch(root) { Ok(()) => eprintln!("put cutecord back after Discord's updater"), Err(e) => eprintln!("putting cutecord back: {e:#}") }
+}
+/// For a Discord that was already open when cutecord was installed: `keep` until it's closed.
+pub fn wait(root: &Path) {
+    let id = u32::MAX;
+    if crate::win::claimed(id) { return }
+    crate::win::claim(id);
+    keep(root.into());
+    while crate::win::processes_under(root).iter().any(|p| !crate::win::claimed(*p)) { std::thread::sleep(Duration::from_secs(1)) }
+    settle(root);
 }
 
 pub fn install(root: &Path) -> Result<()> {
@@ -129,6 +138,7 @@ pub fn install(root: &Path) -> Result<()> {
     patch(root)?;
     // Earlier versions had their own shortcut.
     let _ = std::fs::remove_file(var("APPDATA")?.join(r"Microsoft\Windows\Start Menu\Programs\cutecord.lnk"));
+    if !crate::win::processes_under(root).is_empty() { Command::new(&exe).arg("wait").arg(root).current_dir(dir).creation_flags(DETACHED_PROCESS).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?; }
     println!("Installed. Open Discord as usual; if it's open now, quit it from the tray first.");
     Ok(())
 }
