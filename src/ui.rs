@@ -302,7 +302,9 @@ fn titled(nodes: &[Node], name: &str, [left, top]: [i32; 2], dpi: i32) -> bool {
 struct Timer { line: Option<(IUIAutomationElement, Option<IUIAutomationElement>, String)>, sent: Option<(RECT, u64)>, next: Option<Instant> }
 impl Timer {
     fn check(&mut self, app: &App, tree: impl Fn() -> Option<Tree>, covered: bool) {
-        let since = if covered || !app.s().plugins.call_timer { None } else { app.st().joined };
+        // Usually it's a line of the panel itself.
+        let own = app.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.panel);
+        let since = if covered || own || !app.s().plugins.call_timer { None } else { app.st().joined };
         if self.next.is_some_and(|n| Instant::now() < n) && (since.is_some() || self.sent.is_none()) { return }
         self.next = Some(Instant::now() + Duration::from_millis(400));
         let at = since.and_then(|s| {

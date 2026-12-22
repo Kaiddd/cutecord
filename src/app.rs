@@ -144,6 +144,7 @@ impl App {
         let mut st = self.st();
         let times = s.times_on_cards();
         t.clickable(s.plugins.view_icons);
+        t.joined(st.joined.filter(|_| s.plugins.call_timer));
         // Switching a plugin changes everyone's.
         if t.show(&[s.plugins.platform_indicators, s.platform_in_list, s.platform_in_messages, s.platform_as_badges, s.plugins.user_voice_show, s.voice_in_profile, s.voice_in_member_list, s.voice_in_messages, s.show_mode == "eye", s.colored_phones(), times, s.timer_format == "human"]) { t.letters(s.timer_format == "human"); let all: Vec<String> = st.devices.keys().chain(st.voice.keys()).chain(&st.listed).cloned().collect(); st.changed.extend(all); let all: Vec<String> = st.voice.values().cloned().collect(); st.rooms.extend(all); }
         if s.plugins.user_voice_show { for c in std::mem::take(&mut st.rooms) { if let Ok(n) = c.parse() { t.text(n, &people::about_voice(&c, &st)) } } }

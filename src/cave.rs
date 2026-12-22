@@ -17,7 +17,7 @@ use std::{collections::HashMap, ffi::c_void};
 
 const WHAT: &str = "icons next to names";
 /// The code is the first pages, what it reads and writes comes after.
-const CODE: usize = 0x2000;
+const CODE: usize = 0x3000;
 const TABLE: usize = CODE + 0x1000;
 /// The channels where somebody is typing: how many, then their ids.
 const TYPING: usize = CODE + 0x100;
@@ -108,6 +108,7 @@ const VOICE: u32 = 7;
 // +d80 which kind of profile it is, +d88 the banner, +d90 whether there's a profile for the server (2: no), +d98 that one's banner (-1: none),
 // and in a box's style +da0 whether it's placed freely, +da8 how far from the top, +db0 from the left, +db8 its width, and then its height;
 // +dc0 whether ViewIcons is on.
+// For the voice panel: +dc8 since when you're in the channel there (0: no timer), in seconds, +dd0 scope(window, app) -> its address (38h bytes).
 std::arch::global_asm!(r#"
 .globl cute_cave
 .globl cute_cave_end
@@ -118,8 +119,8 @@ std::arch::global_asm!(r#"
 .globl cute_cave_server
 .p2align 4
 cute_cave:
-.set D, cute_cave + 0x2000
-.set T, cute_cave + 0x203000
+.set D, cute_cave + 0x3000
+.set T, cute_cave + 0x204000
 
 // Calls r11 with the caller's arguments, of which up to four are on the stack; keeps rcx in rbx.
 .macro forward
@@ -385,6 +386,11 @@ cute_cave_draw:
     lea r10, [rip + cute_cave_cover]
     cmp word ptr [rdx], -2
     cmovz rax, r10
+    lea r10, [rip + cute_cave_elapsed]
+    cmp word ptr [rdx], -3
+    cmovz rax, r10
+    // The app; the window is in r9.
+    mov r8, [rsp + 0x50]
     call rax
     mov byte ptr [rbx + 0x20], 0
     mov rax, rbx
@@ -1200,22 +1206,12 @@ cute_cave_digits:
     mov [rdi], ax
     lea rdi, [rdi + r12 + 1]
 .endm
-// Makes "In voice for " and a time as a child at rcx, from the seconds at rdx + 8. With 0 at rdx + 16 nothing comes below.
-cute_cave_timer:
-    push rbx
+// Writes the seconds in eax as a time at rdi, and moves that behind it.
+cute_cave_time:
     push rsi
-    push rdi
     push r12
     push r13
-    sub rsp, 0x210
-    mov rbx, rcx
-    mov eax, [rdx + 8]
-    mov rcx, [rdx + 16]
-    mov [rsp + 0x200], rcx
     movzx r12d, byte ptr [rip + D + 0xaf8]
-    movups xmm0, [rip + 9f]
-    movups [rsp + 0x20], xmm0
-    lea rdi, [rsp + 0x20 + 13]
     xor edx, edx
     mov ecx, 86400
     div ecx
@@ -1249,6 +1245,102 @@ cute_cave_timer:
     part 0x73
     // Without what would be between it and the next.
     dec rdi
+    pop r13
+    pop r12
+    pop rsi
+    ret
+// Makes how long you've been in a voice channel as a child at rcx, for the voice panel, which is made again every second then.
+// The window is in r9, the app in r8.
+cute_cave_elapsed:
+    push rbx
+    push rsi
+    push rdi
+    sub rsp, 0x140
+    mov rbx, rcx
+    mov rsi, r9
+    mov rdi, r8
+    mov rcx, r9
+    mov rdx, r8
+    call [rip + D + 0xdd0]
+    // What news go through; only looked at, so nobody else has to know.
+    movups xmm0, [rax]
+    movups xmm1, [rax + 0x10]
+    movups [rsp + 0x60], xmm0
+    movups [rsp + 0x70], xmm1
+    movups xmm0, [rax + 0x20]
+    mov rcx, [rax + 0x30]
+    movups [rsp + 0x80], xmm0
+    mov [rsp + 0x90], rcx
+    mov byte ptr [rsp + 0x30], 5
+    mov qword ptr [rsp + 0x38], 1
+    mov byte ptr [rsp + 0x40], 0x18
+    lea rax, [rip + D + 0xc0]
+    mov [rsp + 0x48], rax
+    mov rax, [rip + D + 0xa8]
+    mov [rsp + 0x50], rax
+    lea rcx, [rsp + 0x60]
+    lea rdx, [rsp + 0x30]
+    imul r8, [rip + D + 0xdc8], 1000
+    xor r9d, r9d
+    mov [rsp + 0x20], rsi
+    mov [rsp + 0x28], rdi
+    call [rip + D + 0xae8]
+    test al, 1
+    mov eax, 0
+    cmovnz eax, edx
+    lea rdi, [rsp + 0x30]
+    call cute_cave_time
+    lea rcx, [rsp + 0xa0]
+    lea rdx, [rsp + 0x30]
+    mov r8d, edi
+    sub r8d, edx
+    mov r9d, 12
+    mov eax, 0x45a366ff
+    call cute_cave_text
+    mov rcx, rbx
+    lea rdx, [rsp + 0xa0]
+    lea r8, [rip + D + 0xa0]
+    call [rip + D + 0x78]
+    add rsp, 0x140
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+// Puts the name of your voice channel (rdx) into the voice panel's text (rcx) with the function in r11, which returns that, and the time below it.
+cute_cave_panel:
+    push rbx
+    sub rsp, 0x40
+    call r11
+    mov rbx, rax
+    cmp qword ptr [rip + D + 0xdc8], 0
+    je 1f
+    mov qword ptr [rsp + 0x20], -3
+    mov qword ptr [rsp + 0x28], 0
+    mov qword ptr [rsp + 0x30], 0
+    mov qword ptr [rsp + 0x38], 1
+    lea rcx, [rax + 0x10]
+    lea rdx, [rsp + 0x20]
+    call cute_cave_node
+1:  mov rax, rbx
+    add rsp, 0x40
+    pop rbx
+    ret
+// Makes "In voice for " and a time as a child at rcx, from the seconds at rdx + 8. With 0 at rdx + 16 nothing comes below.
+cute_cave_timer:
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    push r13
+    sub rsp, 0x210
+    mov rbx, rcx
+    mov eax, [rdx + 8]
+    mov rcx, [rdx + 16]
+    mov [rsp + 0x200], rcx
+    movups xmm0, [rip + 9f]
+    movups [rsp + 0x20], xmm0
+    lea rdi, [rsp + 0x20 + 13]
+    call cute_cave_time
     lea rcx, [rsp + 0xe0]
     lea rdx, [rsp + 0x20]
     mov r8d, edi
@@ -1949,14 +2041,14 @@ cute_cave_look:
     ret
 cute_cave_end:
 "#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_end: u8;
+extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_panel: u8; static cute_cave_end: u8;
     static cute_cave_click: u8; static cute_cave_view: u8; static cute_cave_draw: u8; static cute_cave_tree: u8; static cute_cave_nothing: u8; static cute_cave_gone: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
 fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
 
 /// Our code that runs instead of a function of Discord's.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed, Picture }
+enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed, Picture, Panel }
 /// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
@@ -2399,6 +2491,40 @@ impl Cave {
         self.values.extend([(0x9c0, look), (0x9c8, inside as u64)]);
         Ok(())
     }
+    /// CallTimer: how long you've been in a call, below the channel's name in the voice panel.
+    pub fn panel(&mut self, pe: &Pe) -> Result<()> {
+        const LOOKS: &str = "icons next to names: voice panel looks different";
+        if !self.functions.iter().any(|f| f.0 == 0xae8) { bail!("{WHAT}: how to show times not found") }
+        // The scope's window, and the rest of what it's found with: mov ebp, [rcx + id]; mov r15d, [rcx + id + 4]; movups xmm0, ..; movups xmm1, ..
+        let scope = pe.function_start(only(pe, r"(?s-u)\x8b\xa9....\x44\x8b\xb9....\x0f\x10\x81....\x0f\x10\x89....\x48\x8d\x4c\x24.\x0f\x11\x49\x18\x0f\x11\x41\x08\x89\x29\x44\x89\x79\x04\xe8", "scopes")?)?;
+        // Those who show such times take a copy of it: 38h bytes, with something shared at +8, +20h and +28h.
+        // mov r9, [rax + 20h]; lock inc [r9]; jle; mov r10, [rax + 30h]; mov r11, [rax + 10h]; mov .., [rax + 18h]; mov rax, [rax + 28h]; lock inc [rax]
+        let copy = Regex::new(r"(?s-u)\x4c\x8b\x48\x20\xf0\x49\xff\x01\x0f\x8e....\x4c\x8b\x50\x30\x4c\x8b\x58\x10.\x8b.\x18\x48\x8b\x40\x28\xf0\x48\xff\x00")?;
+        let tick = self.functions.iter().find(|f| f.0 == 0xae8).context(LOOKS)?.1;
+        let mut copies = 0;
+        for c in pe.callers(tick)? {
+            let (a, b) = pe.function_range(c)?;
+            copies += (calls(pe, a, b).iter().any(|c| c.1 == scope) && copy.is_match(pe.bytes(a, b - a).context("code")?)) as usize;
+        }
+        if copies < 2 { bail!("{LOOKS}: {copies}") }
+        // Who asks children that draw themselves gives them the window, and then the app; the scope takes them in the same order.
+        // That text has the line that says "Voice Connected" and then the channel's name: child(child(text, one), the other)
+        let push = self.push.as_ref().context(LOOKS)?.0;
+        let lines = pe.users_of(b"rtc-channel-line")?;
+        let id = pe.lea_refs_any(pe.find_rdata(b"rtc-label-wrapper")?)?;
+        let [(at, f)] = id.iter().filter_map(|r| Some((r.0, pe.function_start(r.0).ok()?))).filter(|r| lines.contains(&r.1)).collect::<Vec<_>>()[..] else { bail!("{LOOKS}") };
+        let end = pe.function_range(f)?.1.min(at + 0x130);
+        let c = calls(pe, at, end);
+        let Some(n) = c.windows(3).position(|w| w[0].1 == w[1].1 && w[1].1 == w[2].1) else { bail!("{LOOKS}") };
+        let ((one, add), two) = (c[n], c[n + 1].0);
+        let (x, y) = pe.function_range(add)?;
+        // mov rcx, rax; mov rdx, r14; call; ..; mov rdx, [rbp + name]; ..; mov rcx, rax; call
+        let both = Regex::new(r"(?s-u)^\x48\x89\xc1\x4c\x89\xf2\xe8....\x90\x48\x8b\x55..{0,24}\x48\x89\xc1$")?;
+        if !calls(pe, x, y).iter().any(|c| c.1 == push) || !both.is_match(pe.bytes(one - 6, two + 6 - one).context("code")?) { bail!("{LOOKS}") }
+        self.functions.push((0xdd0, scope));
+        self.calls.push(call(pe, two, add, With::Panel, 0)?);
+        Ok(())
+    }
     /// ViewIcons: avatars and banners on profiles that can be clicked.
     pub fn pictures(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "icons next to names: pictures on profiles look different";
@@ -2670,7 +2796,7 @@ impl Cave {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
             let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row,
-                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed, With::Picture => &raw const cute_cave_picture };
+                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed, With::Picture => &raw const cute_cave_picture, With::Panel => &raw const cute_cave_panel };
             if matches!(c.with, With::Reason) { p.push(patch(c.at, &c.old, 0xe8, entry(with))?); continue }
             // lea r11, [to]; mov r10d, place; jmp with
             b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
@@ -2717,7 +2843,8 @@ fn people(t: &Typing) -> Vec<u8> {
 fn several<'a>(t: impl IntoIterator<Item = &'a String>) -> Vec<u8> { t.into_iter().flat_map(|t| [&(t.len() as u32).to_le_bytes(), t.as_bytes()].concat()).collect() }
 
 /// The table in Discord's memory.
-pub struct Table { process: *mut c_void, base: usize, at: usize, numbers: HashMap<String, u16>, rows: HashMap<u64, usize>, used: Vec<u64>, plugins: Vec<bool>, texts: Texts, counts: HashMap<u64, Option<(Option<u64>, u64)>> }
+pub struct Table { process: *mut c_void, base: usize, at: usize, numbers: HashMap<String, u16>, rows: HashMap<u64, usize>, used: Vec<u64>, plugins: Vec<bool>, texts: Texts, counts: HashMap<u64, Option<(Option<u64>, u64)>>, /// Whether the voice panel has a timer of its own.
+    pub panel: bool }
 /// The texts in Discord's memory, by what they are about: their places and what they say; and where the next one goes.
 #[derive(Default)]
 struct Texts { all: HashMap<u64, (usize, Vec<u8>)>, half: usize, used: usize }
@@ -2747,7 +2874,7 @@ impl Texts {
 }
 unsafe impl Send for Table {}
 impl Table {
-    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![], texts: Texts::default(), counts: HashMap::new() }.start() }
+    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![], texts: Texts::default(), counts: HashMap::new(), panel: c.calls.iter().any(|c| matches!(c.with, With::Panel)) }.start() }
     fn start(mut self) -> Self { let t = self.texts.start(); self.say(t); self }
     fn say(&self, t: Vec<(usize, Vec<u8>)>) { for (at, b) in t { self.write(self.base + SLOTS + at, &b) } }
     /// What icons about this say when they're pointed at.
@@ -2800,6 +2927,8 @@ impl Table {
     }
     /// Notes which plugins want icons; whether that changed.
     pub fn show(&mut self, plugins: &[bool]) -> bool { let new = self.plugins != plugins; if new { self.plugins = plugins.into() } new }
+    /// CallTimer: since when you're in a voice channel, if that's to be shown. Whether there's a place for it.
+    pub fn joined(&self, since: Option<u64>) { if self.panel { self.write(self.base + CODE + 0xdc8, &since.unwrap_or(0).to_le_bytes()) } }
     /// ViewIcons: whether pictures on profiles can be clicked.
     pub fn clickable(&self, on: bool) { self.write(self.base + CODE + 0xdc0, &[on as u8]) }
     /// Whether times have letters.
@@ -2909,6 +3038,9 @@ mod tests {
         lea rax, [rip + cave_test_bytes]
         ret
     cave_test_seconds:
+        // The window and the app are kept.
+        movups xmm0, [rsp + 0x28]
+        movups [rip + cave_test_kept], xmm0
         mov eax, 5
         sub rsp, 0x28
         call cave_test_any
@@ -3472,6 +3604,36 @@ mod tests {
     }
 
     #[test]
+    fn the_voice_panel_says_how_long_you_are_there() {
+        let _one = ONE.lock().unwrap();
+        // 1 makes a box, a style or a text, 3 puts the name into the panel, 5 says how long ago something was, 6 is a text, 7 adds something, 9 makes a child, 10 is a scope or memory.
+        let f: Vec<(usize, unsafe extern "C" fn())> = vec![(0, cave_test_7), (0x48, cave_test_1), (0x50, cave_test_1), (0x78, cave_test_9), (0x9d0, cave_test_9), (0x9d8, cave_test_1), (0x9e0, cave_test_room), (0xdd0, cave_test_room),
+            (0xaa0, cave_test_6), (0xaa8, cave_test_7), (0xab0, cave_test_1), (0xab8, cave_test_1), (0xae8, cave_test_seconds)];
+        let mut h = Here::new(&f, &[], &[(With::Panel, cave_test_3, 0)]);
+        h.entries.push(h.at + addr(&raw const cute_cave_draw) - addr(&raw const cute_cave));
+        let mut t = Table::new(-1isize as _, h.at, &Cave::default());
+        t.panel = true;
+        let who = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).filter(|c| *c != 1).collect::<Vec<_>>();
+        let a = [0x1111, 0x2222, 3, 4, 0, 0, 0, 0];
+        // Not in a voice channel, or without CallTimer: only the name.
+        let (r, l) = h.run(0, a);
+        assert!(r == 3 << 12 && who(&l) == [3] && l[0][1..5] == a[..4]);
+        t.joined(Some(1_700_000_000));
+        let (r, l) = h.run(0, a);
+        assert!(r == 3 << 12 && who(&l) == [3, 10, 9, 7] && l.last().unwrap()[1] == r + 0x10);
+        let notes = unsafe { std::ptr::read_volatile(&raw const cave_test_bytes) }[2..6].to_vec();
+        assert_eq!(notes[0], -3i64 as u64);
+        // Drawn with the window and the app, which both it and the news about every second need.
+        let mut out = [u64::MAX; 5];
+        let (r, l) = h.run(1, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 5, 0x77, 0x88, 0, 0, 0]);
+        assert_eq!(who(&l), [10, 5, 6, 7, 9]);
+        assert!(r == out.as_ptr() as u64 && l[0][1..3] == [0x77, 0x88] && l[1][3..5] == [1_700_000_000_000, 0] && unsafe { std::ptr::read_volatile(&raw const cave_test_kept) }[..2] == [0x77, 0x88]);
+        assert_eq!(l.iter().find(|c| c[0] == 6).unwrap()[3], "01:05".len() as u64);
+        t.joined(None);
+        assert_eq!(who(&h.run(0, a).1), [3]);
+    }
+
+    #[test]
     fn texts_are_never_changed_in_place() {
         let mut t = Texts::default();
         let mut m = vec![0u8; TEXTS * 4 + HALF * 2];
@@ -3564,6 +3726,7 @@ mod tests {
         c.servers(&pe).unwrap();
         c.times(&pe).unwrap();
         c.pictures(&pe).unwrap();
+        c.panel(&pe).unwrap();
         println!("{:x?} {:x?}", c.functions, c.values);
         let (b, p) = c.place(pe.base, pe.base + 0x3000_0000).unwrap();
         if let Some(o) = std::env::var_os("CUTECORD_TEST_OUT") { let o = o.into_string().unwrap(); std::fs::write(&o, &b[..TABLE]).unwrap(); std::fs::write(o + ".txt", p.iter().map(|x| format!("{:x} {}\n", x.rva, x.new.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect::<String>()).unwrap(); }
