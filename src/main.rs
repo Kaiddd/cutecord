@@ -26,6 +26,7 @@ mod scan;
 mod server;
 mod since;
 mod settings;
+mod shapes;
 mod sidebar;
 mod state;
 mod tools;
@@ -75,11 +76,12 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
         if let Some((_, Err(e))) = report.last() { eprintln!("skipped: {e}") }
     }
     // Not seen working in a client yet.
-    for (what, find) in [("Typing dots in text channels", cave::Cave::text_dots as fn(&mut cave::Cave, &scan::Pe) -> Result<()>), ("Muted look of voice channels", cave::Cave::looks), ("Icons in messages", cave::Cave::messages), ("Icons in direct messages", cave::Cave::dms), ("Icons on profiles", cave::Cave::profiles)] {
+    for (what, find) in [("PlatformIndicators' icons", cave::Cave::own_icons as fn(&mut cave::Cave, &scan::Pe) -> Result<()>), ("Typing dots in text channels", cave::Cave::text_dots), ("Muted look of voice channels", cave::Cave::looks), ("Icons in messages", cave::Cave::messages), ("Icons in direct messages", cave::Cave::dms), ("Icons on profiles", cave::Cave::profiles), ("PlatformIndicators as badges", cave::Cave::badges), ("Texts of icons", cave::Cave::tips), ("Avatars of who is typing", cave::Cave::avatars), ("MemberCount on servers' tooltips", cave::Cave::servers), ("CallTimer on cards in voice channels", cave::Cave::times)] {
         let r = if !safe::allowed() { Err(safe::WHY.into()) } else { find(&mut cave, &pe).map(|_| 1).map_err(|e| format!("{e:#}")) };
         if let Err(e) = &r { eprintln!("skipped: {e}") }
         report.push((what.into(), r));
     }
+    if !s.times_on_cards() { cave.bare = None }
     let cave = (cave.changes() > 0).then_some(cave);
     let mut add = |id: &str, r: &dyn Fn() -> Result<Vec<scan::Patch>>| if s.plugins.get(id) == Some(true) {
         let name = settings::info(id).map_or(id, |p| p.name).to_string();
@@ -96,6 +98,7 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     if s.show_invites_paused { add("show_hidden_things", &|| pe.invites_paused_patch()) }
     if s.show_mod_view { add("show_hidden_things", &|| pe.mod_view_patch()) }
     add("color_sighted", &|| pe.status_patches());
+    if s.color_mobile_indicator { add("platform_indicators", &|| if safe::allowed() { pe.phone_patches(s.plugins.color_sighted) } else { bail!(safe::WHY) }) }
     add("no_onboarding_delay", &|| pe.onboarding_patch());
     add("no_track", &|| pe.crash_report_patches());
     add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes, s.loading_preset_quotes, s.loading_discord_quotes));
@@ -321,7 +324,9 @@ mod tests {
         let mut add = |name, p: Vec<scan::Patch>| all.extend(p.iter().map(|p| (p.rva, p.old.len(), name)));
         add("section", section.unwrap().place(base, to).unwrap().1);
         add("room", room.unwrap().place(base, to, (100., 100.)).unwrap().1);
-        add("cave", cave.unwrap().place(base, to).unwrap().1);
+        let cave = cave.unwrap();
+        add("icons", cave.shapes.as_ref().unwrap().place(base, to).unwrap().1);
+        add("cave", cave.place(base, to).unwrap().1);
         for (name, find) in [("favorites", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("voice", voice::find), ("reacted", reacted::find), ("logged", logged::find), ("kept", kept::find), ("colors", colors::find), ("author", author::find), ("copy", copyfile::find), ("reply", reply::find), ("since", since::find)] {
             add(name, find(&pe).unwrap().place(base, to).unwrap().1);
         }

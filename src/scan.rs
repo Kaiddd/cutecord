@@ -414,6 +414,59 @@ impl Pe {
         Ok(out)
     }
 
+    /// PlatformIndicators: Discord's phone instead of the dot on avatars, which only people get who are online, for everybody who
+    /// is on a phone (and neither online on a computer nor in VR), in the colour of their status. `round` is with ColorSighted.
+    pub fn phone_patches(&self, round: bool) -> Result<Vec<Patch>> {
+        let hex = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(&s[i * 2..][..2], 16).unwrap()).collect::<Vec<u8>>();
+        let one = |re: &str, inside: Option<usize>| -> Result<(usize, Vec<Vec<u8>>)> {
+            let re = regex::bytes::Regex::new(&format!("(?s-u){re}"))?;
+            let (from, d) = match inside { Some(f) => { let (a, b) = self.function_range(f)?; (a, self.bytes(a, b - a).context("no code")?) } None => { let (s, d) = self.section(".text")?; (s.rva, d) } };
+            let mut v = re.captures_iter(d);
+            let (Some(c), None) = (v.next(), v.next()) else { bail!("phones on avatars: not found") };
+            Ok((from + c.get(0).unwrap().start(), c.iter().map(|x| x.map_or(vec![], |x| x.as_bytes().into())).collect()))
+        };
+        let int = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap()) as isize;
+        let mut out = vec![];
+        let mut add = |rva: usize, old: Vec<u8>, new: Vec<u8>| { assert_eq!(old.len(), new.len()); out.push(Patch { what: "phones on avatars".into(), rva, old, new }) };
+        // The dot while it changes, from (.., size, status, phone, typing): mov ebx, status; mov rsi, rcx; test status; sete dil, which
+        // is then only about the phone. The status counts as online if there's a phone: mov rsi, rcx; lea ebx, [phone - 1]; and bl, status; mov dil, 1.
+        // ColorSighted does that for everybody.
+        let dots = self.users_of_file("avatar_status.rs")?.into_iter().filter_map(|f| one(r"\x44\x89\xc3\x48\x89\xce\x45\x84\xc0\x40\x0f\x94\xc7\x0f\xb6\xc2.{300,900}\x44\x20\xcf\x40\x20\xc7\x40\x84\xff", Some(f)).ok().map(|x| (f, x.0))).collect::<Vec<_>>();
+        let [(dot, at)] = dots[..] else { bail!("phones on avatars: found {} dots", dots.len()) };
+        if !round { add(at, hex("4489c34889ce4584c0400f94c7"), hex("4889ce418d59ff4420c340b701")) }
+        // What makes an avatar: where it has whether somebody is on a phone and in VR, and what it does with it:
+        // mov eax, 2; test vr; jne; mov eax, [phone]; xor ecx, ecx; cmp [status], 0; mov [typing], 0; cmovne eax, ecx.
+        let mut avatars: Vec<usize> = self.callers(dot)?.into_iter().map(|c| self.function_start(c)).collect::<Result<_>>()?;
+        avatars.dedup();
+        let [avatar] = avatars[..] else { bail!("phones on avatars: found {} avatars", avatars.len()) };
+        let (_, c) = one(r"\x49\x8d\x8e(....)\x49\x8d\x86(....)\x49\x8d\x96(....)", Some(avatar))?;
+        let phone = int(&c[1]);
+        if (int(&c[2]), int(&c[3])) != (phone + 1, phone + 2) { bail!("phones on avatars: avatars look different") }
+        let (at, c) = one(r"\xb8\x02\x00\x00\x00\x45\x84\xff\x75\x02\x8b\x01\x31\xc9(\x80\xbd....\x00)(\xc7\x85....\x00\x00\x00\x00)\x0f\x45\xc1", Some(avatar))?;
+        // mov eax, [phone]; test vr; je; xor eax, eax; cmp [status], 0; sete al; add eax, eax; mov [typing], 0
+        add(at, c[0].clone(), [hex("8b014584ff740e31c0"), c[1].clone(), hex("0f94c001c0"), c[2].clone(), hex("0f1f00")].concat());
+        // The dot at rest, next to the one with the headset: with a phone, mov rcx, rsi; movaps xmm2, xmm3; mov phone, 1; call.
+        let heads = self.users_of(b"M15.55 5a5.5 5.5 0 0 1 5.15 3.67h.3a2 2 0 0 1 2 2v3.18")?;
+        let [head] = heads[..] else { bail!("phones on avatars: found {} headsets", heads.len()) };
+        // movzx eax, what; lea rcx, [table]; movsxd rax, [rcx + rax * 4]; add rax, rcx; jmp rax
+        let (table, t) = one(r"\x41\x0f\xb6\xc0\x48\x8d\x0d(....)\x48\x63\x04\x81\x48\x01\xc8\xff\xe0", Some(head))?;
+        let table = (table + 11).wrapping_add_signed(int(&t[1]));
+        let (at, _) = one(r"\x48\x89\xf1\x0f\x28\xd3\x41\xb1\x01\xe8", Some(head))?;
+        // Its address is in rax, so that can say there's a phone, too: push rsi; pop rcx; movaps xmm2, xmm3; xor edx, edx; xchg eax, r9d.
+        if at & 0xff == 0 || self.bytes(table + 4, 4).map(|b| table.wrapping_add_signed(int(b))) != Some(at) { bail!("phones on avatars: shapes look different") }
+        add(at, hex("4889f10f28d341b101"), hex("56590f28d331d24191"));
+        // Whether somebody is on a phone: that one is online, there is no computer or none that's online, and the same for VR.
+        // cmp [phone], 0; je; xor eax, eax; and cmp [computer], 0; je; cmp [vr], 0; setne al. 0xff is none.
+        let (at, _) = one(r"\x41\x80\x7d\xf9\x00\x74.\x31\xc0.{20,60}\x41\x80\x7d\xf8\x00\x74.\x41\x80\x7d\xfc\x00\x0f\x95\xc0\xeb", None)?;
+        // Some that ask it put the answer right into an avatar: mov [.. + phone], al.
+        let is = self.function_start(at)?;
+        let sets = [vec![0x88, 0x82], (phone as i32).to_le_bytes().into()].concat();
+        if !self.callers(is)?.iter().any(|c| self.bytes(*c, 0x60).is_some_and(|d| memchr::memmem::find(d, &sets).is_some())) { bail!("phones on avatars: nothing asks for them") }
+        let jump = self.bytes(at + 6, 1).context("no code")?[0];
+        add(at, vec![0x41, 0x80, 0x7d, 0xf9, 0, 0x74, jump], vec![0x41, 0x80, 0x7d, 0xf9, 0xff, 0x75, jump]);
+        Ok(out)
+    }
+
     /// NoOnboardingDelay: the first `sleep(3 seconds)` in the onboarding's source file is its welcome screen.
     pub fn onboarding_patch(&self) -> Result<Vec<Patch>> {
         let (s, d) = self.section(".text")?;
@@ -576,6 +629,7 @@ impl Pe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn hexed(b: &[u8]) -> String { b.iter().map(|b| format!("{b:02x}")).collect() }
     /// Against a real client, only where CUTECORD_TEST_EXE names one.
     #[test]
     fn options_change_what_is_patched() {
@@ -592,5 +646,7 @@ mod tests {
         assert!(!pe.f1_patch().unwrap().is_empty());
         let [all, none] = pe.stream_patches().unwrap();
         assert_eq!((all.len(), none.len()), (11, 2));
+        assert_eq!([false, true].map(|round| pe.phone_patches(round).unwrap().len()), [4, 3]);
+        if let Some(o) = std::env::var_os("CUTECORD_TEST_OUT") { std::fs::write(Path::new(&o).with_extension("phone"), pe.phone_patches(false).unwrap().iter().map(|x| format!("{:x} {} {}\n", x.rva, hexed(&x.old), hexed(&x.new))).collect::<String>()).unwrap() }
     }
 }

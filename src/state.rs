@@ -1,6 +1,7 @@
 //! What the plugins need to remember about the account, kept only in memory.
+use crate::cave::Typing;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// The id cutecord's own commands, messages and the server-info channel author use.
 pub const APP_ID: &str = "1000000000000000001";
@@ -53,6 +54,8 @@ pub fn iso_from_secs(s: u64) -> String {
 }
 
 #[derive(Default, Clone)]
+pub struct Typer { pub id: String, pub until: u64, pub nick: Option<String>, pub avatar: Option<String> }
+#[derive(Clone, Default, Debug)]
 pub struct User { pub bot: bool, pub username: String, pub name: Option<String>, pub avatar: Option<String>, pub decoration: Option<String>, pub webhook: bool }
 
 #[derive(Default)]
@@ -124,10 +127,14 @@ pub struct State {
     pub listed_by: (bool, String),
     pub moved: bool,
     pub voice: HashMap<String, String>,
+    /// The voice channels where somebody came or went.
+    pub rooms: HashSet<String>,
     /// Who in voice is deafened (true) or only muted (false).
     pub silent: HashMap<String, bool>,
     /// When this account joined the voice channel it's in, in seconds.
     pub joined: Option<u64>,
+    /// The same for everyone, as far as that's known.
+    pub since: HashMap<String, u64>,
     /// The channel on screen, as far as known.
     pub open: Option<String>,
     /// The server whose member list the client asked for last.
@@ -171,10 +178,10 @@ pub struct State {
     pub edits: HashMap<String, Vec<String>>,
     /// Files that an edit took from a message.
     pub lost: HashMap<String, Vec<Value>>,
-    /// Who is typing where, and until when.
-    pub typing: HashMap<String, HashMap<String, u64>>,
-    /// The channels whose rows have typing dots now.
-    pub dots: BTreeSet<String>,
+    /// Who is typing where, in the order they started.
+    pub typing: HashMap<String, Vec<Typer>>,
+    /// The channels whose rows say now that somebody is typing, and what they show.
+    pub dots: BTreeMap<String, Typing>,
     /// The muted channels of each server.
     pub muted: HashMap<String, HashSet<String>>,
     /// The people and messages that were asked for already.
@@ -313,20 +320,26 @@ impl State {
             }
         }
         for x in g.list("stickers") { self.note_sticker(x, id) }
-        for v in g.list("voice_states") { self.note_voice(v) }
+        for v in g.list("voice_states") { self.voice(v, false) }
     }
 
-    pub fn note_voice(&mut self, v: &Value) {
+    pub fn note_voice(&mut self, v: &Value) { self.voice(v, true) }
+    /// `now`: it just happened.
+    pub fn voice(&mut self, v: &Value, now: bool) {
         let Some(u) = v.s("user_id") else { return };
-        if u == self.me && v.s("channel_id") != self.voice.get(u).map(String::as_str) {
-            let at = v.get("connected_at").and_then(Value::as_u64).map(|t| if t > 100_000_000_000 { t / 1000 } else { t });
+        let at = v.get("connected_at").and_then(Value::as_u64).map(|t| if t > 100_000_000_000 { t / 1000 } else { t });
+        let moved = v.s("channel_id") != self.voice.get(u).map(String::as_str);
+        if v.s("channel_id").is_none() || moved { self.since.remove(u); }
+        if let Some(t) = at.or((now && moved).then(now_secs)).filter(|_| v.s("channel_id").is_some()) { self.since.insert(u.into(), t); }
+        if u == self.me && moved {
             self.joined = v.s("channel_id").map(|_| at.unwrap_or_else(now_secs));
         }
         self.changed.insert(u.into());
         self.moved = true;
         let on = |k: &[&str]| k.iter().any(|k| v[*k] == true);
         if on(&["deaf", "self_deaf"]) { self.silent.insert(u.into(), true); } else if on(&["mute", "self_mute"]) { self.silent.insert(u.into(), false); } else { self.silent.remove(u); }
-        match v.s("channel_id") { Some(c) => { self.voice.insert(u.into(), c.into()); } None => { self.voice.remove(u); } }
+        let was = match v.s("channel_id") { Some(c) => self.voice.insert(u.into(), c.into()), None => self.voice.remove(u) };
+        self.rooms.extend(was.into_iter().chain(v.s("channel_id").map(Into::into)));
     }
 }
 

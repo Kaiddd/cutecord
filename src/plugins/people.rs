@@ -1,5 +1,5 @@
 //! ShowMeYourName, PlatformIndicators, UserVoiceShow, SortFriendRequests.
-use crate::{cave::{self, Icon}, settings::Settings, state::{Json, State, VIEW_CHANNEL}};
+use crate::{cave::{self, Icon}, settings::Settings, shapes, state::{Json, State, VIEW_CHANNEL}};
 use serde_json::{json, Value};
 
 const CONNECT: u64 = 1 << 20;
@@ -79,15 +79,17 @@ pub fn sessions(list: &[Value], st: &mut State) {
 pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
     let mut out = vec![];
     if s.plugins.platform_indicators && !st.users.get(id).is_some_and(|u| u.bot) {
-        for (k, name) in [("desktop", "Screen"), ("web", "GlobeEarth"), ("mobile", "MobilePhone"), ("embedded", "GameController"), ("vr", "VrHeadset")] {
-            let phone = k == "mobile";
-            let color = match st.devices.get(id).and_then(|d| d.s(k)) { Some("online") => 0x45a366, Some("idle") => 0xffc04e, Some("dnd") => 0xda3e44, _ => continue };
+        for name in shapes::PLATFORMS.map(|p| p.0) {
+            let phone = name == "mobile";
+            let color = match st.devices.get(id).and_then(|d| d.s(name)) { Some("online") => 0x45a366, Some("idle") => 0xffc04e, Some("dnd") => 0xda3e44, _ => continue };
             if s.platform_in_list { out.push(Icon { name, places: cave::MEMBERS | cave::DMS, size: if phone { 14 } else { 17 }, color }) }
-            if s.platform_in_messages { out.push(Icon { name, places: cave::MESSAGES, size: if phone { 17 } else { 20 }, color }) }
+            let places = if s.platform_in_messages { cave::MESSAGES } else { 0 } | if s.platform_as_badges { cave::BADGES } else { 0 };
+            if places != 0 { out.push(Icon { name, places, size: if phone { 17 } else { 20 }, color }) }
         }
     }
     if s.plugins.user_voice_show {
-        if let Some(c) = st.voice.get(id) {
+        // Vencord doesn't tell about channels you can't see without ShowHiddenChannels.
+        if let Some(c) = st.voice.get(id).filter(|c| s.plugins.show_hidden_channels || !hidden(c, st)) {
             let locked = st.channel_guild.get(c).and_then(|g| { let x = st.guilds.get(g)?; Some(x.permissions(g, &st.me, x.channels.get(c)?) & (VIEW_CHANNEL | CONNECT) != VIEW_CHANNEL | CONNECT) }) == Some(true);
             let name = match st.silent.get(id) { _ if locked => "VoiceLock", Some(true) => "HeadphonesSlash", Some(false) => "MicrophoneSlash", None => "VoiceNormal" };
             // The member list already says "In voice", but not that somebody can't hear or talk.
@@ -98,6 +100,25 @@ pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
         }
     }
     out
+}
+
+/// Whether it's a server's channel that you can't see.
+fn hidden(c: &str, st: &State) -> bool {
+    st.channel_guild.get(c).and_then(|g| { let x = st.guilds.get(g)?; Some(x.permissions(g, &st.me, x.channels.get(c)?) & VIEW_CHANNEL == 0) }) == Some(true)
+}
+
+/// UserVoiceShow: what the icon of somebody in a voice channel says about it. Empty when nobody is there anymore.
+pub fn about_voice(c: &str, st: &State) -> String {
+    let mut who: Vec<_> = st.voice.iter().filter(|v| v.1 == c).map(|v| st.users.get(v.0).map_or("Unknown User", |u| u.name.as_deref().unwrap_or(&u.username))).collect();
+    if who.is_empty() { return String::new() }
+    who.sort_by_key(|n| n.to_lowercase());
+    let more = if who.len() > 13 { format!(" +{}", who.len() - 12) } else { String::new() };
+    if who.len() > 13 { who.truncate(12) }
+    let g = st.channel_guild.get(c).and_then(|g| st.guilds.get(g));
+    let raw = g.and_then(|g| g.channels.get(c));
+    let title = if hidden(c, st) { format!("In a hidden {} channel", if raw.is_some_and(|c| c["type"] == 13) { "stage" } else { "voice" }) } else { "In Voice Chat".into() };
+    let place = raw.and_then(|r| r.s("name")).or(st.channel_names.get(c).map(String::as_str)).map(|n| match g { Some(g) => format!("\n{n} ({})", g.name), None => format!("\n{n}") });
+    format!("{title}{}\n{}{more}", place.unwrap_or_default(), who.join(", "))
 }
 
 pub fn sort_requests(d: &mut Value, s: &Settings) {
@@ -116,6 +137,24 @@ mod tests {
     use crate::plugins::rewrite;
     fn st() -> State { State { me: "1".into(), ..Default::default() } }
 
+    #[test]
+    fn it_is_known_since_when_people_are_in_voice() {
+        let mut st = State::default();
+        let at = |c: Value, t: Value| json!({ "user_id": "2", "channel_id": c, "connected_at": t });
+        // Somebody who already was there, without when that began; then with, in milliseconds or seconds.
+        st.voice(&at(json!("7"), Value::Null), false);
+        assert!(st.since.is_empty());
+        st.note_voice(&at(json!("7"), Value::Null));
+        assert!(st.since.is_empty());
+        for t in [1_700_000_000_000u64, 1_700_000_000] { st.voice(&at(json!("7"), json!(t)), false); assert_eq!(st.since["2"], 1_700_000_000) }
+        // Muting doesn't begin it anew, but another channel does.
+        st.note_voice(&at(json!("7"), Value::Null));
+        assert_eq!(st.since["2"], 1_700_000_000);
+        st.note_voice(&at(json!("8"), Value::Null));
+        assert!(crate::state::now_secs() - st.since["2"] < 5);
+        st.note_voice(&at(Value::Null, Value::Null));
+        assert!(st.since.is_empty());
+    }
     #[test]
     fn names_everywhere_exactly_once() {
         let (s, mut st) = (Settings { name_mode: "nick-user".into(), ..Default::default() }, State { names_everywhere: true, ..st() });
@@ -160,13 +199,15 @@ mod tests {
         let list = |id: &str, place: u8, s: &Settings, st: &State| icons(id, s, st).iter().filter(|i| i.places & place != 0).map(|i| (i.name, i.color, i.size)).collect::<Vec<_>>();
         presence(&json!({ "user": { "id": "2" }, "client_status": { "desktop": "dnd", "mobile": "idle", "web": "offline" }, "activities": [] }), &mut st);
         assert!(st.changed.contains("2"));
-        for place in [cave::MEMBERS, cave::DMS] { assert_eq!(list("2", place, &s, &st), [("Screen", 0xda3e44, 17), ("MobilePhone", 0xffc04e, 14)]) }
-        assert_eq!(list("2", cave::MESSAGES, &s, &st), [("Screen", 0xda3e44, 20), ("MobilePhone", 0xffc04e, 17)]);
+        for place in [cave::MEMBERS, cave::DMS] { assert_eq!(list("2", place, &s, &st), [("desktop", 0xda3e44, 17), ("mobile", 0xffc04e, 14)]) }
+        for place in [cave::MESSAGES, cave::BADGES] { assert_eq!(list("2", place, &s, &st), [("desktop", 0xda3e44, 20), ("mobile", 0xffc04e, 17)]) }
         s.platform_in_messages = false;
-        assert!(list("2", cave::MESSAGES, &s, &st).is_empty() && list("2", cave::DMS, &s, &st).len() == 2);
+        assert!(list("2", cave::MESSAGES, &s, &st).is_empty() && [cave::DMS, cave::BADGES].iter().all(|p| list("2", *p, &s, &st).len() == 2));
+        s.platform_as_badges = false;
+        assert!(list("2", cave::BADGES, &s, &st).is_empty());
         s.platform_in_messages = true;
         sessions(&[json!({ "session_id": "all", "status": "dnd", "client_info": { "client": "unknown" } }), json!({ "session_id": "a", "status": "online", "client_info": { "client": "web" } })], &mut st);
-        assert_eq!(icons("1", &s, &st).iter().map(|i| i.name).collect::<Vec<_>>(), ["GlobeEarth"; 2]);
+        assert_eq!(icons("1", &s, &st).iter().map(|i| i.name).collect::<Vec<_>>(), ["web"; 2]);
         st.users.entry("2".into()).or_default().bot = true;
         assert!(icons("2", &s, &st).is_empty());
         let voice = |mute: bool| json!({ "user_id": "2", "channel_id": "7", "self_mute": mute });
@@ -178,6 +219,38 @@ mod tests {
         assert!(list("2", cave::PROFILE, &s, &st).is_empty());
         s.voice_in_member_list = false;
         assert_eq!(list("2", cave::MEMBERS | cave::DMS | cave::MESSAGES, &s, &st), [("MicrophoneSlash", cave::PLAIN, 20)]);
+    }
+    #[test]
+    fn a_voice_icon_says_where_somebody_is() {
+        let (mut s, mut st) = (Settings::default(), st());
+        let mut g = crate::state::Guild { name: "Server".into(), ..Default::default() };
+        g.roles.insert("9".into(), json!({ "permissions": "1049600" }));
+        g.channels.insert("7".into(), json!({ "id": "7", "type": 2, "name": "General" }));
+        st.guilds.insert("9".into(), g);
+        st.channel_guild.insert("7".into(), "9".into());
+        for (i, n) in [("2", "bob"), ("3", "Alice")] {
+            let u = st.users.entry(i.into()).or_default();
+            u.username = n.into();
+            st.note_voice(&json!({ "user_id": i, "channel_id": "7" }));
+        }
+        st.users.get_mut("2").unwrap().name = Some("Bobby".into());
+        assert_eq!(about_voice("7", &st), "In Voice Chat\nGeneral (Server)\nAlice, Bobby");
+        for i in 10..22 { st.note_voice(&json!({ "user_id": i.to_string(), "channel_id": "7" })) }
+        assert!(about_voice("7", &st).ends_with("Alice, Bobby, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User, Unknown User +2"));
+        for i in 10..22 { st.note_voice(&json!({ "user_id": i.to_string(), "channel_id": null })) }
+        // One you can't see is only told with ShowHiddenChannels.
+        st.guilds.get_mut("9").unwrap().roles.insert("9".into(), json!({ "permissions": "0" }));
+        s.plugins.show_hidden_channels = false;
+        assert!(icons("2", &s, &st).is_empty());
+        s.plugins.show_hidden_channels = true;
+        assert!(!icons("2", &s, &st).is_empty());
+        assert_eq!(about_voice("7", &st), "In a hidden voice channel\nGeneral (Server)\nAlice, Bobby");
+        // Somebody who moves changes both channels.
+        st.rooms.clear();
+        st.note_voice(&json!({ "user_id": "2", "channel_id": "8" }));
+        assert!(st.rooms.len() == 2 && about_voice("8", &st) == "In Voice Chat\nBobby");
+        st.note_voice(&json!({ "user_id": "2", "channel_id": null }));
+        assert_eq!(about_voice("8", &st), "");
     }
     #[test]
     fn newest_requests_first_without_moving_friends() {

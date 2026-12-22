@@ -1,7 +1,7 @@
 //! ShowHiddenChannels, MemberCount, TypingIndicator, ShowHiddenThings.
-use crate::{cave::{self, Icon}, settings::Settings, state::*};
+use crate::{cave::{self, Icon, Typing}, settings::Settings, state::*};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeMap;
 
 const HISTORY: u64 = 1 << 16;
 /// Everything that writes or connects. The client greys these out itself when they're denied.
@@ -60,7 +60,7 @@ pub fn view(ch: &Value, guild_id: &str, s: &Settings, st: &mut State) -> Value {
     c
 }
 
-fn compact(n: u64) -> String {
+pub fn compact(n: u64) -> String {
     let s = n.to_string();
     s.as_bytes().rchunks(3).rev().map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(",")
 }
@@ -102,10 +102,13 @@ pub fn channel_event(id: &str, s: &Settings, st: &mut State) -> Option<Value> {
 
 pub fn typing_start(d: &Value, st: &mut State) {
     let (Some(c), Some(u)) = (d.s("channel_id"), d.s("user_id")) else { return };
-    if u != st.me && st.channel_guild.contains_key(c) { st.typing.entry(c.into()).or_default().insert(u.into(), now_secs() + TYPING_SECS); }
+    if u == st.me || !st.channel_guild.contains_key(c) { return }
+    let (all, m) = (st.typing.entry(c.into()).or_default(), &d["member"]);
+    let new = Typer { id: u.into(), until: now_secs() + TYPING_SECS, nick: m.s("nick").map(Into::into), avatar: m.s("avatar").map(Into::into) };
+    match all.iter_mut().find(|t| t.id == u) { Some(t) => *t = new, None => all.push(new) }
 }
 
-pub fn typing_stop(channel: &str, user: &str, st: &mut State) { if let Some(t) = st.typing.get_mut(channel) { t.remove(user); } }
+pub fn typing_stop(channel: &str, user: &str, st: &mut State) { if let Some(t) = st.typing.get_mut(channel) { t.retain(|t| t.id != user) } }
 
 /// Which channels a server's notification settings mute.
 pub fn note_muted(e: &Value, st: &mut State) {
@@ -113,18 +116,41 @@ pub fn note_muted(e: &Value, st: &mut State) {
     st.muted.insert(g.into(), e.list("channel_overrides").iter().filter(|o| o["muted"] == true).filter_map(|o| Some(o.s("channel_id")?.into())).collect());
 }
 
-/// The channels whose rows get typing dots, if they aren't the same as last time, and events that make Discord draw the changed ones again.
-pub fn typing(s: &Settings, st: &mut State) -> Option<(Vec<u64>, Vec<Value>)> {
+/// The channels where somebody is typing and what their rows show, if that isn't the same as last time, and events that make Discord draw the changed ones again.
+pub fn typing(s: &Settings, st: &mut State, cdn: &str) -> Option<(Vec<Typing>, Vec<Value>)> {
     let now = now_secs();
-    st.typing.retain(|_, t| { t.retain(|_, e| *e > now); !t.is_empty() });
-    let seen = |c: &str, t: &HashMap<String, u64>| (s.typing_in_current_channel || st.open.as_deref() != Some(c))
-        && (s.typing_in_muted_channels || !st.channel_guild.get(c).and_then(|g| st.muted.get(g)).is_some_and(|m| m.contains(c)))
-        && t.keys().any(|u| { let r = st.relations.get(u).copied().unwrap_or_default(); (s.typing_by_blocked_users || r.0 != 2) && (s.typing_by_ignored_users || !r.1) });
-    let dots: BTreeSet<String> = st.typing.iter().filter(|(c, t)| s.plugins.typing_indicator && seen(c, t)).map(|t| t.0.clone()).collect();
+    st.typing.retain(|_, t| { t.retain(|t| t.until > now); !t.is_empty() });
+    let seen = |c: &str| s.plugins.typing_indicator && (s.typing_in_current_channel || st.open.as_deref() != Some(c))
+        && (s.typing_in_muted_channels || !st.channel_guild.get(c).and_then(|g| st.muted.get(g)).is_some_and(|m| m.contains(c)));
+    let counts = |u: &str| { let r = st.relations.get(u).copied().unwrap_or_default(); (s.typing_by_blocked_users || r.0 != 2) && (s.typing_by_ignored_users || !r.1) };
+    let show = match &*s.typing_mode { "dots" => cave::TYPING_DOTS, "avatars" => cave::TYPING_AVATARS, _ => cave::TYPING_DOTS | cave::TYPING_AVATARS };
+    let dots: BTreeMap<String, Typing> = st.typing.iter().filter(|(c, _)| seen(c)).filter_map(|(c, t)| {
+        let who: Vec<&Typer> = t.iter().filter(|t| counts(&t.id)).collect();
+        // Like Discord's lists of avatars: with more than there's room for, the last place says how many.
+        let few = if who.len() > 3 { 2 } else { who.len() };
+        let g = st.channel_guild.get(c)?;
+        let avatars = who.iter().take(few).map(|t| match (&t.avatar, st.users.get(&t.id).and_then(|u| u.avatar.as_ref())) {
+            (Some(h), _) => format!("{cdn}/guilds/{g}/users/{}/avatars/{h}.webp?size=32", t.id),
+            (_, Some(h)) => format!("{cdn}/avatars/{}/{h}.webp?size=32", t.id),
+            _ => format!("{cdn}/embed/avatars/{}.png", (t.id.parse::<u64>().unwrap_or(0) >> 22) % 6),
+        }).collect();
+        (few > 0).then(|| Some((c.clone(), Typing { channel: c.parse().ok()?, text: who_types(&who, st), avatars, more: who.len() - few, show })))?
+    }).collect();
     if dots == st.dots { return None }
     let old = std::mem::replace(&mut st.dots, dots);
-    let changed: Vec<String> = old.symmetric_difference(&st.dots).cloned().collect();
-    Some((st.dots.iter().filter_map(|c| c.parse().ok()).collect(), changed.iter().filter_map(|c| channel_event(c, s, st)).collect()))
+    let changed: Vec<String> = old.keys().chain(st.dots.keys().filter(|c| !old.contains_key(*c))).filter(|c| old.get(*c) != st.dots.get(*c)).cloned().collect();
+    Some((st.dots.values().cloned().collect(), changed.iter().filter_map(|c| channel_event(c, s, st)).collect()))
+}
+
+/// "Alice and Bob are typing...", as Discord says it.
+fn who_types(who: &[&Typer], st: &State) -> String {
+    let name = |t: &Typer| t.nick.clone().filter(|n| !n.is_empty()).or_else(|| st.users.get(&t.id).map(|u| u.name.clone().unwrap_or_else(|| u.username.clone()))).unwrap_or_else(|| "Unknown User".into());
+    match who {
+        [a] => format!("{} is typing...", name(a)),
+        [a, b] => format!("{} and {} are typing...", name(a), name(b)),
+        [a, b, c] => format!("{}, {}, and {} are typing...", name(a), name(b), name(c)),
+        _ => "Several people are typing...".into(),
+    }
 }
 
 /// GUILD_MEMBER_LIST_UPDATE: counts.
@@ -306,8 +332,9 @@ mod tests {
         let c = "175928847299117100";
         let d = json!({ "channel_id": c, "user_id": "3" });
         typing_start(&d, &mut st);
-        let (ids, e) = typing(&s, &mut st).unwrap();
-        assert!(ids == [175928847299117100] && e.len() == 1 && e[0]["d"]["name"] == "open" && typing(&s, &mut st).is_none());
+        let typing = |s: &Settings, st: &mut State| typing(s, st, "https://cdn");
+        let (who, e) = typing(&s, &mut st).unwrap();
+        assert!(who.len() == 1 && who[0].channel == 175928847299117100 && e.len() == 1 && e[0]["d"]["name"] == "open" && typing(&s, &mut st).is_none());
         typing_stop(c, "3", &mut st);
         assert!(typing(&s, &mut st).unwrap().0.is_empty());
         // Neither blocked people nor muted channels, unless wanted.
@@ -319,8 +346,32 @@ mod tests {
         assert!(typing(&s, &mut st).is_none());
         s.typing_in_muted_channels = true;
         assert!(typing(&s, &mut st).is_some());
-        st.typing.get_mut(c).unwrap().insert("3".into(), 0);
+        st.typing.get_mut(c).unwrap()[0].until = 0;
         assert!(typing(&s, &mut st).unwrap().0.is_empty());
+    }
+    #[test]
+    fn typing_says_who() {
+        let (mut s, mut st, _) = setup();
+        let c = "175928847299117100";
+        st.note_user(&json!({ "id": "3", "username": "bob", "global_name": "Bob", "avatar": "b" }));
+        st.note_user(&json!({ "id": "9", "username": "eve", "global_name": null, "avatar": null }));
+        let start = |id: &str, member: Value, s: &Settings, st: &mut State| { typing_start(&json!({ "channel_id": c, "user_id": id, "member": member }), st); typing(s, st, "https://cdn").map(|(t, e)| { assert_eq!(e.len(), 1); t[0].clone() }) };
+        let t = start("9", json!({ "nick": "Eva", "avatar": "m" }), &s, &mut st).unwrap();
+        assert_eq!((&*t.text, &t.avatars[..], t.more, t.show), ("Eva is typing...", &[format!("https://cdn/guilds/{G}/users/9/avatars/m.webp?size=32")][..], 0, cave::TYPING_DOTS | cave::TYPING_AVATARS));
+        // In the order they started, and once each.
+        let t = start("3", json!({ "nick": null }), &s, &mut st).unwrap();
+        assert_eq!((&*t.text, &*t.avatars[1]), ("Eva and Bob are typing...", "https://cdn/avatars/3/b.webp?size=32"));
+        assert!(start("9", json!({ "nick": "Eva", "avatar": "m" }), &s, &mut st).is_none());
+        let t = start("4194304", Value::Null, &s, &mut st).unwrap();
+        assert_eq!((&*t.text, &*t.avatars[2], t.more), ("Eva, Bob, and Unknown User are typing...", "https://cdn/embed/avatars/1.png", 0));
+        let t = start("8", Value::Null, &s, &mut st).unwrap();
+        assert_eq!((&*t.text, t.avatars.len(), t.more), ("Several people are typing...", 2, 2));
+        // Other options change it as well.
+        s.typing_mode = "avatars".into();
+        let (t, e) = typing(&s, &mut st, "https://cdn").unwrap();
+        assert!(e.len() == 1 && t[0].text == "Several people are typing..." && t[0].show == cave::TYPING_AVATARS);
+        st.note_relation(&json!({ "id": "9", "type": 2 }));
+        assert_eq!(typing(&s, &mut st, "https://cdn").unwrap().0[0].text, "Bob, Unknown User, and Unknown User are typing...");
     }
     #[test]
     fn requests_never_mention_hidden_channels() {

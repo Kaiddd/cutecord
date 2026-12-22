@@ -233,7 +233,9 @@ pub fn begin(p: &Proc, patches: &[Patch], section: Option<&Extension>, room: Opt
     patches.iter().try_for_each(|x| apply(p.h, b, x))?;
     if let Some(x) = section { optional(extend(p.h, b, "settings section", (x.len(), x.len()), |at| x.place(b, at)))?; }
     if let Some((x, n)) = room { optional(extend(p.h, b, "room under menus", (x.len(), x.len()), |at| x.place(b, at, n)))?; }
-    let table = match cave { Some(x) => optional(extend(p.h, b, "icons next to names", (Cave::LEN, Cave::CODE), |at| x.place(b, at)))?.map(|at| Table::new(p.h, at, x)), None => None };
+    let own = match cave.and_then(|c| c.shapes.as_ref()) { Some(x) => optional(extend(p.h, b, "icons of our own", (x.len(), x.len()), |at| x.place(b, at)))?.map(|_| x.first()), None => None };
+    let mut table = match cave { Some(x) => optional(extend(p.h, b, "icons next to names", (Cave::LEN, Cave::CODE), |at| x.place(b, at)))?.map(|at| Table::new(p.h, at, x)), None => None };
+    if let (Some(t), Some(first)) = (&mut table, own) { t.own_icons(first) }
     resume(p.pid)?;
     Ok(table)
 }
