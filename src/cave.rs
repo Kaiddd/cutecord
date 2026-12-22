@@ -757,7 +757,7 @@ cute_cave_who:
     ret
 
 // Makes an icon that shows its text when it's pointed at, as a child at rcx, from what `cute_cave_what` noted at rdx.
-// Somebody's voice channel can be clicked, too.
+// Somebody's voice channel can be clicked, too, and has colours with the app in r8. 0 is none.
 cute_cave_tip:
     push rbx
     push rsi
@@ -790,6 +790,8 @@ cute_cave_tip:
     cmp qword ptr [rip + D + 0xde0], 0
     je 1f
     mov rcx, [rsp + 0x228]
+    test rcx, rcx
+    jz 1f
     movzx edx, byte ptr [rsi + 2]
     call cute_cave_colours
     // The text: how long it is, and then the text itself.
@@ -1975,6 +1977,7 @@ cute_cave_fill:
     call cute_cave_what_of
     lea rcx, [rsp + 0x40]
     mov rdx, r8
+    mov r8, [rip + D + 0xfc8]
     call cute_cave_tip
     jmp 6f
 5:  lea rcx, [rsp + 0x40]
@@ -1993,11 +1996,21 @@ cute_cave_fill:
     pop rbx
     ret
 
+// Notes the app, which is at rax from rbp. Until it's known (0) our icons have no colours of Discord's. Changes only rax.
+cute_cave_app:
+    test rax, rax
+    jz 1f
+    mov rax, [rbp + rax]
+    mov [rip + D + 0xfc8], rax
+1:  ret
+
 // In place of `or dl, [rbp + ..]`, the last reason to make what follows the author's name; our icons are another one.
 // Changes nothing else. The message is in r12.
 cute_cave_reason:
     push rax
     push r10
+    mov rax, [rip + D + 0xfd8]
+    call cute_cave_app
     mov rax, [rip + D + 0x948]
     or dl, [rbp + rax]
     mov rax, [rip + D + 0x950]
@@ -2028,6 +2041,8 @@ cute_cave_message:
 // Puts a direct message's name into its line with the function in r11, then our icons for whom it's with.
 // What the row is made from is at a place from rbp, and starts with whether it's with one person, and who.
 cute_cave_dm:
+    mov rax, [rip + D + 0xfd0]
+    call cute_cave_app
     mov rax, [rip + D + 0x958]
     mov rax, [rbp + rax]
     mov r10, [rax + 8]
@@ -2738,6 +2753,21 @@ fn friend(pe: &Pe) -> Result<(usize, &[u8])> {
     let (a, b) = pe.function_range(f)?;
     Ok((a, pe.bytes(a, b - a).context("code")?))
 }
+/// Where the function around `at` keeps the app, from rbp: what it gives to the one that returns the theme, before `at`.
+fn app(pe: &Pe, at: usize, theme: usize) -> Result<Option<i32>> {
+    let (a, b) = pe.function_range(at)?;
+    let d = pe.bytes(a, b - a).context("code")?;
+    // mov rcx, [rbp + app]; maybe mov byte [rbp + ..], ..; mov bl, 1; call
+    let gives = Regex::new(r"(?s-u)\x48\x8b\x8d(....)(?:\xb3\x01|\xc6\x85.....|\x40?\x88[\x85-\xbd]....)*(\xe8)....\x90?")?;
+    let mut n: Vec<i32> = gives.captures_iter(d).filter(|m| { let c = a + m.get(2).unwrap().start(); c < at && calls(pe, c, c + 5).first().is_some_and(|c| c.1 == theme) }).map(|m| int(&m[1])).collect();
+    n.sort(); n.dedup();
+    let [app] = n[..] else { return Ok(None) };
+    // Nothing else may ever be there: at most one mov [rbp + app], .. and nobody gets its address.
+    let to = app.to_le_bytes();
+    let uses = |op: &dyn Fn(&[u8]) -> bool| memchr::memmem::find_iter(d, &to).filter(|i| *i > 3 && d[i - 1] & 0xc7 == 0x85 && op(&d[i - 3..i - 1])).count();
+    let (stores, addresses) = (uses(&|o| matches!(o, [0x48 | 0x4c, 0x89])), uses(&|o| o[1] == 0x8d || o[0] == 0x0f && matches!(o[1], 0x11 | 0x29) || o[1] == 0xc7));
+    Ok((app > 0 && stores <= 1 && addresses == 0).then_some(app))
+}
 /// The only match in the code.
 fn only(pe: &Pe, re: &str, what: &str) -> Result<usize> {
     let v = pe.code_matches(&Regex::new(re)?)?;
@@ -3196,6 +3226,11 @@ impl Cave {
         new.sort(); new.dedup();
         let ([new], true) = (&new[..], same == has) else { bail!("{LOOKS}: {} styles", new.len()) };
         self.functions.extend([(0xde0, theme), (0xe00, colour), (0xe08, *new), (0xe20, has)]);
+        // What puts icons next to names in messages and direct messages has no app, but the functions around that do.
+        for (with, o) in [(false, 0xfd0), (true, 0xfd8)] {
+            let Some(c) = self.calls.iter().find(|c| if with { matches!(c.with, With::Reason) } else { matches!(c.with, With::Dm) }) else { continue };
+            if let Some(app) = app(pe, c.at, theme)? { self.values.push((o, app as u64)) }
+        }
         self.values.extend([(0xde8, usual as u64), (0xdf0, usual as u64 + 4), (0xdf8, text as u64), (0xe10, place as u64), (0xe18, group as u64)]);
         Ok(())
     }
@@ -4767,9 +4802,11 @@ mod tests {
         macro_rules! f { ($x:expr) => { unsafe { std::mem::transmute::<*const (), unsafe extern "C" fn()>($x as *const ()) } } }
         let f = vec![(0x48, f!(same)), (0x50, f!(same)), (0x60, f!(nothing)), (0x70, f!(same)), (0xf0, f!(nothing)), (0x990, f!(nothing)), (0x998, f!(nothing)), (0x9a0, f!(nothing)), (0x9a8, f!(text)), (0x9b0, f!(child)), (0x9b8, f!(style)), (0x9d0, f!(nothing)), (0x9d8, f!(nothing)), (0x9e0, f!(memory)),
             (0xa70, f!(nothing)), (0xde0, f!(theme)), (0xe00, f!(colour)), (0xe08, f!(new)), (0xe20, f!(has)), (0xe68, f!(grow))];
-        let frame = [0u64, id, 0x77];
-        let mut h = Here::new(&f, &[(0x9c0, 0x27d), (0xde8, 0x10), (0xdf0, 0x14), (0xdf8, 0x88), (0xe10, 0x498), (0xe18, 0x408), (0xe28, 0xf0), (0xe30, 0x238), (0xe38, 0x130), (0xe40, 0x150), (0xe48, 0x18), (0xe50, 0x1c), (0xe58, 8), (0xe60, 16), (0xe70, 0x1e8)], &[(With::Friend, f!(all), 0)]);
-        let entry = h.entries[0];
+        let with = [1u64, id];
+        let frame = [0u64, id, 0x77, with.as_ptr() as u64];
+        let f = [f, vec![(0x58, f!(same)), (0x68, f!(same)), (0x78, f!(same))]].concat();
+        let mut h = Here::new(&f, &[(0x958, 24), (0x9c0, 0x27d), (0xde8, 0x10), (0xdf0, 0x14), (0xdf8, 0x88), (0xe10, 0x498), (0xe18, 0x408), (0xe28, 0xf0), (0xe30, 0x238), (0xe38, 0x130), (0xe40, 0x150), (0xe48, 0x18), (0xe50, 0x1c), (0xe58, 8), (0xe60, 16), (0xe70, 0x1e8)], &[(With::Friend, f!(all), 0), (With::Dm, f!(same), 0)]);
+        let (entry, dm) = (h.entries[0], h.entries.remove(1));
         h.with_rbx(entry, frame.as_ptr() as u64);
         for i in 0..64 { t().colours[i] = i as u32 * 0x100 }
         let had = [[1u64, 1, 1, 1], [2, 2, 2, 2]];
@@ -4809,6 +4846,15 @@ mod tests {
         h.run(2, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0x66, 0x99, 0, 0, 0]);
         assert!(t().app == 0x99 && t().style[0x88] == 1 && t().style[0x1ec..0x1f0] == [0; 4] && t().has[0x498..0x4a0] != [0; 8] && t().has[0x408..0x428] == [0; 32]);
         assert!(unsafe { std::ptr::read_volatile(&out[0]) } == 0xb0b);
+        // Next to a name in direct messages: without the app nobody asks for a theme, and then with that of the row's function.
+        h.with_rbx(dm, frame.as_ptr() as u64);
+        for app in [0, 0x77] {
+            if app != 0 { h.put(0xfd0, &[16]) }
+            (t().style, t().has, t().app, t().boxes) = ([0; 0x280], [0; 0x500], 0, 0);
+            h.icons(id, &[(290, DMS, 16, 0x45a3_6601), (291, DMS, 16, VOICE)]);
+            assert_eq!(h.run(3, [0x1111, 0x2222, 0x3333, 0, 0, 0, 0, 0]).0, 0x1111);
+            assert!(t().app == app && t().boxes == 2 && (t().style[0x88] == 1) == (app != 0));
+        }
     }
 
     #[test]
@@ -5007,6 +5053,7 @@ mod tests {
         for x in &c.calls[c.calls.len() - 3..] { println!("picture of a direct message {:x} -> {:x} {}", x.at, x.to, x.place) }
         c.panel(&pe).unwrap();
         c.colours(&pe).unwrap();
+        assert_eq!(c.values.iter().filter(|v| matches!(v.0, 0xfd0 | 0xfd8)).count(), 2);
         c.friends(&pe).unwrap();
         c.openings(&pe).unwrap();
         c.chats(&pe).unwrap();
