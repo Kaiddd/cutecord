@@ -2,6 +2,7 @@
 mod author;
 mod cave;
 mod codec;
+mod copyfile;
 mod install;
 mod launch;
 mod logged;
@@ -101,12 +102,12 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, cave: Option<cave::Cave>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
-    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
+    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     safe::starting(exe);
     let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
-    let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {} {} {}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)), s.plugins, s.at_start(), reacted::wanted(), safe::allowed());
+    let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {} {}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)), s.plugins, s.at_start(), safe::allowed());
     let file = settings::dir().join("found.json");
     if let Some(f) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Found>(&b).ok()) { if f.key == key { return Ok(f) } }
     let (patches, section, room, cave, mut report) = patches(exe, s, sandbox)?;
@@ -119,14 +120,15 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     });
     let favorites = hook(s.plugins.favorite_emoji_first, "FavoriteEmojiFirst", favorites::find);
     let voice = hook(s.plugins.voice_download, "VoiceDownload", voice::find);
-    let reacted = hook(s.plugins.who_reacted && reacted::wanted(), "WhoReacted", reacted::find);
     // Not seen working for long yet: off after a crash.
     let mut new = |on: bool, name: &str, find| hook(on, name, if safe::allowed() { find } else { |_| bail!(safe::WHY) });
+    let reacted = new(s.plugins.who_reacted, "WhoReacted", reacted::find);
     let logged = new(s.red_deletes(), "MessageLogger", logged::find);
     let colors = new(s.plugins.role_color_everywhere, "RoleColorEverywhere", colors::find);
     let author = new(s.plugins.show_me_your_name, "ShowMeYourName", author::find);
+    let copy = new(s.plugins.copy_file_contents, "CopyFileContents", copyfile::find);
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
-    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, colors, author, video };
+    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, colors, author, copy, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -152,12 +154,13 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             std::thread::sleep(Duration::from_secs(1));
         }
     });
+    *app.root.write().unwrap() = root.clone();
 
     // KeepCurrentChannel: opens Discord with a link to the last channel, unless it was opened for something else.
     let last = |args: &mut Vec<OsString>| {
         if !args.is_empty() || !app.s().plugins.keep_current_channel { return }
         let Ok(t) = std::fs::read_to_string(settings::dir().join("last-channel")) else { return };
-        if let [g, c] = t.split(' ').collect::<Vec<_>>()[..] { args.extend(["--url", "--", &format!("discord://-/channels/{g}/{c}")].map(OsString::from)) }
+        if let [g, c] = t.split(' ').collect::<Vec<_>>()[..] { args.extend(proxy::channel_link(g, c)) }
     };
     last(&mut args);
     loop {
@@ -175,6 +178,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             app.voice.store(hook(f.voice.take(), voice::ROOM)?.unwrap_or(0), Ordering::Relaxed);
             *app.reacted.lock().unwrap() = reacted::Shown::new(hook(f.reacted.take(), reacted::ROOM)?.unwrap_or(0));
             reacted::listen(&app, p.pid);
+            *app.copied.lock().unwrap() = copyfile::Copied::new(hook(f.copy.take(), copyfile::ROOM)?.unwrap_or(0));
             let mut marks = logged::Marks::new(hook(f.logged.take(), logged::ROOM)?.unwrap_or(0), p.pid);
             marks.style(&s);
             { let st = app.st(); marks.add(st.deleted.keys().filter(|i| !st.plain.contains(*i))); }
@@ -231,6 +235,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         if win::claimed(other) { return Ok(()) }
         win::kill(other);
         std::thread::sleep(Duration::from_millis(800));
+        last(&mut args);
     }
 }
 
@@ -247,7 +252,7 @@ fn main() {
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
             match video_module(&e) { Ok((n, p)) => println!("  video decoders: {} in {n}", p.len()), Err(e) => println!("  {e:#}") }
-            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find)] {
+            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find), ("CopyFileContents", copyfile::find)] {
                 match scan::Pe::open(&e).and_then(|pe| find(&pe)) { Ok(x) => println!("  {name}: {}", x.changes()), Err(e) => println!("  {e:#}") }
             }
             println!("  rollout experiments: {}", scan::Pe::open(&e)?.rollout_experiments().unwrap_or_default().join(", "));
@@ -268,5 +273,32 @@ fn main() {
         eprintln!("{e:#}");
         if std::env::var_os("CUTECORD_SANDBOX").is_none() { win::error(&format!("{e:#}")) }
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Needs a real client: `CUTECORD_TEST_EXE=...\Discord.exe cargo test`.
+    #[test]
+    fn nothing_is_changed_twice() {
+        let Some(exe) = std::env::var_os("CUTECORD_TEST_EXE").map(PathBuf::from) else { return };
+        let mut s = settings::Settings { delete_style: "text".into(), ..Default::default() };
+        for p in settings::PLUGINS { s.plugins.set(p.id, true); }
+        let (patches, section, room, cave, report) = patches(&exe, &s, false).unwrap();
+        assert!(report.iter().all(|r| r.1.is_ok()));
+        let pe = scan::Pe::open(&exe).unwrap();
+        let (base, to) = (pe.base, pe.base + 0x3000_0000);
+        let mut all: Vec<(usize, usize, &str)> = patches.iter().map(|p| (p.rva, p.old.len(), "patches")).collect();
+        let mut add = |name, p: Vec<scan::Patch>| all.extend(p.iter().map(|p| (p.rva, p.old.len(), name)));
+        add("section", section.unwrap().place(base, to).unwrap().1);
+        add("room", room.unwrap().place(base, to, (100., 100.)).unwrap().1);
+        add("cave", cave.unwrap().place(base, to).unwrap().1);
+        for (name, find) in [("favorites", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("voice", voice::find), ("reacted", reacted::find), ("logged", logged::find), ("colors", colors::find), ("author", author::find), ("copy", copyfile::find)] {
+            add(name, find(&pe).unwrap().place(base, to).unwrap().1);
+        }
+        all.sort_unstable();
+        for w in all.windows(2) { assert!(w[0].0 + w[0].1 <= w[1].0, "{:x?} and {:x?}", w[0], w[1]) }
+        assert!(all.len() > 100);
     }
 }

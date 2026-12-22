@@ -22,7 +22,7 @@ macro_rules! plugins {
 plugins! {
     call_timer "CallTimer" ["Voice", "Utility"] true "Adds a timer to vcs";
     color_sighted "ColorSighted" ["Appearance", "Accessibility"] true restart "Removes the colorblind-friendly icons from statuses, just like 2015-2017 Discord";
-    copy_file_contents "CopyFileContents" ["Utility"] true "Copy the contents of text file attachments from the message menu";
+    copy_file_contents "CopyFileContents" ["Utility"] true restart "Adds a button to text file attachments to copy their contents";
     copy_user_urls "CopyUserURLs" ["Utility", "Friends"] true "Adds a 'Copy User URL' option to the user context menu.";
     disable_call_idle "DisableCallIdle" ["Voice", "Utility"] true restart "Disables automatically getting kicked from a DM voice call after 3 minutes and being moved to an AFK voice channel.";
     disable_hardware_acceleration "DisableHardwareAcceleration" ["Client"] false restart "Decode videos and screenshares on the CPU. Discord removed this setting in its native client.";
@@ -32,7 +32,7 @@ plugins! {
     favorite_emoji_first "FavoriteEmojiFirst" ["Emotes", "Customisation"] true restart "Puts your favorite emoji first in the emoji autocomplete.";
     fix_images_quality "FixImagesQuality" ["Media", "Appearance"] true "Improves quality of images by loading them at their original resolution";
     force_owner_crown "ForceOwnerCrown" ["Roles", "Appearance", "Servers"] true restart "Force the owner crown next to usernames even if the server is large.";
-    keep_current_channel "KeepCurrentChannel" ["Utility", "Organisation"] true "Attempt to navigate to the channel you were in before loading Discord.";
+    keep_current_channel "KeepCurrentChannel" ["Utility", "Organisation"] true "Attempt to navigate to the channel you were in before switching accounts or loading Discord.";
     loading_quotes "LoadingQuotes" ["Appearance", "Fun", "Customisation"] true restart "Replace Discords loading quotes with cuter ones";
     member_count "MemberCount" ["Servers", "Utility"] true "Shows the number of online members, total members, and users in voice channels on the server — in the member list.";
     message_click_actions "MessageClickActions" ["Chat", "Shortcuts"] true "Hold Backspace and click to delete, double click to edit/reply";
@@ -56,9 +56,9 @@ plugins! {
     user_voice_show "UserVoiceShow" ["Voice", "Appearance", "Friends"] true "Shows an indicator when a user is in a Voice Channel";
     valid_reply "ValidReply" ["Chat", "Utility"] true "Fixes \"Message could not be loaded\" on replies";
     valid_user "ValidUser" ["Chat", "Utility"] true "Fix mentions for unknown users showing up as '@unknown-user'";
-    view_icons "ViewIcons" ["Media", "Servers", "Appearance"] true "Adds View Avatar/Banner/Avatar Decoration to the user context menu.";
+    view_icons "ViewIcons" ["Media", "Servers", "Appearance"] true "Adds View Avatar/Server Avatar/Banner/Avatar Decoration to the user context menu.";
     view_raw "ViewRaw" ["Chat", "Developers"] true "Copy and view the raw content/data of any message or user";
-    voice_download "VoiceDownload" ["Voice", "Media"] true "Adds a download to voice messages.";
+    voice_download "VoiceDownload" ["Voice", "Media"] true restart "Adds a download to voice messages.";
     voice_messages "VoiceMessages" ["Voice"] true restart "Allows you to send voice messages like on mobile. To do so, click the plus button next to the message box and click Record Voice Message";
     volume_booster "VolumeBooster" ["Voice", "Utility"] true restart "Allows you to set the user and stream volume above the default maximum";
     who_reacted "WhoReacted" ["Reactions", "Chat", "Appearance"] true "Shows the users who reacted to a message";
@@ -141,6 +141,9 @@ pub const OPTIONS: &[Opt] = &[
     opt("raw_strip", "view_raw", "Strip Sensitive Data", Kind::Switch, "Remove sensitive data from the raw data, such as your email and phone number."),
     opt("icon_format", "view_icons", "Format", Kind::Choice(&[("webp", "webp"), ("png", "png"), ("jpg", "jpg")]), "Choose the image format to use for non-animated images. Animated images will always use .webp"),
     opt("volume_multiplier", "volume_booster", "Volume Multiplier", Kind::Choice(&[("1.0", "1"), ("1.5", "1.5"), ("2.0", "2"), ("2.5", "2.5"), ("3.0", "3"), ("3.5", "3.5"), ("4.0", "4"), ("4.5", "4.5"), ("5.0", "5")]), "How far above the default maximum of 200% volumes can go"),
+    opt("reaction_limit", "who_reacted", "Reaction Limit", Kind::Choice(&[("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8"), ("9", "9"), ("10", "10")]), "Only show for messages with at most this many reactions"),
+    opt("reactor_limit", "who_reacted", "Reactor Limit", Kind::Text, "Only show for reactions with at most this many users who reacted (0 to always show)"),
+    opt("who_reacted_not_read_only", "who_reacted", "Disable Read Only Channels", Kind::Switch, "Disable showing for messages sent in channels that you cannot send messages, such as announcement channels"),
     opt("icon_size", "view_icons", "Image Size", Kind::Choice(&[("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024"), ("2048", "2048"), ("4096", "4096")]), "The image size to use"),
 ];
 
@@ -213,7 +216,7 @@ pub struct Settings {
     pub raw_strip: bool,
     pub icon_format: String,
     pub icon_size: u32,
-    /// WhoReacted's, for the avatars in reactions. Not on the settings page while those are off.
+    /// WhoReacted's, for the avatars in reactions.
     pub reaction_limit: u32,
     pub reactor_limit: u32,
     pub who_reacted_not_read_only: bool,

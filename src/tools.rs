@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::{sync::{atomic::Ordering, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Do { Raw, CopyFile, WhoReacted, SaveVoice, Edit, Highlight, Forget, CopyUrl, Avatar, Decoration, Banner, ServerInfo }
+pub enum Do { Raw, CopyFile, WhoReacted, SaveVoice, Edit, Highlight, Forget, CopyUrl, Avatar, ServerAvatar, Decoration, Banner, ServerInfo }
 
 impl Do {
     /// Icon and name. Only message menus have icons in Discord.
@@ -23,6 +23,7 @@ impl Do {
             Do::Forget => ("\u{E81C}", "Clear Message History"),
             Do::CopyUrl => ("\u{E71B}", "Copy User URL"),
             Do::Avatar => ("\u{E91B}", "View Avatar"),
+            Do::ServerAvatar => ("\u{E91B}", "View Server Avatar"),
             Do::Decoration => ("\u{E91B}", "View Avatar Decoration"),
             Do::Banner => ("\u{E91B}", "View Banner"),
             Do::ServerInfo => ("\u{E946}", "Server Info"),
@@ -128,7 +129,7 @@ pub fn most(s: &crate::settings::Settings) -> usize {
     let n = |l: &[(bool, usize)]| l.iter().filter(|e| e.0).map(|e| e.1).sum::<usize>();
     // A message has text or a voice message, hardly ever a file of each.
     let message = n(&[(p.copy_file_contents || p.voice_download, 1), (p.who_reacted, 1), (p.view_raw, 1), (p.edit_messages, 1), (p.message_logger, 1), (s.red_deletes(), 1)]);
-    let user = n(&[(p.view_icons, 3), (p.copy_user_urls, 1), (p.view_raw, 1)]);
+    let user = n(&[(p.view_icons, 4), (p.copy_user_urls, 1), (p.view_raw, 1)]);
     message.max(user).max(n(&[(p.server_info, 1), (p.view_icons, 2), (p.view_raw, 1)]))
 }
 
@@ -145,7 +146,7 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
         }
         Target::User(id) => {
             let u = st.users.get(id);
-            vec![(p.view_icons && u.is_some_and(|u| u.avatar.is_some()), Do::Avatar), (p.view_icons, Do::Banner), (p.view_icons && u.is_some_and(|u| u.decoration.is_some()), Do::Decoration), (p.copy_user_urls, Do::CopyUrl), (p.view_raw, Do::Raw)]
+            vec![(p.view_icons && u.is_some_and(|u| u.avatar.is_some()), Do::Avatar), (p.view_icons && st.server_avatar(id).is_some(), Do::ServerAvatar), (p.view_icons, Do::Banner), (p.view_icons && u.is_some_and(|u| u.decoration.is_some()), Do::Decoration), (p.copy_user_urls, Do::CopyUrl), (p.view_raw, Do::Raw)]
         }
         Target::Guild(id) => {
             let Some(g) = st.guilds.get(id) else { return vec![] };
@@ -170,6 +171,7 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
         (Do::Raw, Target::Guild(id)) => match app.lookup_json(&format!("/guilds/{id}?with_counts=true")).await { Some(g) => raw(g, "Guild", None, &app.s()), None => say("Discord didn't return this server") },
         (Do::CopyUrl, Target::User(id)) => { crate::win::copy(&format!("<https://discord.com/users/{id}>")); Show::Toast("Copied user URL to clipboard!".into()) }
         (Do::Avatar, Target::User(id)) => { let h = app.st().users.get(id).and_then(|u| u.avatar.clone()); image(app, h.map(|h| ("avatars", id.clone(), h))).await }
+        (Do::ServerAvatar, Target::User(id)) => { let h = app.st().server_avatar(id); image(app, h.map(|(g, h)| ("guilds", format!("{g}/users/{id}/avatars"), h))).await }
         (Do::Decoration, Target::User(id)) => { let h = app.st().users.get(id).and_then(|u| u.decoration.clone()); image(app, h.map(|h| ("avatar-decoration-presets", String::new(), h))).await }
         (Do::Banner, Target::User(id)) => match profile(app, id).await.as_ref().map(|p| p.get("user").and_then(|u| u.s("banner"))) {
             Some(Some(h)) => image(app, Some(("banners", id.clone(), h.into()))).await,
@@ -197,7 +199,7 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
     }
 }
 
-fn told(r: Result<String, String>) -> Show { match r { Ok(t) => Show::Toast(t), Err(t) => Show::Sorry(t) } }
+pub fn told(r: Result<String, String>) -> Show { match r { Ok(t) => Show::Toast(t), Err(t) => Show::Sorry(t) } }
 
 async fn profile(app: &App, id: &str) -> Option<Value> {
     match app.lookup_json(&format!("/users/{id}/profile?with_mutual_guilds=false")).await { Some(p) => Some(p), None => app.lookup_json(&format!("/users/{id}")).await }
@@ -267,11 +269,13 @@ async fn fetch_attachment(app: &App, a: &Value, max: u64) -> Option<Bytes> {
 }
 
 async fn copy_file(app: &App, m: &Value) -> Result<String, String> {
-    let a = text_file(m).ok_or("This message has no text file")?;
+    copy_attachment(app, text_file(m).ok_or("This message has no text file")?).await
+}
+pub async fn copy_attachment(app: &App, a: &Value) -> Result<String, String> {
     if a["size"].as_u64() > Some(5 << 20) { return Err("Files over 5 MB aren't copied".into()) }
     let b = fetch_attachment(app, a, 5 << 20).await.ok_or("Couldn't download the file")?;
     crate::win::copy(std::str::from_utf8(&b).map_err(|_| "This isn't a text file")?);
-    Ok("Copied file contents to clipboard!".into())
+    Ok("Copied to clipboard!".into())
 }
 
 /// The download button of a voice message was pressed. `shown`: what its player shows.
@@ -382,6 +386,17 @@ mod tests {
         // Two servers with one name can't be told apart.
         st.guilds.insert("8".into(), Guild { name: "Home".into(), ..Default::default() });
         assert_eq!(target(Of::Guild, &list, (30, 110), &st), None);
+    }
+    #[test]
+    fn avatars_of_one_server() {
+        let (mut st, s) = (State { screen: "9".into(), ..Default::default() }, Settings::default());
+        let mut member = |st: &mut State, g: &str, a: Value| crate::plugins::rewrite(&mut json!({ "guild_id": g, "members": [{ "user": { "id": "2", "username": "bob", "avatar": "x" }, "avatar": a, "roles": [] }] }), &s, st, None);
+        member(&mut st, "8", "other".into());
+        assert_eq!(st.server_avatar("2"), None);
+        member(&mut st, "9", "a_1".into());
+        assert_eq!(st.server_avatar("2"), Some(("9".into(), "a_1".into())));
+        member(&mut st, "9", Value::Null);
+        assert_eq!(st.server_avatar("2"), None);
     }
     #[test]
     fn reactions_are_counted() {
