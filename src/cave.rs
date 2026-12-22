@@ -36,8 +36,8 @@ const SLOTS: usize = TABLE + ROWS * ROW;
 const TEXTS: usize = 1 << 12;
 const HALF: usize = 1 << 19;
 const LEN: usize = SLOTS + TEXTS * 4 + HALF * 2;
-/// The texts of the platforms' icons, in the order of `shapes::PLATFORMS`, are the first ones.
-const PLATFORMS: [&str; 5] = ["Desktop", "Web", "Mobile", "Embedded (Console or Game)", "VR"];
+/// The first texts: those of the platforms' icons, in the order of `shapes::PLATFORMS`, and that of a hidden channel.
+const FIXED: [&str; 6] = ["Desktop", "Web", "Mobile", "Embedded (Console or Game)", "VR", "Hidden Channel"];
 /// The thread message of a click on somebody's voice channel, with who.
 pub const CLICK: u32 = 0x8000 + 63;
 
@@ -66,8 +66,10 @@ pub const PLAIN: u32 = u32::MAX;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Icon { pub name: &'static str, pub places: u8, pub size: u8, pub color: u32 }
 /// The lowest byte of an icon's colour in the table says what it shows when it's pointed at: the text of a platform
-/// (from 1), or that of the row (this one), which goes to the voice channel when it's clicked. 0xff is nothing.
-const VOICE: u32 = 6;
+/// (from 1), that the channel is hidden, with the mouse as something that does nothing, or that of the row (`VOICE`),
+/// which goes to the voice channel when it's clicked. 0xff is nothing.
+const HIDDEN: u32 = 6;
+const VOICE: u32 = 7;
 
 // The data page: +0 push (its first bytes, then on to the rest), +10 id, +18 the name's box, +20 the line it's in, +28 where this is.
 // Discord's functions, with the address for the result first: +30 new typing dots(name, length, colour), +38 dots to child(dots, source),
@@ -206,8 +208,9 @@ cute_cave_find:
 // The colour of the icon at rbx for Discord in ecx, 0 for that of the text around it, and in ax whether it has its own.
 .macro color
     mov ecx, [rbx + 4]
-    cmp cl, 6
-    jne 7f
+    lea eax, [rcx - 6]
+    cmp al, 1
+    ja 7f
     xor ecx, ecx
 7:  test ecx, ecx
     jz 7f
@@ -237,7 +240,7 @@ cute_cave_icons:
     jz 2f
     movzx eax, byte ptr [rbx + 4]
     dec eax
-    cmp eax, 6
+    cmp eax, 7
     jae 5f
     cmp qword ptr [rip + D + 0x9d0], 0
     jne 6f
@@ -503,7 +506,7 @@ cute_cave_tip:
     call cute_cave_id
     // The text: how long it is, and then the text itself.
     mov eax, edi
-    cmp edi, 6
+    cmp edi, 7
     jne 1f
     mov eax, [rsi + 16]
 1:  and eax, 0xfff
@@ -516,10 +519,14 @@ cute_cave_tip:
     add rdx, 4
     call cute_cave_says
 2:  cmp edi, 6
-    jne 3f
+    jb 3f
     mov rcx, r12
     call [rip + D + 0x9b8]
     mov rcx, [rip + D + 0x9c0]
+    // "OperationNotAllowed" and "PointingHand" in the list of the mouse's looks.
+    mov byte ptr [rax + rcx], 17
+    cmp edi, 6
+    je 3f
     mov byte ptr [rax + rcx], 5
     call [rip + D + 0x9d8]
     mov ecx, 0x18
@@ -1142,7 +1149,7 @@ cute_cave_fill:
     jz 2f
     movzx eax, byte ptr [rdi + 4]
     dec eax
-    cmp eax, 6
+    cmp eax, 7
     jae 5f
     cmp qword ptr [rip + D + 0x990], 0
     je 5f
@@ -2212,6 +2219,7 @@ impl Cave {
 /// An icon's colour as it is in the table, with what it does.
 fn look(x: &Icon) -> u32 {
     let does = shapes::PLATFORMS.iter().position(|p| p.0 == x.name).map_or(0xff, |i| i as u32 + 1);
+    if x.name == "EyeSlash" { return HIDDEN }
     if x.color != PLAIN { x.color << 8 | does } else if x.places & (MEMBERS | DMS | MESSAGES | PROFILE) != 0 { VOICE } else { 0 }
 }
 
@@ -2242,7 +2250,7 @@ impl Texts {
     }
     fn set(&mut self, id: u64, text: &str) -> Vec<(usize, Vec<u8>)> { self.put_in(id, text.into()) }
     fn put_in(&mut self, id: u64, text: Vec<u8>) -> Vec<(usize, Vec<u8>)> {
-        let next = PLATFORMS.len() + 1 + self.all.len();
+        let next = FIXED.len() + 1 + self.all.len();
         if self.all.get(&id).map_or(text.is_empty() || next >= TEXTS, |x| x.1 == text) { return vec![] }
         let x = self.all.entry(id).or_insert((next, vec![]));
         x.1 = text.clone();
@@ -2251,7 +2259,7 @@ impl Texts {
     }
     /// Everything, into the half that's next.
     fn start(&mut self) -> Vec<(usize, Vec<u8>)> {
-        let all: Vec<_> = PLATFORMS.iter().enumerate().map(|(i, t)| (i + 1, t.as_bytes().to_vec())).chain(self.all.values().cloned()).collect();
+        let all: Vec<_> = FIXED.iter().enumerate().map(|(i, t)| (i + 1, t.as_bytes().to_vec())).chain(self.all.values().cloned()).collect();
         all.into_iter().flat_map(|(i, t)| self.put(i, &t).unwrap_or_else(|| vec![(i * 4, vec![0; 4])])).collect()
     }
 }
@@ -2669,25 +2677,26 @@ mod tests {
         let who = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).collect::<Vec<_>>();
         let said = |c: &[u64; 8]| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() };
         let room = || unsafe { std::ptr::read_volatile(&raw const cave_test_bytes) };
-        for (does, text) in [(3u64, "Mobile"), (VOICE as u64, "In Voice Chat")] {
+        for (does, text) in [(3u64, "Mobile"), (HIDDEN as u64, "Hidden Channel"), (VOICE as u64, "In Voice Chat")] {
             h.icons(id, &[(290, PROFILE, 16, 0x1234_5600 | does as u32)]);
-            h.put(TABLE - CODE + (id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize * ROW + ROW - 8, &[6 << 32]);
+            h.put(TABLE - CODE + (id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize * ROW + ROW - 8, &[7 << 32]);
             // On a profile: a child that draws itself, with notes that say whose it is and that they aren't to be kept.
             let (_, l) = h.run(1, [0x1111, 0x2222, 0, 0, 0, 0, 0, 0]);
             assert_eq!(who(&l), [1, 1, 1, 1, 1, 1, 9, 1, 10, 2, 7, 9]);
             let notes = room();
-            assert!(l[8][1..3] == [0x30, 8] && notes[..2] == [1, 2] && notes[2] >> 32 == 0x1234_5600 | does && notes[3..5] == [id, 6]);
+            assert!(l[8][1..3] == [0x30, 8] && notes[..2] == [1, 2] && notes[2] >> 32 == 0x1234_5600 | does && notes[3..5] == [id, 7]);
             // Drawn: the icon in a box with an id and a tooltip, which can be clicked if it's a voice channel.
             let notes = notes[2..6].to_vec();
             let mut out = [u64::MAX; 5];
             let (r, l) = h.run(2, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0, 0, 0, 0, 0]);
-            assert_eq!(who(&l), if does == 3 { vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 6] } else { vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 10, 1, 10, 5, 6] });
+            assert_eq!(who(&l), if does == 3 { vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 6] } else if does == 6 { vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 10, 6] } else { vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 10, 1, 10, 5, 6] });
             assert!(r == out.as_ptr() as u64 && unsafe { std::ptr::read_volatile(&out[4]) } as u8 == 0 && said(&l[6]) == text && l[7][5] >> 32 == 11f32.to_bits() as u64);
-            if does != 3 { assert!(l[11][1..3] == [0x18, 8] && room()[..3] == [1, 1, id] && room()[9] as u8 == 5) }
+            if does == 6 { assert_eq!(room()[9] as u8, 17) }
+            if does == 7 { assert!(l[11][1..3] == [0x18, 8] && room()[..3] == [1, 1, id] && room()[9] as u8 == 5) }
         }
         // Without a text there's no tooltip.
         say(&h, t.set(77, ""));
-        let notes = [290 | 6 << 32, id, 6, 1];
+        let notes = [290 | 7 << 32, id, 7, 1];
         let mut out = [0u64; 5];
         assert_eq!(who(&h.run(2, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0, 0, 0, 0, 0]).1), [1, 8, 1, 1, 7, 2, 10, 1, 10, 5, 6]);
         // A click tells the thread that listens, if there's one.
@@ -2832,21 +2841,21 @@ mod tests {
         let mut put = |w: Vec<(usize, Vec<u8>)>| { let at: Vec<usize> = w.iter().map(|x| x.0).collect(); for (a, b) in w { m[a..][..b.len()].copy_from_slice(&b) } (m.clone(), at) };
         let read = |m: &[u8], i: usize| { let n = |a: usize| u32::from_le_bytes(m[a..][..4].try_into().unwrap()) as usize; let a = n(i * 4); if a == 0 { String::new() } else { String::from_utf8(m[a + 4..][..n(a)].into()).unwrap() } };
         let (now, _) = put(t.start());
-        assert_eq!((1..=5).map(|i| read(&now, i)).collect::<Vec<_>>(), PLATFORMS);
+        assert_eq!((1..=6).map(|i| read(&now, i)).collect::<Vec<_>>(), FIXED);
         assert!(put(t.set(1, "")).1.is_empty());
-        assert_eq!((read(&put(t.set(1, "one")).0, 6), read(&put(t.set(2, "two")).0, 7)), ("one".into(), "two".into()));
+        assert_eq!((read(&put(t.set(1, "one")).0, 7), read(&put(t.set(2, "two")).0, 8)), ("one".into(), "two".into()));
         // The same again is nothing to do; another one goes somewhere else.
         assert!(put(t.set(1, "one")).1.is_empty());
         let (mut last, long) = (0, "x".repeat(5000));
         for i in 0..300 {
             let (m, at) = put(t.set(1, &format!("{i}{long}")));
-            assert!(read(&m, 6) == format!("{i}{long}") && read(&m, 7) == "two" && read(&m, 5) == "VR" && at[0] != last);
+            assert!(read(&m, 7) == format!("{i}{long}") && read(&m, 8) == "two" && read(&m, 5) == "VR" && at[0] != last);
             last = at[0];
         }
-        assert_eq!(read(&put(t.set(1, "")).0, 6), "");
+        assert_eq!(read(&put(t.set(1, "")).0, 7), "");
         // What an icon does.
         let x = |name, places, color| look(&Icon { name, places, size: 16, color });
-        assert_eq!((x("VoiceNormal", DMS, PLAIN), x("VoiceNormal", END, PLAIN), x("Crown", DMS, 0xff)), (VOICE, 0, 0xffff));
+        assert_eq!((x("VoiceNormal", DMS, PLAIN), x("VoiceNormal", END, PLAIN), x("Crown", DMS, 0xff), x("EyeSlash", END, PLAIN)), (VOICE, 0, 0xffff, HIDDEN));
         for (i, p) in shapes::PLATFORMS.iter().enumerate() { assert_eq!(x(p.0, MEMBERS, 0x45a366), 0x45a3_6600 | (i as u32 + 1)) }
     }
 
