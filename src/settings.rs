@@ -35,7 +35,7 @@ plugins! {
     loading_quotes "LoadingQuotes" ["Appearance", "Fun", "Customisation"] true restart "Replace Discords loading quotes with cuter ones";
     member_count "MemberCount" ["Servers", "Utility"] true "Shows the number of online members, total members, and users in voice channels on the server — in the member list.";
     message_click_actions "MessageClickActions" ["Chat", "Shortcuts"] true "Hold Backspace and click to delete, double click to edit/reply";
-    message_logger "MessageLogger" ["Chat", "Utility"] true "Temporarily logs deleted and edited messages.";
+    message_logger "MessageLogger" ["Chat", "Utility"] true restart "Temporarily logs deleted and edited messages.";
     no_onboarding_delay "NoOnboardingDelay" ["Utility", "Servers"] true restart "Skips the slow and annoying onboarding delay";
     no_reply_mention "NoReplyMention" ["Chat", "Notifications"] true "Disables reply pings by default";
     no_track "NoTrack" ["Privacy"] true restart "Disable Discord's tracking (analytics), metrics and crash reports";
@@ -92,8 +92,10 @@ pub const OPTIONS: &[Opt] = &[
     opt("click_to_delete", "message_click_actions", "Enable Delete On Click", Kind::Switch, "Enable delete on click while holding backspace"),
     opt("click_to_edit", "message_click_actions", "Enable Double Click To Edit", Kind::Switch, "Enable double click to edit"),
     opt("click_to_reply", "message_click_actions", "Enable Double Click To Reply", Kind::Switch, "Enable double click to reply"),
+    opt("delete_style", "message_logger", "Delete Style", Kind::Choice(&[("text", "Red text"), ("overlay", "Red overlay")]), "The style of deleted messages"),
     opt("log_deletes", "message_logger", "Log Deletes", Kind::Switch, "Whether to log deleted messages"),
     opt("log_edits", "message_logger", "Log Edits", Kind::Switch, "Whether to log edited messages"),
+    opt("inline_edits", "message_logger", "Inline Edits", Kind::Switch, "Whether to display edit history as part of message content"),
     opt("logger_ignore_bots", "message_logger", "Ignore Bots", Kind::Switch, "Whether to ignore messages by bots"),
     opt("logger_ignore_self", "message_logger", "Ignore Self", Kind::Switch, "Whether to ignore messages by yourself"),
     opt("logger_ignore_users", "message_logger", "Ignore Users", Kind::Ids, "Comma-separated list of user IDs to ignore"),
@@ -128,8 +130,10 @@ pub struct Settings {
     pub typing_by_blocked_users: bool,
     pub original_images_in_chat: bool,
     pub voice_activity: bool,
+    pub delete_style: String,
     pub log_deletes: bool,
     pub log_edits: bool,
+    pub inline_edits: bool,
     pub logger_ignore_bots: bool,
     pub logger_ignore_self: bool,
     pub logger_ignore_users: Vec<String>,
@@ -159,7 +163,7 @@ impl Default for Settings {
             "counting sheep, then hugging them", "putting tiny hats on the packets", "nyaa~ almost there", "brewing something cozy",
             "drink some water, okay?", "finding the comfiest socks", "sending a cat to fetch your DMs", "stay cute, it's nearly done"];
         Self {
-            plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, log_deletes: true, log_edits: true, logger_ignore_bots: false, logger_ignore_self: false,
+            plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, delete_style: "text".into(), log_deletes: true, log_edits: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
             channel_filter: "all".into(), show_mode: "lock".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, fake_nitro_emojis: true, fake_nitro_stickers: true,
@@ -269,7 +273,7 @@ mod tests {
     #[test]
     fn restart_only_when_it_matters() {
         let (a, mut b) = (Settings::default(), Settings::default());
-        b.plugins.message_logger = false;
+        b.plugins.valid_user = false;
         assert!(!b.needs_restart(&a));
         b.plugins.volume_booster = false;
         assert!(b.needs_restart(&a));

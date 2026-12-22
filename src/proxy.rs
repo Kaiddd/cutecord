@@ -1,6 +1,6 @@
 //! The loopback proxy between Discord and discord.com. Addresses carry a random key, so nothing else
 //! on this PC can use it. If anything here can't handle some traffic, that traffic passes unchanged.
-use crate::{codec::Codec, favorites, launch, reacted, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
+use crate::{codec::Codec, favorites, launch, logged, reacted, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, state::*, volume};
 use anyhow::Result;
 use axum::{body::Body, extract::{ws::{self, WebSocket}, FromRequestParts, Request, State as Ax, WebSocketUpgrade}, http::{header, HeaderMap, Method, StatusCode}, response::{IntoResponse, Response}, Router};
 use bytes::Bytes;
@@ -38,6 +38,8 @@ pub struct App {
     pub voice: AtomicUsize,
     /// WhoReacted: what's in the memory shared with Discord.
     pub reacted: Mutex<reacted::Shown>,
+    /// MessageLogger: the deleted messages Discord draws in red.
+    pub logged: Mutex<logged::Marks>,
     /// Discord's own font files, from the installed client.
     pub fonts: RwLock<Vec<Vec<u8>>>,
     /// The icons next to names, in Discord's memory.
@@ -59,7 +61,7 @@ impl App {
         Ok(Arc::new(Self {
             up: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), fonts: Default::default(), icons: Default::default(),
+            report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             key: (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect(),
             // Only for testing against a mock server.
@@ -514,8 +516,10 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "SESSIONS_REPLACE" => people::sessions(d.as_array().map_or(&[], |a| a), st),
             "TYPING_START" => channels::typing_start(d, st),
             "MESSAGE_CREATE" => if let (Some(c), Some(u)) = (d.s("channel_id"), d["author"].s("id")) { channels::typing_stop(c, u, st) },
-            "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" if s.plugins.message_logger => {
+            "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" if s.plugins.message_logger && app.logged.lock().unwrap().on() => {
                 let (keep, gone) = messages::deleted(d, s, st);
+                // Before Discord draws them again.
+                app.logged.lock().unwrap().add(keep.iter().filter_map(|m| match &m["id"] { Value::String(i) => Some(i), _ => None }));
                 let seq = v["s"].clone();
                 let mut out: Vec<Value> = keep.into_iter().map(|mut m| { rewrite(&mut m, s, st, None); json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }) }).collect();
                 if !gone.is_empty() {
@@ -569,8 +573,11 @@ mod tests {
         assert_eq!(app.st().premium, 0);
         let m = json!({ "id": "9", "channel_id": "3", "content": "hey", "author": { "id": "2", "username": "bob" }, "mentions": [] });
         dispatch(&app, &s, json!({ "op": 0, "s": 2, "t": "MESSAGE_CREATE", "d": m }));
-        let r = dispatch(&app, &s, json!({ "op": 0, "s": 3, "t": "MESSAGE_DELETE", "d": { "id": "9", "channel_id": "3" } }));
-        assert!(r.len() == 1 && r[0]["t"] == "MESSAGE_UPDATE" && r[0]["s"] == 3 && r[0]["d"]["content"].as_str().unwrap().matches("deleted").count() == 1);
+        let gone = json!({ "op": 0, "s": 3, "t": "MESSAGE_DELETE", "d": { "id": "9", "channel_id": "3" } });
+        assert_eq!(dispatch(&app, &s, gone.clone()), [gone.clone()], "nothing would show that it's deleted");
+        *app.logged.lock().unwrap() = logged::Marks::new(1, 0);
+        let r = dispatch(&app, &s, gone);
+        assert!(r.len() == 1 && r[0]["t"] == "MESSAGE_UPDATE" && r[0]["s"] == 3 && r[0]["d"]["content"] == "hey ");
         // A new session keeps the log.
         dispatch(&app, &s, json!({ "op": 0, "s": 1, "t": "READY", "d": { "user": { "id": "1", "username": "me" } } }));
         assert!(app.st().deleted.contains_key("9"));
