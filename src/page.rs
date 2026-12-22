@@ -545,7 +545,7 @@ impl Build<'_> {
                         for (f, hint) in ["Find", "Replace", "Only if includes"].iter().enumerate() { self.field(Key::Rule(n, f as u8), hint, self.x + f as f32 * (w + 8.), w)? }
                         self.icon(TRASH, Act::DropRule(n), self.x + self.w - 26., self.y + 8.)?;
                         self.y += 48.;
-                        self.toggle(Act::RuleRegex(n), r.regex, "Regex", match r.regex.then(|| regex::Regex::new(&r.find).err()).flatten() { Some(_) => "This regular expression doesn't work", None => "Treat Find as a regular expression" })?;
+                        self.toggle(Act::RuleRegex(n), r.regex, "Regex", match r.regex.then(|| crate::plugins::outgoing::pattern(&r.find).err()).flatten() { Some(_) => "This regular expression doesn't work", None => "Treat Find as a regular expression" })?;
                     }
                     self.button("Add Rule", Act::AddRule, true, self.x, self.y)?;
                     self.y += 36. + 20.;

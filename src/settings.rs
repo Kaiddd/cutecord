@@ -248,6 +248,7 @@ mod tests {
                 Kind::Switch => { let was = s.option(o.id); s.set_option(o.id, !was); assert_eq!(s.option(o.id), !was, "{}", o.id) }
                 Kind::Choice(c) => for (v, _) in c { s.set_text(o.id, v); assert_eq!(s.text(o.id), *v, "{}", o.id) },
                 Kind::Ids => { s.set_text(o.id, "12, 34 x"); assert_eq!(s.text(o.id), "12, 34", "{}", o.id) }
+                Kind::Text => { let v = if s.text(o.id).parse::<u32>().is_ok() { "7" } else { "some text" }; s.set_text(o.id, v); assert_eq!(s.text(o.id), v, "{}", o.id) }
                 Kind::Rules | Kind::Lines => {}
             }
         }
