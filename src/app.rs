@@ -278,15 +278,28 @@ impl App {
     pub fn open_profile(self: &Arc<Self>, user: u64) { self.open_profile_by(user, None) }
     /// The same, or the small one to the right of something, given where that is in Discord's window (x, y, width, height).
     pub fn open_profile_by(self: &Arc<Self>, user: u64, by: Option<[f32; 4]>) {
-        let (g, c) = { let st = self.st(); let c = st.open.clone(); (c.as_ref().and_then(|c| st.channel_guild.get(c)).cloned().unwrap_or("@me".into()), c.unwrap_or_default()) };
         // The whole one if there's no small one.
-        if user == 0 || !self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| by.is_some_and(|b| t.popout(user, g.parse().unwrap_or(0), b)) || t.profile(user)) { return }
+        self.instead(user, |t, g| by.is_some_and(|b| t.popout(user, g, b)) || t.profile(user));
+    }
+    /// The messages with somebody, like "Message" in Discord's menu for them: Discord makes the conversation if there's none.
+    pub fn open_messages(self: &Arc<Self>, user: u64) {
+        if self.instead(user, |t, _| t.message(user)) { return }
+        let there = crate::tools::dm(&self.st(), &user.to_string());
+        if let Some(c) = there { self.go_to("@me", &c, Duration::ZERO) }
+    }
+    /// Whether conversations can be opened that aren't there yet.
+    pub fn can_message(&self) -> bool { self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.messages()) }
+    /// Has Discord open something about somebody, given the open server, when it's told to go where it is already. Whether it can.
+    fn instead(self: &Arc<Self>, user: u64, what: impl FnOnce(&crate::cave::Table, u64) -> bool) -> bool {
+        let (g, c) = { let st = self.st(); let c = st.open.clone(); (c.as_ref().and_then(|c| st.channel_guild.get(c)).cloned().unwrap_or("@me".into()), c.unwrap_or_default()) };
+        if user == 0 || !self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| what(t, g.parse().unwrap_or(0))) { return false }
         self.go_to(&g, &c, Duration::ZERO);
         let app = self.clone();
         self.rt.spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
             if let Some(t) = &*app.icons.lock().unwrap_or_else(|e| e.into_inner()) { t.stay(user) }
         });
+        true
     }
     /// UserVoiceShow: a click on somebody's icon goes to the channel they're in, unless another one follows, which joins it.
     /// `double` is how far apart they can be. Returns what to say about it.

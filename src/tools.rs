@@ -206,6 +206,7 @@ pub fn most(s: &crate::settings::Settings) -> usize {
 
 /// The entries for something, empty when none apply.
 pub fn entries(app: &App, t: &Target) -> Vec<Do> {
+    let can_message = app.can_message();
     let (s, st) = (app.s(), app.st());
     let p = &s.plugins;
     let list = match t {
@@ -218,8 +219,8 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
         Target::User(id) | Target::Member(_, id) => {
             let u = st.users.get(id);
             let (own, server) = match t { Target::Member(g, _) => (true, st.member_avatars.contains_key(&(g.clone(), id.clone()))), _ => (false, st.server_avatar(id).is_some()) };
-            // A conversation that's there already; starting one would be a request.
-            vec![(own, Do::Profile), (own && dm(&st, id).is_some(), Do::Message),
+            // Like in Discord's menu, for everybody but yourself. If how it opens conversations wasn't found, only those that are there already.
+            vec![(own, Do::Profile), (own && *id != st.me && (can_message || dm(&st, id).is_some()), Do::Message),
                 (p.view_icons && u.is_some(), Do::Avatar), (p.view_icons && server, Do::ServerAvatar), (p.view_icons && u.is_some_and(|u| u.decoration.is_some()), Do::Decoration), (p.view_icons && st.banners.contains_key(id), Do::Banner), (p.copy_user_urls, Do::CopyUrl), (!own && p.message_logger && chat(id, &st).is_some_and(|c| !st.log_of(c).is_empty()), Do::ForgetAll), (p.view_raw && st.raw_users.contains_key(id), Do::Raw), (own, Do::CopyId)]
         }
         Target::Channel(id) => vec![(p.view_icons && st.groups.contains_key(id), Do::Avatar), (p.message_logger && !st.log_of(id).is_empty(), Do::ForgetAll), (p.view_raw && channel(&st, id).is_some(), Do::Raw)],
@@ -569,6 +570,10 @@ mod tests {
         // No conversation yet, and nothing known: only what still works.
         let l = list("9", "3");
         assert!(l[0] == Do::Profile && !l.contains(&Do::Message) && !l.contains(&Do::Avatar) && l.last() == Some(&Do::CopyId));
+        // There's one with everybody but yourself if Discord can be told to open them.
+        *app.icons.lock().unwrap() = Some(crate::cave::Table::talking());
+        app.st().me = "4".into();
+        assert_eq!(["2", "3", "4"].map(|id| list("9", id).contains(&Do::Message)), [true, true, false]);
         // Discord's own menu has these itself.
         assert!(!entries(&app, &Target::User("2".into())).iter().any(|d| matches!(d, Do::Profile | Do::Message | Do::CopyId)));
     }
