@@ -114,7 +114,7 @@ pub const OPTIONS: &[Opt] = &[
     opt("click_to_edit", "message_click_actions", "Enable Double Click To Edit", Kind::Switch, "Enable double click to edit"),
     opt("click_to_reply", "message_click_actions", "Enable Double Click To Reply", Kind::Switch, "Enable double click to reply"),
     opt("click_needs_modifier", "message_click_actions", "Require Modifier", Kind::Switch, "Only do double click actions when shift/ctrl is held"),
-    opt("delete_style", "message_logger", "Delete Style", Kind::Choice(&[("note", "Note below the message"), ("text", "Red text"), ("overlay", "Red overlay")]), "The style of deleted messages"),
+    opt("delete_style", "message_logger", "Delete Style", Kind::Choice(&[("text", "Red text"), ("overlay", "Red overlay"), ("cutecord", "Small note (cutecord)")]), "The style of deleted messages"),
     opt("log_deletes", "message_logger", "Log Deletes", Kind::Switch, "Whether to log deleted messages"),
     opt("log_edits", "message_logger", "Log Edits", Kind::Switch, "Whether to log edited messages"),
     opt("log_attachments", "message_logger", "Log Deleted Attachments", Kind::Switch, "Whether to log deleted attachments"),
@@ -279,7 +279,7 @@ fn mode<'a, D: serde::Deserializer<'a>>(d: D) -> Result<String, D::Error> {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            plugins: Default::default(), name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, names_in_replies: false, timer_format: "stopwatch".into(), timer_in_card: true, original_images_in_chat: false, count_in_tooltip: true, count_in_list: true, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, role_messages: false, role_message_saturation: 30, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "note".into(), log_deletes: true, log_edits: true, log_attachments: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
+            plugins: Default::default(), name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, names_in_replies: false, timer_format: "stopwatch".into(), timer_in_card: true, original_images_in_chat: false, count_in_tooltip: true, count_in_list: true, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, role_messages: false, role_message_saturation: 30, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "text".into(), log_deletes: true, log_edits: true, log_attachments: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
             channel_filter: "all".into(), show_mode: "lock".into(), platform_in_list: true, platform_in_messages: true, platform_as_badges: true, color_mobile_indicator: true, voice_in_profile: true, voice_in_member_list: true, voice_in_messages: true, typing_mode: "both".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
@@ -331,7 +331,7 @@ impl Settings {
         PLUGINS.iter().any(|p| p.restart && self.plugins.get(p.id) != then.plugins.get(p.id)) || self.at_start() != then.at_start()
     }
     /// MessageLogger: whether deleted messages are drawn in red, which needs code in Discord.
-    pub fn red_deletes(&self) -> bool { self.plugins.message_logger && self.delete_style != "note" }
+    pub fn red_deletes(&self) -> bool { self.plugins.message_logger && self.delete_style != "cutecord" }
     pub fn colored_messages(&self) -> bool { self.plugins.role_color_everywhere && self.role_messages }
     /// CallTimer: people in voice channels have a card even without anything to show there.
     pub fn times_on_cards(&self) -> bool { self.plugins.call_timer && self.timer_in_card }
@@ -352,7 +352,7 @@ impl Settings {
         let p = dir().join("settings.toml");
         match std::fs::read_to_string(&p) {
             // The presets used to be saved as the user's own quotes.
-            Ok(t) => toml::from_str(&t).map(|mut s: Self| { if s.loading_quotes == QUOTES { s.loading_quotes.clear() } s }).unwrap_or_else(|e| {
+            Ok(t) => toml::from_str(&t).map(|mut s: Self| { if s.loading_quotes == QUOTES { s.loading_quotes.clear() } s.old_choices(); s }).unwrap_or_else(|e| {
                 // Never overwrite a file the user broke by hand.
                 let _ = std::fs::copy(&p, p.with_extension("toml.bad"));
                 eprintln!("settings.toml: {e}; using defaults (your file was kept as settings.toml.bad)");
@@ -361,6 +361,8 @@ impl Settings {
             Err(_) => { let s = Self::default(); s.save(); s }
         }
     }
+    /// The note was the default once, before there was red like in Vencord. Whoever wants it now picks it.
+    fn old_choices(&mut self) { if self.delete_style == "note" { self.delete_style = "text".into() } }
     pub fn save(&self) {
         let d = dir();
         let r = std::fs::create_dir_all(&d).map_err(anyhow::Error::from)
@@ -379,6 +381,9 @@ mod tests {
         assert!(s.plugins.message_logger);
         let s: Settings = toml::from_str("future_option = 1\n[plugins]\nmessage_logger = false\ngone = true\n").unwrap();
         assert!(!s.plugins.message_logger && s.plugins.no_track);
+        let mut s: Settings = toml::from_str("delete_style = \"note\"").unwrap();
+        s.old_choices();
+        assert_eq!(s.delete_style, "text");
     }
     #[test]
     fn import_only_takes_our_files() {

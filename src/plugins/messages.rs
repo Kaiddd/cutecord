@@ -271,12 +271,11 @@ mod tests {
         let c = r["referenced_message"]["content"].as_str().unwrap();
         assert!(c.starts_with("original\n-# ") && c.matches("deleted").count() == 1);
         // In red, there's no note, as long as Discord really has the code for it.
-        let mut red = Settings::default();
-        red.delete_style = "text".into();
+        let red = Settings::default();
         let shown = |s: &Settings, st: &State| { let mut m = msg(100, "original", false); decorate(&mut m, s, st); m["content"].as_str().unwrap().contains("deleted") };
         assert!(shown(&red, &st));
         st.red = true;
-        assert!(!shown(&red, &st) && shown(&s, &st));
+        assert!(!shown(&red, &st) && shown(&Settings { delete_style: "cutecord".into(), ..Default::default() }, &st));
         // Discord only draws a message again if it's different, also when its highlight goes.
         let text = |st: &State| { let mut m = msg(100, "original", false); decorate(&mut m, &red, st); m["content"].as_str().unwrap().to_string() };
         assert_eq!(text(&st), "original ");

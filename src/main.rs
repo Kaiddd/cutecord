@@ -145,7 +145,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     // Not seen working for long yet: off after a crash.
     let mut new = |on: bool, name: &str, find| hook(on, name, if safe::allowed() { find } else { |_| bail!(safe::WHY) });
     let reacted = new(s.plugins.who_reacted, "WhoReacted", reacted::find);
-    let logged = new(s.red_deletes() || s.colored_messages(), if s.red_deletes() { "MessageLogger" } else { "RoleColorEverywhere (messages)" }, logged::find);
+    let logged = new(s.plugins.message_logger || s.colored_messages(), if s.plugins.message_logger { "MessageLogger" } else { "RoleColorEverywhere (messages)" }, logged::find);
     let kept = new(s.plugins.message_logger, "MessageLogger", kept::find);
     let colors = new(s.plugins.role_color_everywhere, "RoleColorEverywhere", colors::find);
     let author = new(s.plugins.show_me_your_name, "ShowMeYourName", author::find);
@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn nothing_is_changed_twice() {
         let Some(exe) = std::env::var_os("CUTECORD_TEST_EXE").map(PathBuf::from) else { return };
-        let mut s = settings::Settings { delete_style: "text".into(), ..Default::default() };
+        let mut s = settings::Settings::default();
         for p in settings::PLUGINS { s.plugins.set(p.id, true); }
         let (patches, section, room, cave, link, report) = patches(&exe, &s, false).unwrap();
         assert!(report.iter().all(|r| r.1.is_ok()));
