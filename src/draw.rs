@@ -52,8 +52,8 @@ pub enum Act {
     When,
     /// Tab n of a dialog; one of its pictures, larger.
     Tab(usize), View(usize),
-    /// Somebody's profile.
-    Profile(u64),
+    /// Somebody's profile; what else an author of a plugin made, and Vencord's sources.
+    Profile(u64), Author(&'static str), Vencord,
 }
 /// A text field.
 #[derive(Clone, Copy, PartialEq, Debug)]

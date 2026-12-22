@@ -21,7 +21,8 @@ const MOST: usize = 8;
 const AREA: f32 = 84.;
 pub struct Page {
     app: Arc<App>, hwnd: HWND, owner: HWND, d: Draw, rt: Option<ID2D1HwndRenderTarget>,
-    base: Layer, dialog: Option<(&'static str, Layer)>, menu: Option<(Act, Layer)>,
+    base: Layer, /// The open window: a plugin's id, or an author's name. / Those under it.
+    dialog: Option<(&'static str, Layer)>, back: Vec<(&'static str, Layer)>, menu: Option<(Act, Layer)>,
     width: f32, view: f32, hover: Option<Act>, drag: Option<(f32, f32)>,
     edit: Option<Edit>, search: String, filter: usize, tags: Vec<&'static str>, /// Plugins that came with an update of the last two days.
     new: Vec<&'static str>,
@@ -53,7 +54,7 @@ pub fn create(app: Arc<App>, owner: HWND) -> Result<()> {
         let d = Draw::new(&app.fonts.read().unwrap())?;
         let page = Page {
             d, app, hwnd, owner, rt: None,
-            base: Layer::default(), dialog: None, menu: None, width: 0., view: 0., hover: None, drag: None,
+            base: Layer::default(), dialog: None, back: vec![], menu: None, width: 0., view: 0., hover: None, drag: None,
             edit: None, search: String::new(), filter: 0, tags: vec![], new: new_plugins(), slide: None, grip: None, open: vec![], find: Default::default(), attempt: String::new(), was: None, offset: (0, 0), rect: RECT::default(), visible: false, tab: 0,
         };
         PAGE.with(|p| *p.borrow_mut() = Some(page));
@@ -84,6 +85,7 @@ impl Page {
                 self.left();
                 self.was = (tab == 1).then(|| self.app.s());
                 self.tags.clear();
+                self.back.clear();
                 (self.base.scroll, self.hover, self.tab, self.dialog, self.menu, self.edit, self.filter) = (0., None, tab, None, None, None, 0);
                 self.search.clear();
                 NOTE.lock().unwrap().clear();
@@ -137,7 +139,7 @@ impl Page {
         if let Some((id, old)) = self.dialog.take() {
             let w = 600f32.min(self.width - 48.);
             let mut b = Build { page: self, s: &s, x: 24., y: 24., w: w - 48., items: vec![] };
-            b.dialog(info(id).unwrap())?;
+            match info(id) { Some(p) => b.dialog(p)?, None => b.author(id)? }
             let (items, h) = (b.items, b.y + 24.);
             let view = h.min(self.view - 48.);
             let mut l = Layer { items, height: h, scroll: old.scroll, x: (self.width - w) / 2., y: (self.view - view) / 2., w, view };
@@ -217,7 +219,8 @@ impl Page {
             Some(Act::Favorite(p)) => if self.app.s().favorites.iter().any(|f| f == p) { "Unfavorite plugin" } else { "Favorite plugin - pins it to the top of the plugin list" },
             Some(Act::Website(_)) => "View more info",
             Some(Act::Source) if self.dialog.is_some() => "View source code",
-            Some(Act::Required(_)) if self.dialog.is_none() => "This plugin is required for cutecord to function.",
+            Some(Act::Author(n)) => n,
+            Some(Act::Required(_)) if self.dialog.as_ref().is_none_or(|d| info(d.0).is_none()) => "This plugin is required for cutecord to function.",
             _ => return Ok(()),
         };
         let l = self.dialog.as_ref().map_or(&self.base, |d| &d.1);
@@ -284,8 +287,10 @@ impl Page {
             }
             Act::Retry => { crate::safe::retry(); return self.act(Act::Restart, x, y) }
             Act::Restart => { self.was = None; self.hide(); self.app.restart.store(true, Ordering::Relaxed) }
-            Act::Details(p) | Act::Required(p) => { (self.open, self.find, self.attempt) = Default::default(); self.dialog = Some((p, Layer::default())) }
-            Act::Close => { self.dialog = None; self.done() }
+            Act::Details(p) | Act::Required(p) => { (self.open, self.find, self.attempt) = Default::default(); self.enter(p) }
+            Act::Author(n) => self.enter(n),
+            Act::Vencord => return crate::win::open("https://vencord.dev/source"),
+            Act::Close => { self.leave(); self.done() }
             Act::Choose(_) | Act::FilterMenu | Act::TagMenu => { let _ = self.drop_down(a); return }
             Act::Pick(n) => match self.menu.take() {
                 Some((Act::FilterMenu, _)) => self.filter = n,
@@ -300,6 +305,9 @@ impl Page {
         let _ = self.build();
     }
 
+    /// Opens a window over the one that's there, and closes the topmost.
+    fn enter(&mut self, id: &'static str) { self.back.extend(self.dialog.take()); self.dialog = Some((id, Layer::default())) }
+    fn leave(&mut self) { self.dialog = self.back.pop(); if self.dialog.is_some() { let _ = self.build(); } }
     fn stored(&self, k: Key) -> String {
         let s = self.app.s();
         match k {
@@ -409,7 +417,7 @@ impl Page {
     fn key(&mut self, k: VIRTUAL_KEY) -> bool {
         let (ctrl, shift) = unsafe { (GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0) };
         if k == VK_ESCAPE {
-            if self.menu.take().is_none() && self.edit.is_none() { self.dialog = None }
+            if self.menu.take().is_none() && self.edit.is_none() { self.leave() }
             self.done();
             return true;
         }
@@ -445,7 +453,7 @@ impl Page {
                 else if let Some(a) = self.hit(x, y) { self.act(a, x, y); self.reveal() }
                 else if self.menu.take().is_none() {
                     // Next to the dialog closes it.
-                    if self.dialog.as_ref().is_some_and(|(_, l)| x < l.x || x > l.x + l.w || y < l.y || y > l.y + l.view) { self.dialog = None }
+                    if self.dialog.as_ref().is_some_and(|(_, l)| x < l.x || x > l.x + l.w || y < l.y || y > l.y + l.view) { self.leave() }
                     self.done();
                 }
             }
@@ -604,12 +612,12 @@ impl Build<'_> {
                 self.y += 40. + 20.;
                 self.text("Plugins", 16., 600, Ink::Text, 16.)?;
                 let (must, list): (Vec<_>, Vec<_>) = self.list().into_iter().partition(|p| REQUIRED.contains(&p.id));
-                self.grid(&list)?;
+                self.grid(&list, 9)?;
                 self.y += 20.;
                 self.line();
                 self.y += 20.;
                 self.text("Required Plugins", 16., 600, Ink::Text, 16.)?;
-                self.grid(&must)?;
+                self.grid(&must, 9)?;
             }
             2 => {
                 self.card(Shape::Warning, |b| {
@@ -656,11 +664,11 @@ impl Build<'_> {
         l.sort_by_key(|i| !star(i));
         l
     }
-    fn grid(&mut self, list: &[&'static Info]) -> Result<()> {
+    fn grid(&mut self, list: &[&'static Info], most: u8) -> Result<()> {
         const GAP: f32 = 16.;
         const HIGH: f32 = 96.;
         if list.is_empty() { return self.text("No plugins meet the search criteria.", 14., 400, Ink::Text, 0.) }
-        let n = ((self.w + GAP) / (250. + GAP)).floor().max(1.);
+        let n = ((self.w + GAP) / (250. + GAP)).floor().clamp(1., most as f32);
         let w = (self.w - GAP * (n - 1.)) / n;
         for (i, p) in list.iter().enumerate() {
             let (x, y) = (self.x + (i % n as usize) as f32 * (w + GAP), self.y + (i / n as usize) as f32 * (HIGH + GAP));
@@ -700,6 +708,9 @@ impl Build<'_> {
             x += w + 30.;
         }
         self.y += if p.tags.is_empty() { 16. } else { 32. + 16. };
+        self.text("Authors", 20., 600, Ink::Text, 8.)?;
+        for (n, a) in crate::authors::of(p.id).iter().take(6).enumerate() { self.face(a, Some(Act::Author(a)), self.x + n as f32 * 28., self.y, 24.)? }
+        self.y += 24. + 16.;
         match p.id {
             "fix_images_quality" => self.card(Shape::Card, |b| {
                 b.text("The default behaviour is the following:", 14., 400, Ink::Text, 4.)?;
@@ -711,6 +722,13 @@ impl Build<'_> {
                 b.text("Limited Functionality", 16., 600, Ink::Text, 8.)?;
                 b.text("Discord patched most of this plugin's functionality. Hidden channels now show up as \"No Access\" instead, and seeing things like the name, topic, or people with access is no longer possible.", 14., 400, Ink::Text, 8.)?;
                 b.text("There is nothing we can do to fix this. However, you can still know that channels exist and see who's connected to private voice channels.", 14., 400, Ink::Text, 0.)
+            }).map(|_| self.y += 16.)?,
+            // Vencord has this above Discord's own list of experiments.
+            "experiments" => self.card(Shape::Warning, |b| {
+                b.text("Hold on!!", 16., 600, Ink::Text, 8.)?;
+                b.text("Experiments are unreleased Discord features. They might not work, or even break your client or get your account disabled.", 14., 400, Ink::Text, 8.)?;
+                b.text("Only use experiments if you know what you're doing. cutecord is not responsible for any damage caused by enabling experiments. If you don't know what an experiment does, ignore it. Do not ask us what experiments do either, we probably don't know.", 14., 400, Ink::Text, 8.)?;
+                b.text("You cannot use server-side features like checking the \"Send to Client\" box.", 14., 700, Ink::Text, 0.)
             }).map(|_| self.y += 16.)?,
             _ => {}
         }
@@ -752,6 +770,31 @@ impl Build<'_> {
         }
         self.y -= 20.;
         Ok(())
+    }
+
+    /// The stand-in for somebody's avatar.
+    fn face(&mut self, name: &str, act: Option<Act>, x: f32, y: f32, size: f32) -> Result<()> {
+        let (l, ..) = self.page.text(&name.chars().take(1).collect::<String>().to_uppercase(), size / 2., 500, size, 1)?;
+        self.add(Shape::Initial, act, Some(l), x, y, size, size);
+        Ok(())
+    }
+    /// An author's window: everything they made, as on the page.
+    fn author(&mut self, name: &'static str) -> Result<()> {
+        self.face(name, None, self.x, self.y, 32.)?;
+        let (l, _, h) = self.page.text(name, 20., 600, self.w - 100., 1)?;
+        self.add(Shape::Text(Ink::Text), None, Some(l), self.x + 40., self.y + (32. - h) / 2., self.w - 100., h);
+        self.icon(CLOSE, Act::Close, self.x + self.w - 24., self.y + 4.)?;
+        self.y += 32. + 8.;
+        let all = crate::authors::plugins(name);
+        let link = if crate::authors::vencord(name) { Act::Vencord } else { Act::Source };
+        let (mut x, mut high) = (self.x, 0f32);
+        for (t, act) in [("This person has", None), ("contributed", Some(link)), (&*format!("to {} plugin{}!", all.len(), if all.len() == 1 { "" } else { "s" }), None)] {
+            let (l, w, h) = self.page.text(t, 14., 400, self.w, 1)?;
+            self.add(Shape::Text(if act.is_some() { Ink::Link } else { Ink::Text }), act, Some(l), x, self.y, w + 1., h);
+            (x, high) = (x + w + 4., h);
+        }
+        self.y += high + 16.;
+        self.grid(&all, 1)
     }
 
     /// TextReplace: something to try the rules on, then simple rules and those with regular expressions.
@@ -908,7 +951,7 @@ mod tests {
             let _ = std::fs::create_dir_all(crate::settings::dir());
             type Step = fn(&mut Page);
             let steps: &[(&str, usize, Step)] = &[("main", 0, |_| {}), ("plugins", 1, |_| {}), ("plugins_end", 1, |p| p.base.scroll = p.base.end()), ("backup", 2, |_| NOTE.lock().unwrap().clear()), ("patches", 3, |_| {}),
-                ("dialog", 1, |p| p.act(Act::Details("message_logger"), 0., 0.)), ("choice", 1, |p| { p.act(Act::Details("show_me_your_name"), 0., 0.); p.act(Act::Choose("name_mode"), 0., 0.) }),
+                ("dialog", 1, |p| p.act(Act::Details("message_logger"), 0., 0.)), ("choice", 1, |p| { p.act(Act::Close, 0., 0.); p.act(Act::Details("show_me_your_name"), 0., 0.); p.act(Act::Choose("name_mode"), 0., 0.) }),
                 ("text", 1, |p| { p.act(Act::Close, 0., 0.); p.act(Act::Details("fake_nitro"), 0., 0.) }),
                 ("sliders", 1, |p| {
                     p.act(Act::Close, 0., 0.);
@@ -923,6 +966,18 @@ mod tests {
                 }),
                 ("lines", 1, |p| { p.edit = None; p.act(Act::Close, 0., 0.); p.act(Act::Details("loading_quotes"), 0., 0.); p.change(|s| s.set_text("loading_quotes", "one|two")); p.act(Act::Edit(Key::Option("loading_quotes")), 0., 0.); for _ in 0..4 { p.key(VK_RETURN); } p.char(b'x' as u16); assert!(p.area().is_some() && p.app.s().loading_quotes.len() == 2); p.reveal(); let l = &mut p.dialog.as_mut().unwrap().1; l.scroll = l.end(); }),
                 ("about", 1, |p| { p.done(); p.act(Act::Close, 0., 0.); p.act(Act::Details("fix_images_quality"), 0., 0.); p.hover = Some(Act::Favorite("fix_images_quality")) }),
+                ("author", 1, |p| { p.act(Act::Close, 0., 0.); p.act(Act::Details("no_track"), 0., 0.); p.act(Act::Author("Cynosphere"), 0., 0.); }),
+                ("experiments", 1, |p| { p.leave(); p.leave(); p.act(Act::Details("experiments"), 0., 0.); }),
+                ("authors", 1, |p| {
+                    // Back to the plugin the author was opened from, then to the page.
+                    p.act(Act::Close, 0., 0.);
+                    p.act(Act::Details("no_track"), 0., 0.);
+                    p.act(Act::Author("V"), 0., 0.);
+                    p.act(Act::Close, 0., 0.);
+                    assert_eq!(p.dialog.as_ref().unwrap().0, "no_track");
+                    assert!(p.dialog.as_ref().unwrap().1.items.iter().filter(|i| matches!(i.act, Some(Act::Author(_)))).count() == 5);
+                    p.hover = Some(Act::Author("Nuckyz"));
+                }),
                 ("rules", 1, |p| {
                     p.act(Act::Close, 0., 0.);
                     p.act(Act::Details("text_replace"), 0., 0.);

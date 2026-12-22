@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod app;
 mod author;
+mod authors;
 mod cave;
 mod clicks;
 mod copyfile;
