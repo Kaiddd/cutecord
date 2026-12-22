@@ -331,6 +331,10 @@ mod tests {
         assert_eq!(seen(e, &s), json!({ "content": "<a:ok:11111111111111111>", "embeds": [{ "type": "rich" }] }));
         assert_eq!(seen(x, &s), json!({ "content": "", "embeds": [{ "type": "rich" }], "sticker_items": [{ "id": "3", "name": "a cat", "format_type": 1 }] }));
         assert_eq!(seen("https://cdn.discordapp.com/emojis/1.webp?size=48&animated=true", &s)["content"], "<a:FakeNitroEmoji:1>");
+        // Forwarded.
+        let mut m = json!({ "id": "1", "channel_id": "2", "author": { "id": "3" }, "content": "", "message_snapshots": [{ "message": { "content": e, "embeds": [] } }, { "message": { "content": x } }, {}] });
+        crate::plugins::rewrite(&mut m, &s, &mut State::default(), None);
+        assert_eq!(m["message_snapshots"], json!([{ "message": { "content": "<a:ok:11111111111111111>", "embeds": [] } }, { "message": { "content": "", "sticker_items": [{ "id": "3", "name": "a cat", "format_type": 1 }] } }, {}]));
         for c in [format!("look {e}"), "https://example.com/a.png".into(), "<https://media.discordapp.net/stickers/3.png>".into(), "hello".into()] { let m = seen(&c, &s); assert_eq!((&m["content"], m["embeds"].as_array().unwrap().len()), (&json!(c), 2)) }
         s.fake_nitro_transform_compound = true;
         let m = seen(&format!("look {e} and {x}"), &s);
