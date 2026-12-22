@@ -5,7 +5,8 @@
 //! is the red of a deleted one, all small text is red as well, and links are of a darker red.
 //!
 //! "(edited)" behind an old version is underlined and struck through in what Discord gets (see `EDITED`). Such a piece of one
-//! of our lines loses both when it's drawn, and gets the grey that small text has: that of Discord's own "(edited)".
+//! of our lines loses both when it's drawn, and gets the grey that small text has: that of Discord's own "(edited)". It's also a
+//! link, only for the tooltip that says when, and doesn't look like one.
 use crate::{scan::{Patch, Pe}, sidebar::Extension};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
@@ -281,8 +282,9 @@ mod tests {
             }
             // "(edited)" in one of our lines: grey, or red in a deleted message, and neither underlined nor struck through. The rest of the line stays.
             let line = [0.66, 0.05, 0.87, ours(0.8)];
-            let edited = |flags: [u8; 4], color: [f32; 4]| -> ([f32; 4], [u8; 4]) {
+            let edited = |flags: [u8; 4], color: [f32; 4], link: u8| -> ([f32; 4], [u8; 4]) {
                 let mut p = [0u8; 0x60];
+                p[0x4e] = link;
                 p[0x28..0x2c].copy_from_slice(&(-1i32).to_le_bytes());
                 p[0x46..0x4a].copy_from_slice(&flags);
                 let mut out = [9f32; 4];
@@ -292,8 +294,8 @@ mod tests {
             };
             let muted = std::ptr::read_volatile(&grey_at);
             let red = [RED[0], RED[1], RED[2], ours(0.8)];
-            assert_eq!((edited([1, 0, 1, 0], line), edited([1, 1, 1, 0], red)), ((muted, [0; 4]), (red, [0, 1, 0, 0])));
-            for (flags, color) in [([1, 0, 0, 0], line), ([0, 0, 1, 0], line), ([1, 0, 1, 0], WHITE)] { assert_eq!(edited(flags, color), (grey, flags)) }
+            for link in [0, 1] { assert_eq!((edited([1, 0, 1, 0], line, link), edited([1, 1, 1, 0], red, link)), ((muted, [0; 4]), (red, [0, 1, 0, 0]))) }
+            for (flags, color) in [([1, 0, 0, 0], line), ([0, 0, 1, 0], line), ([1, 0, 1, 0], WHITE)] { assert_eq!(edited(flags, color, 0), (grey, flags)) }
             // Another red isn't ours.
             assert_eq!(colored(&[0x4e], -1, [0., 0.9, 0.5, 1.]), grey);
             VirtualFree(at as _, 0, MEM_RELEASE);

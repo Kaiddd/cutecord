@@ -1,5 +1,5 @@
 //! MessageLogger, ValidReply and ValidUser.
-use crate::{dimmed::{EDITED, MARK}, settings::Settings, sized, state::{now_secs, written, Json, Old, State}};
+use crate::{dimmed::{EDITED, MARK}, settings::Settings, sized, state::{now_secs, secs_from_iso, written, Json, Old, State}};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 
@@ -75,8 +75,8 @@ pub fn picture(a: &mut Value, s: &Settings) {
 }
 
 /// An old version of a message, line by line, as text that dimmed.rs makes look like Vencord's: normal, only fainter.
-/// Code blocks can't be made of that, and stay as they are.
-fn dimmed(old: &str) -> String {
+/// Code blocks can't be made of that, and stay as they are. `mark` is the "(edited)" that goes behind it.
+fn dimmed(old: &str, mark: &str) -> String {
     let fences = old.matches("```").count();
     let (mut out, mut open) = (String::new(), false);
     for l in old.lines() {
@@ -88,11 +88,19 @@ fn dimmed(old: &str) -> String {
     let code = old.trim_end().ends_with("```") && fences % 2 == 0;
     let t = out.trim_end_matches('\n');
     if t.is_empty() { return String::new() }
-    if code { return format!("{t}\n-# {MARK}{EDITED}\n") }
+    if code { return format!("{t}\n-# {MARK}{mark}\n") }
     // One of these left open in the text would end at the first one of ours.
     let last = t.rsplit('\n').next().unwrap_or("");
     let own = last.starts_with(&format!("-# {MARK}")) && ["__", "~~"].iter().all(|x| last.matches(x).count() % 2 == 0);
-    format!("{t} {}\n", if own { EDITED } else { "(edited)" })
+    format!("{t} {}\n", if own { mark } else { "(edited)" })
+}
+
+/// "(edited)" with a tooltip that says when, like Vencord's: a link with a title. It leads to the message itself, which is where one already is.
+fn edited(m: &Value, st: &State, at: &str) -> String {
+    let (Some(id), Some(ch), Some(at)) = (m.s("id"), m.s("channel_id"), secs_from_iso(at)) else { return EDITED.into() };
+    let g = m.s("guild_id").or(st.channel_guild.get(ch).map(|g| &**g)).unwrap_or("@me");
+    // Either kind of quote would end it.
+    format!("[{EDITED}](<https://discord.com/channels/{g}/{ch}/{id}> \"{}\")", crate::server::full_date(at).replace('\'', "\u{2019}").replace('"', ""))
 }
 
 /// Puts a message's old versions above its text, and files an edit took from it back. Without the code for Vencord's look, or
@@ -101,8 +109,10 @@ pub fn decorate(m: &mut Value, s: &Settings, st: &mut State) {
     let id = &m.s("id").unwrap_or("").to_string();
     let mut text = String::new();
     let fake = st.faked.get(id).filter(|_| s.plugins.edit_messages);
-    for Old { text: old, .. } in st.edits.get(id).filter(|_| s.inline_edits && fake.is_none()).into_iter().flatten() {
-        if st.dimmed && s.delete_style != "cutecord" { text += &dimmed(old); continue }
+    let olds = st.edits.get(id).filter(|_| s.inline_edits && fake.is_none()).map_or(&[][..], |e| e);
+    for (i, Old { text: old, .. }) in olds.iter().enumerate() {
+        // Until when it said that.
+        if st.dimmed && s.delete_style != "cutecord" { text += &dimmed(old, &edited(m, st, olds.get(i + 1).map_or(written(m), |n| &n.at))); continue }
         let lines: Vec<_> = old.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("-# {l}")).collect();
         if !lines.is_empty() { text += &format!("{} (edited)\n", lines.join("\n")) }
     }
@@ -369,7 +379,16 @@ mod tests {
         for (i, t) in ["one\n\n# two", "```rs\nlet a;\n\nb\n```", "x ```a``` y\nz", "``` open\nb", "now"].iter().enumerate() { incoming(&mut msg(1, t, i > 0), &s, &mut st); }
         let text = |s: &Settings, st: &mut State| { let mut m = msg(1, "now", true); decorate(&mut m, s, st); m["content"].as_str().unwrap().replace(MARK, "~").replace(EDITED, "(E)") };
         assert_eq!(text(&s, &mut st), "-# ~one\n-# ~# two (E)\n```rs\nlet a;\n\nb\n```\n-# ~(E)\nx ```a``` y\n-# ~z (E)\n-# ~``` open\n-# ~b (E)\nnow");
-        for (old, new) in [("a __b", "-# ~a __b (edited)\n"), ("a __b__ ~~c~~", "-# ~a __b__ ~~c~~ (E)\n"), ("a\nx ```b``` c", "-# ~a\nx ```b``` c (edited)\n")] { assert_eq!(dimmed(old).replace(MARK, "~").replace(EDITED, "(E)"), new) }
+        for (old, new) in [("a __b", "-# ~a __b (edited)\n"), ("a __b__ ~~c~~", "-# ~a __b__ ~~c~~ (E)\n"), ("a\nx ```b``` c", "-# ~a\nx ```b``` c (edited)\n")] { assert_eq!(dimmed(old, EDITED).replace(MARK, "~").replace(EDITED, "(E)"), new) }
+        // Each says when it was replaced: by the next one, the last by what's there now.
+        st.edits.insert("1".into(), vec![Old { text: "a".into(), at: "2026-01-02T03:04:05+00:00".into() }, Old { text: "b".into(), at: "2026-01-05T12:00:00+00:00".into() }]);
+        st.channel_guild.insert("9".into(), "4".into());
+        let mut m = msg(1, "now", true);
+        m["edited_timestamp"] = "2026-02-07T12:00:00+00:00".into();
+        decorate(&mut m, &s, &mut st);
+        let date = |t: &str| crate::server::full_date(secs_from_iso(t).unwrap()).replace('\'', "\u{2019}");
+        let line = |t: &str, at: &str| format!("-# {MARK}{t} [__~~(edited)~~__](<https://discord.com/channels/4/9/1> \"{}\")\n", date(at));
+        assert_eq!(m["content"], line("a", "2026-01-05T12:00:00+00:00") + &line("b", "2026-02-07T12:00:00+00:00") + "now");
         s.delete_style = "cutecord".into();
         assert!(!text(&s, &mut st).contains('~'));
         (s.delete_style, st.dimmed) = ("text".into(), false);
