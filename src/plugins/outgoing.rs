@@ -76,6 +76,11 @@ pub fn hold_on(to: &Asker) -> Dialog {
     }
 }
 
+/// What Vencord says instead of sending an animated sticker, and Discord about too many files.
+pub fn not_sent(title: &str, why: &str) -> Dialog { Dialog { title: title.into(), width: 480., blocks: vec![Block::Text(why.into())], buttons: vec![("OK".into(), Press::Close)], ..Default::default() } }
+pub const NO_FILES: [&str; 2] = ["Hold on!", "You cannot send this message because it contains an animated FakeNitro sticker, and you do not have permissions to attach files in the current channel. Please remove the sticker to proceed."];
+pub const TOO_MANY: [&str; 2] = ["Too many uploads!", "You can only upload 10 files at a time!"];
+
 /// NoReplyMention's role list and RoleColorEverywhere need to know who has which roles, ViewIcons and ShowHiddenChannels how people look in a server.
 pub fn note_roles(v: &Value, guild: Option<&str>, st: &mut State) {
     let Some(g) = guild else { return };
@@ -115,22 +120,37 @@ fn nitro(b: &mut Value, channel: &str, s: &Settings, st: &State) -> bool {
     false
 }
 
-/// Stickers the account can't send here become links. Ones nothing is known about are left to Discord.
-pub fn stickers(b: &mut Value, channel: &str, s: &Settings, st: &State) -> bool {
+/// Vencord's `getStickerLink`, without what's only for whoever reads it.
+fn sticker(id: &str, format: u64) -> String { format!("https://media.discordapp.net/stickers/{id}.{}", if format == 4 { "gif" } else { "png" }) }
+/// Where the animation is that becomes a file.
+pub fn animation(id: &str, s: &Settings) -> String { format!("{}?size={}", sticker(id, 2), s.fake_nitro_sticker_size) }
+
+/// Stickers the account can't send here become links, and an animated one a file. Ones nothing is known about are left to
+/// Discord. Says whether there are links now, and which sticker has to be sent as a file.
+pub fn stickers(b: &mut Value, channel: &str, s: &Settings, st: &State) -> (bool, Option<String>) {
     let here = st.channel_guild.get(channel);
     let ids: Vec<String> = b.list("sticker_ids").iter().filter_map(|i| i.as_str().map(Into::into)).collect();
-    let (ok, bad): (Vec<_>, Vec<_>) = ids.into_iter().partition(|i| st.stickers.get(i).is_none_or(|x| {
+    let (ok, mut bad): (Vec<_>, Vec<_>) = ids.into_iter().partition(|i| st.stickers.get(i).is_none_or(|x| {
         x.guild.is_empty() || x.available && (Some(&x.guild) == here || st.premium > 1 && st.can(channel, EXTERNAL_STICKERS))
     }));
-    if bad.is_empty() { return false }
+    if bad.is_empty() { return (false, None) }
+    // The picker only gives one. Should there be more, there's still only one file.
+    let file = bad.iter().position(|i| st.stickers[i].format == 2).map(|n| bad.remove(n));
     let mut c = b.s("content").unwrap_or("").to_string();
     for i in &bad {
         let x = &st.stickers[i];
-        c = format!("{c}{}{}", space(c.chars().next_back()), link(&format!("https://media.discordapp.net/stickers/{i}.{}", if x.format == 4 { "gif" } else { "png" }), s.fake_nitro_sticker_size, &x.name, s));
+        c = format!("{c}{}{}", space(c.chars().next_back()), link(&sticker(i, x.format), s.fake_nitro_sticker_size, &x.name, s));
     }
-    b["content"] = c.into();
+    if !bad.is_empty() { b["content"] = c.into() }
     if ok.is_empty() { b.as_object_mut().unwrap().remove("sticker_ids"); } else { b["sticker_ids"] = json!(ok) }
-    true
+    (!bad.is_empty(), file)
+}
+/// Adds an uploaded file to a message, after those it has.
+pub fn attach(b: &mut Value, name: &str, uploaded: &str) {
+    if !b["attachments"].is_array() { b["attachments"] = json!([]) }
+    let l = b["attachments"].as_array_mut().unwrap();
+    let id = l.iter().filter_map(|a| a["id"].as_u64().or_else(|| a.s("id")?.parse().ok())).max().map_or(0, |n: u64| n.saturating_add(1));
+    l.push(json!({ "id": id.to_string(), "filename": name, "uploaded_filename": uploaded }));
 }
 
 /// What a server lost with its boosts can be picked: sounds, and emojis and stickers, which then become links. `State` has
@@ -301,9 +321,9 @@ mod tests {
         st.emojis.insert("22222222222222222".into(), "g".into());
         let sent = |c: &str| message(&mut json!({ "content": c }), "2", false, &s, &st);
         assert!(sent("<:no:22222222222222222>") && !sent(r"hi \<:no:22222222222222222>") && !sent("teh"));
-        assert!(!stickers(&mut json!({ "sticker_ids": ["3"] }), "2", &s, &st));
+        assert!(!stickers(&mut json!({ "sticker_ids": ["3"] }), "2", &s, &st).0);
         st.note_sticker(&json!({ "id": "3", "name": "a cat", "format_type": 4 }), "other");
-        assert!(stickers(&mut json!({ "sticker_ids": ["3"] }), "2", &s, &st));
+        assert!(stickers(&mut json!({ "sticker_ids": ["3"] }), "2", &s, &st).0);
         let ask = || { let (tx, rx) = tokio::sync::oneshot::channel(); (Arc::new(std::sync::Mutex::new(Some(tx))), rx) };
         for (n, want) in [Answer::Yes, Answer::No, Answer::Always].into_iter().enumerate() {
             let (tx, mut rx) = ask();
@@ -337,7 +357,7 @@ mod tests {
         let seen = |s: &Settings, st: &mut State| { let mut g = g.clone(); crate::plugins::rewrite(&mut g, s, st, None); [&g["emojis"][0], &g["stickers"][0], &g["soundboard_sounds"][0], &g].map(|x| x["available"] == true) };
         assert_eq!(seen(&s, &mut st), [true, true, true, false]);
         // Sent, they're links, also in their own server.
-        assert!(message(&mut json!({ "content": "<:ok:11111111111111111>" }), "2", false, &s, &st) && stickers(&mut json!({ "sticker_ids": ["3"] }), "2", &s, &st));
+        assert!(message(&mut json!({ "content": "<:ok:11111111111111111>" }), "2", false, &s, &st) && stickers(&mut json!({ "sticker_ids": ["3"] }), "2", &s, &st).0);
         (s.fake_nitro_emojis, s.fake_nitro_stickers) = (false, false);
         assert_eq!(seen(&s, &mut st), [false, false, true, false]);
         s.plugins.fake_nitro = false;
@@ -358,6 +378,25 @@ mod tests {
         assert_eq!(sent(json!(["3"]), &st), link);
         st.premium = 2;
         assert_eq!(sent(json!(["3"]), &st)["sticker_ids"], json!(["3"]));
+    }
+    #[test]
+    fn animated_stickers_become_files() {
+        let (s, mut st) = (Settings { fake_nitro_sticker_size: 320, ..Default::default() }, State::default());
+        for (i, f) in [("1", 1), ("2", 2), ("3", 2)] { st.note_sticker(&json!({ "id": i, "name": "x", "format_type": f }), "other") }
+        let sent = |ids: Value| { let mut b = json!({ "content": "", "nonce": "1", "sticker_ids": ids }); let r = stickers(&mut b, "9", &s, &st); (r, b) };
+        // No link, and the text stays as it was.
+        assert_eq!(sent(json!(["2"])), ((false, Some("2".into())), json!({ "content": "", "nonce": "1" })));
+        assert_eq!(animation("2", &s), "https://media.discordapp.net/stickers/2.png?size=320");
+        // Never more than one file.
+        let ((links, file), b) = sent(json!(["1", "2", "3", "4"]));
+        assert_eq!((links, file.as_deref(), &b["sticker_ids"], b["content"].as_str().unwrap().matches("/stickers/").count()), (true, Some("2"), &json!(["4"]), 2));
+        // Behind the files that are there.
+        let mut b = json!({ "attachments": [{ "id": "0", "filename": "a.png" }, { "id": "4", "filename": "b.png" }] });
+        attach(&mut b, "2.gif", "u/2.gif");
+        assert_eq!(b["attachments"][2], json!({ "id": "5", "filename": "2.gif", "uploaded_filename": "u/2.gif" }));
+        let mut b = json!({});
+        attach(&mut b, "2.gif", "u/2.gif");
+        assert_eq!(b["attachments"], json!([{ "id": "0", "filename": "2.gif", "uploaded_filename": "u/2.gif" }]));
     }
     #[test]
     fn what_was_only_ever_a_link_is_known() {

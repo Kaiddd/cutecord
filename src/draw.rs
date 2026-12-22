@@ -175,31 +175,43 @@ fn commands(path: &str) -> Vec<(char, Vec<f32>)> {
 
 /// A decoded picture: size, and premultiplied BGRA.
 #[derive(Clone)]
-pub struct Picture { pub w: u32, pub h: u32, px: Vec<u8> }
+pub struct Picture { pub w: u32, pub h: u32, pub px: Vec<u8> }
 impl Picture {
     /// Any format Windows knows, scaled down to at most `max` pixels a side. Of an animation, the first frame.
-    pub fn decode(data: &[u8], max: u32) -> Result<Self> {
+    pub fn decode(data: &[u8], max: u32) -> Result<Self> { Self::frame(data, 0, max) }
+    pub fn frame(data: &[u8], n: u32, max: u32) -> Result<Self> {
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let wic = imaging()?;
             let s = wic.CreateStream()?;
             s.InitializeFromMemory(data)?;
-            let f = wic.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
+            let f = wic.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(n)?;
             let (mut w, mut h) = (0, 0);
             f.GetSize(&mut w, &mut h)?;
             if w == 0 || h == 0 { return Err(E_FAIL.into()) }
             let k = (max as f32 / w.max(h) as f32).min(1.);
-            let (w, h) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
-            let small = wic.CreateBitmapScaler()?;
-            small.Initialize(&f, w, h, WICBitmapInterpolationModeFant)?;
-            let c = wic.CreateFormatConverter()?;
-            c.Initialize(&small, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0., WICBitmapPaletteTypeCustom)?;
-            let mut px = vec![0; (w * h * 4) as usize];
-            c.CopyPixels(std::ptr::null(), w * 4, &mut px)?;
-            Ok(Self { w, h, px })
+            Self::sized(&wic, &f, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1))
         }
     }
+    /// The same picture in another size.
+    pub fn scaled(&self, w: u32, h: u32) -> Result<Self> {
+        if (w, h) == (self.w, self.h) { return Ok(self.clone()) }
+        unsafe {
+            let wic = imaging()?;
+            let b = wic.CreateBitmapFromMemory(self.w, self.h, &GUID_WICPixelFormat32bppPBGRA, self.w * 4, &self.px)?;
+            Self::sized(&wic, &b, w, h)
+        }
+    }
+    unsafe fn sized(wic: &IWICImagingFactory, f: &IWICBitmapSource, w: u32, h: u32) -> Result<Self> {
+        let small = wic.CreateBitmapScaler()?;
+        small.Initialize(f, w, h, WICBitmapInterpolationModeFant)?;
+        let c = wic.CreateFormatConverter()?;
+        c.Initialize(&small, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0., WICBitmapPaletteTypeCustom)?;
+        let mut px = vec![0; (w * h * 4) as usize];
+        c.CopyPixels(std::ptr::null(), w * 4, &mut px)?;
+        Ok(Self { w, h, px })
+    }
 }
+unsafe fn imaging() -> Result<IWICImagingFactory> { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 
 /// What it takes to draw, for one window.
 pub struct Draw { pub d2: ID2D1Factory, dw: IDWriteFactory, fonts: Option<IDWriteFontCollection>, pub scale: f32, pub bg: [f32; 3], shapes: RefCell<std::collections::HashMap<*const u8, ID2D1PathGeometry>>, pictures: RefCell<Vec<(Picture, Option<ID2D1Bitmap>)>> }

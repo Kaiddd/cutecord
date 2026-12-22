@@ -1,7 +1,7 @@
 //! What the plugins share, and what they do with what passes through Discord: its messages (`dispatch`), what the
 //! client says (`client_frame`), and its requests (`request`, `api_response`). Discord's own code connects and asks;
 //! `link.rs` only shows cutecord what's in it. If anything here can't handle something, it stays as it is.
-use crate::{author, colors, copyfile, favorites, gradient, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
+use crate::{author, colors, copyfile, favorites, gif, gradient, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::{collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::{Duration, Instant}};
@@ -80,6 +80,10 @@ pub struct App {
     pub icons: Mutex<Option<crate::cave::Table>>,
     /// Where Discord's pictures are.
     pub cdn: String,
+    /// Where FakeNitro's animated stickers come from, as in Vencord.
+    media: String,
+    /// FakeNitro: the message whose sticker was uploaded last, and what Discord calls the file, for when it's sent again.
+    uploaded: tokio::sync::Mutex<Option<(String, String)>>,
     /// MemberCount: one server after the other.
     counting: tokio::sync::Mutex<()>,
     /// Who waits for members, by number.
@@ -131,6 +135,7 @@ impl App {
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
+            media: "https://media.discordapp.net".into(), uploaded: Default::default(),
             #[cfg(test)] told: Default::default(), #[cfg(test)] discord: Default::default(),
         }))
     }
@@ -410,14 +415,16 @@ impl App {
     }
 
     /// A request of cutecord's: the client makes it like its own, with its account and its connection, one at a time.
-    async fn ask(&self, method: &str, path: &str) -> Option<(u16, Value)> {
+    async fn ask(&self, method: &str, path: &str) -> Option<(u16, Value)> { self.ask_with(method, path, "").await }
+    /// The same with a body.
+    async fn ask_with(&self, method: &str, path: &str, body: &str) -> Option<(u16, Value)> {
         let who = self.st().me.clone();
-        self.pace.send(&who, || self.fetch(method, path)).await
+        self.pace.send(&who, || self.fetch(method, path, body)).await
     }
-    async fn fetch(&self, method: &str, path: &str) -> Option<(u16, Value)> {
+    async fn fetch(&self, method: &str, path: &str, body: &str) -> Option<(u16, Value)> {
         #[cfg(test)]
-        if let Some(d) = &*self.discord.lock().unwrap() { return Some(d(method, path)) }
-        self.link()?.fetch(method, path).await
+        if let Some(d) = &*self.discord.lock().unwrap() { return Some(d(method, format!("{path} {body}").trim_end())) }
+        self.link()?.fetch(method, path, body).await
     }
     pub async fn lookup_json(&self, path: &str) -> Option<Value> { self.ask("GET", path).await.filter(|r| ok(r.0)).map(|r| r.1) }
 
@@ -594,17 +601,29 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
         ("POST" | "PATCH", ["channels", ch, "messages"] | ["channels", ch, "messages", _]) => {
             if let ("PATCH", Some(id)) = (method, segs.get(3)) { let st = app.st(); messages::without_lost(&mut b, id, &st); if s.plugins.fake_nitro { outgoing::refake(&mut b, id, &s, &st) } }
             let mut fake = outgoing::message(&mut b, ch, method == "PATCH", &s, &app.st());
+            let mut animation = None;
             if s.plugins.fake_nitro && s.fake_nitro_stickers && method == "POST" {
-                fake |= outgoing::stickers(&mut b, ch, &s, &app.st());
+                let (links, file) = outgoing::stickers(&mut b, ch, &s, &app.st());
+                fake |= links;
+                animation = file;
+            }
+            if animation.is_some() {
+                let no = if !app.st().can(ch, ATTACH_FILES) { Some((outgoing::NO_FILES, MISSING)) } else if b.list("attachments").len() >= 10 { Some((outgoing::TOO_MANY, UNSENT)) } else { None };
+                if let Some(([title, why], say)) = no { pop::send(app, Show::Dialog(outgoing::not_sent(title, why))); return refused(say) }
             }
             let ask = fake && !s.fake_nitro_no_embed_check && !app.st().can(ch, EMBED_LINKS);
             if too_long(&b, &s, &app.st()) {
                 return Reply::Local(400, json!({ "message": "Invalid Form Body", "code": 50035, "errors": { "content": { "_errors": [{ "code": "BASE_TYPE_MAX_LENGTH", "message": "Must be 2000 or fewer in length." }] } } }).to_string().into_bytes());
             }
             // Discord's own answer to a message that isn't allowed: the text stays, marked as not sent.
-            if ask && !anyway(app).await { return Reply::Local(403, json!({ "message": "Missing Permissions", "code": 50013 }).to_string().into_bytes()) }
+            if ask && !anyway(app).await { return refused(MISSING) }
+            // Last, when nothing else can keep the message from being sent.
+            if let Some(id) = animation {
+                let what = b.get("nonce").filter(|n| !n.is_null()).map(|n| format!("{ch} {id} {} {n}", s.fake_nitro_sticker_size));
+                match send_animation(app, ch, &id, what, &s).await { Ok(name) => outgoing::attach(&mut b, &format!("{id}.gif"), &name), Err(r) => return refused(r) }
+            }
         }
-        ("POST", ["channels", ch, "attachments"]) if too_big(&b, ch, &s, &app.st()) => return Reply::Local(413, json!({ "message": "Request entity too large", "code": 40005 }).to_string().into_bytes()),
+        ("POST", ["channels", ch, "attachments"]) if too_big(&b, ch, &s, &app.st()) => return refused(TOO_LARGE),
         ("PATCH", ["users", "@me", "settings-proto", n]) => {
             if *n == "2" { app.note_favorites(&b["settings"], false) }
             if s.plugins.volume_booster {
@@ -637,6 +656,37 @@ fn too_big(b: &Value, ch: &str, s: &Settings, st: &State) -> bool {
     let tier = g.and_then(|g| g["properties"]["premium_tier"].as_u64().or(g["premium_tier"].as_u64())).unwrap_or(0);
     let most: u64 = match tier { 0 | 1 => 25, 2 => 50, _ => 100 };
     s.plugins.fake_nitro && st.premium == 0 && b.list("files").iter().any(|f| bits(f.get("file_size")) > most << 20)
+}
+
+/// How Discord says no: the message stays, marked as not sent.
+type No = (u16, u32, &'static str);
+const MISSING: No = (403, 50013, "Missing Permissions");
+const TOO_LARGE: No = (413, 40005, "Request entity too large");
+const UNSENT: No = (400, 50035, "Invalid Form Body");
+fn refused((status, code, message): No) -> Reply { Reply::Local(status, json!({ "message": message, "code": code }).to_string().into_bytes()) }
+
+/// FakeNitro: makes a GIF of an animated sticker and uploads it like Discord's client uploads files: it asks where to, puts
+/// it there, and the message then names it. Says what Discord calls it. `what` is the message: if the client sends the same
+/// one again, the file is there already. Nothing here is tried again.
+async fn send_animation(app: &App, ch: &str, id: &str, what: Option<String>, s: &Settings) -> Result<String, No> {
+    let mut last = app.uploaded.lock().await;
+    if let Some((w, name)) = &*last { if Some(w) == what.as_ref() { return Ok(name.clone()) } }
+    let failed = |why: &str| { eprintln!("an animated sticker wasn't sent: {why}"); pop::send(app, Show::Sorry("Couldn't send the animated sticker".into())); UNSENT };
+    let url = outgoing::animation(id, s).replacen("https://media.discordapp.net", &app.media, 1);
+    // Discord's are at most half a megabyte.
+    let got = async { let r = app.http.get(url).timeout(Duration::from_secs(15)).send().await.ok()?; if !r.status().is_success() || r.content_length().is_some_and(|n| n > 8 << 20) { return None } r.bytes().await.ok() }.await.ok_or_else(|| failed("it didn't load"))?;
+    let size = s.fake_nitro_sticker_size;
+    let file = tokio::task::spawn_blocking(move || gif::from_sticker(&got, size)).await.ok().flatten().ok_or_else(|| failed("it couldn't be converted"))?;
+    let ask = json!({ "files": [{ "id": "0", "filename": format!("{id}.gif"), "file_size": file.len() }] });
+    if too_big(&ask, ch, s, &app.st()) { return Err(TOO_LARGE) }
+    let slot = match app.ask_with("POST", &format!("/channels/{ch}/attachments"), &ask.to_string()).await { Some((c, v)) if ok(c) => v, Some((403, _)) => return Err(MISSING), Some((413, _)) => return Err(TOO_LARGE), r => return Err(failed(&format!("no place for it ({:?})", r.map(|r| r.0)))) };
+    let slot = &slot["attachments"][0];
+    let (Some(to), Some(name)) = (slot.s("upload_url").filter(|u| u.starts_with("https://") || cfg!(test)), slot.s("upload_filename")) else { return Err(failed("no place for it")) };
+    // Only the address says whose it is.
+    let r = app.http.put(to).header("content-type", "application/octet-stream").timeout(Duration::from_secs(60)).body(file).send().await;
+    if !r.is_ok_and(|r| r.status().is_success()) { return Err(failed("the upload failed")) }
+    *last = what.map(|w| (w, name.into()));
+    Ok(name.into())
 }
 
 /// FakeNitro: asks whether to send links that won't show a picture. Closing the dialog is a no.
@@ -1091,6 +1141,88 @@ mod tests {
         assert_eq!((event(1), event(2)), (json!(with), json!(without)));
         let r = dispatch(&app, &app.s(), json!({ "op": 0, "t": "READY", "d": { "user": { "id": "1", "username": "me", "premium_type": 0 }, "user_settings_proto": without } }));
         assert_eq!(r[0]["d"]["user_settings_proto"], with);
+    }
+    /// Stands in for where stickers come from and where files go: notes what it's asked, and what came with it.
+    async fn host(sticker: Vec<u8>, put: Arc<AtomicU32>) -> (String, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (at, seen) = (format!("http://{}", l.local_addr().unwrap()), Arc::new(Mutex::new(vec![])));
+        let log = seen.clone();
+        tokio::spawn(async move { loop {
+            let (mut c, _) = l.accept().await.unwrap();
+            let mut b = vec![];
+            let (head, body) = loop {
+                if c.read_buf(&mut b).await.unwrap() == 0 { break Default::default() }
+                let Some(n) = b.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                let head = String::from_utf8_lossy(&b[..n]).to_lowercase();
+                let len: usize = head.split("content-length: ").nth(1).map_or(0, |l| l.lines().next().unwrap().parse().unwrap());
+                if b.len() >= n + 4 + len { break (head, b[n + 4..].to_vec()) }
+            };
+            let (code, say) = if head.starts_with("get /stickers/2.png") { (200, &sticker[..]) } else if head.starts_with("put ") { (put.load(Ordering::Relaxed), &b""[..]) } else { (404, &b""[..]) };
+            log.lock().unwrap().push((head, body));
+            c.write_all(&[format!("HTTP/1.1 {code} x\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", say.len()).as_bytes(), say].concat()).await.unwrap();
+        } });
+        (at, seen)
+    }
+    /// Everything that's asked for one message with an animated sticker, and that nothing is asked again.
+    #[tokio::test]
+    async fn an_animated_sticker_is_uploaded_once() {
+        use link::Side;
+        let png = crate::gif::tests::sticker(1, 1, &[([0, 0, 1, 1], [1, 10], 0, 0, &[[255, 0, 0, 255]]), ([0, 0, 1, 1], [1, 10], 0, 0, &[[0, 0, 255, 255]])]);
+        let put = Arc::new(AtomicU32::new(200));
+        let (at, files) = host(png.clone(), put.clone()).await;
+        let mut app = App::new(quiet()).unwrap();
+        Arc::get_mut(&mut app).unwrap().media = at.clone();
+        let asked: Arc<Mutex<Vec<String>>> = Default::default();
+        let says = Arc::new(AtomicU32::new(200));
+        let (log, code, to) = (asked.clone(), says.clone(), at.clone());
+        *app.discord.lock().unwrap() = Some(Box::new(move |how, what| { log.lock().unwrap().push(format!("{how} {what}")); (code.load(Ordering::Relaxed) as u16, json!({ "attachments": [{ "id": 0, "upload_url": format!("{to}/here?key=1"), "upload_filename": "u-1/2.gif" }] })) }));
+        {
+            let mut st = app.st();
+            st.me = "1".into();
+            let mut g = crate::state::Guild { owner_id: "5".into(), ..Default::default() };
+            g.roles.insert("9".into(), json!({ "permissions": "52224" }));
+            for (c, deny) in [("7", "0"), ("8", "32768")] { g.channels.insert(c.into(), json!({ "id": c, "permission_overwrites": [{ "id": "9", "type": 0, "allow": "0", "deny": deny }] })); st.channel_guild.insert(c.into(), "9".into()); }
+            st.guilds.insert("9".into(), g);
+            for i in ["2", "3"] { st.note_sticker(&json!({ "id": i, "name": "x", "format_type": 2 }), "other") }
+        }
+        let send = |ch: &str, body: Value| { let r = app.clone().request(req("POST", &format!("/channels/{ch}/messages"), body)); async { match r.await { Reply::Change(b, true) => Ok(serde_json::from_slice::<Value>(&b).unwrap()), Reply::Local(c, _) => Err(c), _ => panic!() } } };
+        let took = || (std::mem::take(&mut *asked.lock().unwrap()), std::mem::take(&mut *files.lock().unwrap()));
+        let with = |sticker: &str, nonce: &str| json!({ "content": "", "nonce": nonce, "sticker_ids": [sticker] });
+
+        let sent = json!({ "content": "", "nonce": "1", "attachments": [{ "id": "0", "filename": "2.gif", "uploaded_filename": "u-1/2.gif" }] });
+        assert_eq!(send("7", with("2", "1")).await, Ok(sent.clone()));
+        let gif = crate::gif::from_sticker(&png, 160).unwrap();
+        let (a, f) = took();
+        assert_eq!(a, [format!("POST /channels/7/attachments {}", json!({ "files": [{ "id": "0", "filename": "2.gif", "file_size": gif.len() }] }))]);
+        assert_eq!(f.iter().map(|f| f.0.lines().next().unwrap()).collect::<Vec<_>>(), ["get /stickers/2.png?size=160 http/1.1", "put /here?key=1 http/1.1"]);
+        assert!(f[1].0.contains("content-type: application/octet-stream") && f[1].1 == gif && !f.iter().any(|f| f.0.contains("authorization") || f.0.contains("cookie")));
+        // The client sends the same message again: the file is there. Another message has another one.
+        assert_eq!((send("7", with("2", "1")).await, took()), (Ok(sent), (vec![], vec![])));
+        assert!(send("7", with("2", "2")).await.is_ok() && took().1.len() == 2);
+
+        // Where files aren't allowed, or with ten already, nothing is asked at all.
+        assert_eq!((send("8", with("2", "3")).await, took()), (Err(403), (vec![], vec![])));
+        let mut full = with("2", "4");
+        full["attachments"] = (0..10).map(|i| json!({ "id": i.to_string(), "filename": "a", "uploaded_filename": "a" })).collect();
+        assert_eq!((send("7", full.clone()).await, took()), (Err(400), (vec![], vec![])));
+        full["attachments"].as_array_mut().unwrap().pop();
+        assert_eq!(send("7", full).await.unwrap()["attachments"][9]["id"], "9");
+        took();
+
+        // Whatever fails, the message isn't sent, and nothing is tried twice.
+        let n = |(a, f): (Vec<String>, Vec<(String, Vec<u8>)>)| (a.len(), f.len());
+        assert_eq!((send("7", with("3", "5")).await, n(took())), (Err(400), (0, 1)));
+        for (code, err) in [(500, 400), (403, 403), (413, 413)] { says.store(code, Ordering::Relaxed); assert_eq!((send("7", with("2", "6")).await, n(took())), (Err(err), (1, 1)), "{code}") }
+        says.store(200, Ordering::Relaxed);
+        put.store(500, Ordering::Relaxed);
+        assert_eq!((send("7", with("2", "7")).await, n(took())), (Err(400), (1, 2)));
+        // Without the option, or when the account may send it, it's Discord's.
+        app.settings.write().unwrap().fake_nitro_stickers = false;
+        assert!(matches!(app.clone().request(req("POST", "/channels/7/messages", with("2", "8"))).await, Reply::Pass(true)));
+        app.settings.write().unwrap().fake_nitro_stickers = true;
+        app.st().stickers.get_mut("2").unwrap().guild = "9".into();
+        assert!(matches!(app.clone().request(req("POST", "/channels/7/messages", with("2", "9"))).await, Reply::Pass(true)) && n(took()) == (0, 0));
     }
     #[tokio::test]
     async fn messages_only_change_when_a_plugin_changes_them() {

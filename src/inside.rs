@@ -88,12 +88,15 @@ pub struct Room {
     pub commands: A, pub commands_taken: A, pub command: [[A; 12]; FEW],
     /// What to say instead of a command (address, length; 0: the command itself), and that for the one Discord has now.
     pub instead: [[A; 2]; FEW], swap: [A; 2],
-    /// Requests to make: number, method, address, length.
-    pub wants: A, pub wants_taken: A, pub want: [[A; 4]; FEW],
-    /// A request to copy, and what it was made with.
-    pattern_lock: A32, pattern_of: A, client: A, transport: [A; 2], pattern: [A; REQ / 8], kept: [A; 16],
+    /// Requests to make: number, method, address, length, and the body's.
+    pub wants: A, pub wants_taken: A, pub want: [[A; 6]; FEW],
+    patterns: [Pattern; 2], kept: [A; 16],
     pub slots: [Slot; SLOTS],
 }
+/// A request to copy, of which session it is, and what it was made with. The first is for requests without a body, the
+/// second was a new message: its headers are those of a request with JSON.
+#[repr(C)]
+struct Pattern { lock: A32, of: A, client: A, transport: [A; 2], data: [A; REQ / 8] }
 
 core::arch::global_asm!(r#"
 .globl cc_pair
@@ -346,6 +349,9 @@ unsafe fn drop_response(p: P) {
     call(f(DROP_HEADERS), p as usize, 0, 0);
     free(get(p, R_BODY + 8), get(p, R_BODY), 1);
 }
+/// Drops the body of a request, but not the request. The function wants the body's owner itself, the others where that is.
+unsafe fn drop_body(p: P) { call(*(get(p, BODY) as *const usize).add(4), get(p, BODY + 24), get(p, BODY + 8), get(p, BODY + 16)); }
+unsafe fn give_body(p: P, at: usize, len: usize) { for (i, v) in [&OURS as *const _ as usize, at, len, 0].into_iter().enumerate() { put(p, BODY + i * 8, v) } }
 unsafe fn set_body(p: P, at: usize, len: usize) {
     let to = if len == 0 { 1 } else { call(f(ALLOC), len, 1, 0) };
     // Out of memory: an empty answer.
@@ -365,25 +371,31 @@ impl Room {
         }
         false
     }
-    /// Copies a plain request of this session, once, for those cutecord makes.
+    /// Copies a plain request of this session, once, for those cutecord makes, and one with a body.
     unsafe fn remember(&self, client: usize, transport: [usize; 2], req: P, url: &[u8]) {
         let epoch = self.epoch.load(Acquire);
-        if self.pattern_of.load(Relaxed) == epoch || *req.add(METHOD) != 1 || get(req, BODY_KIND) != 0 || ![&b"/channels/"[..], b"/guilds/", b"/users/"].iter().any(|n| has(url, n)) { return }
-        lock(&self.pattern_lock);
-        if self.pattern_of.load(Relaxed) != epoch {
-            let p = self.pattern.as_ptr() as P;
-            if self.client.load(Relaxed) != 0 { drop_request(&self.client, &self.transport, p) }
+        let x = match (*req.add(METHOD), get(req, BODY_KIND)) {
+            (1, 0) if [&b"/channels/"[..], b"/guilds/", b"/users/"].iter().any(|n| has(url, n)) => &self.patterns[0],
+            (2, 1) if has(url, b"/channels/") && url.ends_with(b"/messages") => &self.patterns[1],
+            _ => return,
+        };
+        if x.of.load(Relaxed) == epoch { return }
+        lock(&x.lock);
+        if x.of.load(Relaxed) != epoch {
+            let p = x.data.as_ptr() as P;
+            if x.client.load(Relaxed) != 0 { drop_request(&x.client, &x.transport, p) }
             call(f(COPY), p as usize, req as usize, 0);
+            if get(p, BODY_KIND) == 1 { drop_body(p); put(p, BODY_KIND, 0) }
             // Without what belongs to that request alone. The one it was copied from still has them.
             for o in EXTRAS { let x = get(p, o); if x != 0 { (*(x as *const A)).fetch_sub(1, Relaxed); put(p, o, 0) } }
             free(get(p, URL + 8), get(p, URL), 1);
             for (i, v) in [0, 1, 0].into_iter().enumerate() { put(p, URL + i * 8, v) }
             (p.add(AGAIN) as *mut u32).write_unaligned(u32::MAX);
-            self.client.store(client, Relaxed);
-            for i in 0..2 { self.transport[i].store(transport[i], Relaxed) }
-            self.pattern_of.store(epoch, Release);
+            x.client.store(client, Relaxed);
+            for i in 0..2 { x.transport[i].store(transport[i], Relaxed) }
+            x.of.store(epoch, Release);
         }
-        unlock(&self.pattern_lock);
+        unlock(&x.lock);
     }
 }
 fn has(t: &[u8], what: &[u8]) -> bool { t.windows(what.len()).any(|w| w == what) }
@@ -448,10 +460,8 @@ unsafe extern "win64" fn poll(out: P, s: &'static Slot, cx: usize) -> P {
             }
             1 => {
                 if what == CHANGED && get(p, BODY_KIND) == 1 {
-                    let v = get(p, BODY) as *const usize;
-                    // It wants the owner itself. The others want to know where that is.
-                    call(*v.add(4), get(p, BODY + 24), get(p, BODY + 8), get(p, BODY + 16));
-                    for (i, v) in [&OURS as *const _ as usize, at, len, 0].into_iter().enumerate() { put(p, BODY + i * 8, v) }
+                    drop_body(p);
+                    give_body(p, at, len);
                 }
                 s.more.store(if s.answered() { s.code.load(Relaxed) } else { 0 }, Relaxed);
                 s.forget_answer(r);
@@ -505,15 +515,17 @@ unsafe fn own_requests(r: &'static Room, cx: usize) {
         let mut n = r.wants_taken.load(Relaxed);
         // Those cutecord gave up on.
         while r.wants.load(Acquire) != n && r.want[n % FEW][0].load(Relaxed) == 0 { n += 1; r.wants_taken.store(n, Release) }
-        if s.stage.load(Relaxed) == 0 && r.wants.load(Acquire) != n && !r.off() && r.pattern_of.load(Acquire) == r.epoch.load(Acquire) && r.epoch.load(Relaxed) != 0 && s.take() {
-            let [id, method, at, len] = &r.want[n % FEW];
-            lock(&r.pattern_lock);
-            call(f(COPY), p as usize, r.pattern.as_ptr() as usize, 0);
+        if s.stage.load(Relaxed) == 0 && r.wants.load(Acquire) != n && !r.off() && r.epoch.load(Relaxed) != 0 && r.patterns[(r.want[n % FEW][5].load(Relaxed) != 0) as usize].of.load(Acquire) == r.epoch.load(Acquire) && s.take() {
+            let [id, method, at, len, body, size] = &r.want[n % FEW];
+            let x = &r.patterns[(size.load(Relaxed) != 0) as usize];
+            lock(&x.lock);
+            call(f(COPY), p as usize, x.data.as_ptr() as usize, 0);
             for (i, v) in [0, at.load(Relaxed), len.load(Relaxed)].into_iter().enumerate() { put(p, URL + i * 8, v) }
             *p.add(METHOD) = method.load(Relaxed) as u8;
-            let x = start(&r.client, &r.transport, p);
-            unlock(&r.pattern_lock);
-            for i in 0..2 { s.inner[i].store(x[i], Relaxed) }
+            if size.load(Relaxed) != 0 { put(p, BODY_KIND, 1); give_body(p, body.load(Relaxed), size.load(Relaxed)) }
+            let f = start(&x.client, &x.transport, p);
+            unlock(&x.lock);
+            for i in 0..2 { s.inner[i].store(f[i], Relaxed) }
             s.more.store(id.load(Relaxed), Relaxed);
             s.stage.store(2, Relaxed);
             r.wants_taken.store(n + 1, Release);

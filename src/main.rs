@@ -19,6 +19,7 @@ mod draw;
 mod fakes;
 mod favorites;
 mod folded;
+mod gif;
 mod gradient;
 mod grey;
 mod pace;
