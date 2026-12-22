@@ -39,8 +39,8 @@ pub enum Act {
     AddRule(bool), DropRule(usize), Rule(usize),
     /// In cutecord's menus and dialogs: a menu entry; button n.
     Tool(crate::tools::Do), Press(usize),
-    /// Tab n of a dialog.
-    Tab(usize),
+    /// Tab n of a dialog; one of its pictures, larger.
+    Tab(usize), View(usize),
 }
 /// A text field.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -58,6 +58,8 @@ pub enum Shape { Text(Ink), Card, Warning, Chip, Line, Switch(bool), Button(bool
     Slider(usize, usize), Drop,
     /// Picture n, with rounded corners.
     Image(usize, f32), Select, Entry(bool),
+    /// A server without an icon: what its name starts with.
+    Acronym,
     /// The line under an open tab; something to click without a look of its own.
     Mark, Hit,
     /// MemberCount's: a dot, a ring, a microphone, and text, each in its colour.
@@ -348,6 +350,10 @@ impl Draw {
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.h / 2.), &if v { brush(blurple, fade)? } else { brush(ink, 0.28 * fade)? });
                         let r = i.h / 2.;
                         rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: if v { x + i.w - r } else { x + r }, Y: y + r }, radiusX: r - 4., radiusY: r - 4. }, &brush([1.; 3], 1.)?);
+                    }
+                    Shape::Acronym => {
+                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 16.), &brush(ink, 0.1)?);
+                        if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, 0.9)?) }
                     }
                     Shape::Mark => rt.FillRectangle(&rect(x, y, i.w, i.h), &brush(ink, 1.)?),
                     Shape::Hit => if on { rt.FillRectangle(&rect(x + 12., y + i.h - 2., i.w - 24., 2.), &brush(ink, 0.6)?) },

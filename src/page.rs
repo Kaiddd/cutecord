@@ -295,7 +295,7 @@ impl Page {
             },
             Act::AddRule(regex) => { self.find[regex as usize].clear(); self.change(|s| s.text_replace.push(Rule { regex, ..Default::default() })) }
             Act::DropRule(n) => self.remove(n),
-            Act::Edit(_) | Act::Tool(_) | Act::Press(_) | Act::Tab(_) => {}
+            Act::Edit(_) | Act::Tool(_) | Act::Press(_) | Act::Tab(_) | Act::View(_) => {}
         }
         let _ = self.build();
     }
