@@ -49,6 +49,8 @@ pub fn menu_of<'a>(ids: impl IntoIterator<Item = &'a str>) -> Option<Of> {
         "mark-guild-read" | "guild-notifications" | "hide-muted-channels" => Some(Of::Guild),
         // Also in the menu of a direct message, which is somebody's.
         "mark-channel-read" | "mute-channel" | "unmute-channel" | "edit-channel" | "channel-copy-link" => { channel = Some(Of::Channel); None }
+        // What stays in the menu of a deleted picture.
+        "copy-link" => { channel = channel.or(Some(Of::Message)); None }
         _ => None,
     }).or(channel)
 }
@@ -372,6 +374,7 @@ mod tests {
         assert_eq!(menu_of(["cm3-root-mark-channel-read", "cm3-root-edit-channel"]), Some(Of::Channel));
         assert_eq!(menu_of(["cm3-root-mark-channel-read", "cm3-root-user-profile"]), Some(Of::User));
         assert_eq!(menu_of(["rail-home", "cm1-root-premium-subscribe"]), Some(Of::Header));
+        assert_eq!(menu_of(["cm3-root-copy-link", "cm3-root-copy-id"]), Some(Of::Message));
         assert_eq!(menu_of(["cm3-root-something", "rail-home"]), None);
     }
     #[test]

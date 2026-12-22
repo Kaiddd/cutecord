@@ -4,6 +4,7 @@ mod cave;
 mod codec;
 mod copyfile;
 mod install;
+mod kept;
 mod launch;
 mod logged;
 mod colors;
@@ -109,7 +110,7 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, cave: Option<cave::Cave>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
-    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, reply: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
+    fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, kept: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, reply: Option<sidebar::Extension>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     safe::starting(exe);
@@ -131,12 +132,13 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let mut new = |on: bool, name: &str, find| hook(on, name, if safe::allowed() { find } else { |_| bail!(safe::WHY) });
     let reacted = new(s.plugins.who_reacted, "WhoReacted", reacted::find);
     let logged = new(s.red_deletes() || s.colored_messages(), if s.red_deletes() { "MessageLogger" } else { "RoleColorEverywhere (messages)" }, logged::find);
+    let kept = new(s.plugins.message_logger, "MessageLogger", kept::find);
     let colors = new(s.plugins.role_color_everywhere, "RoleColorEverywhere", colors::find);
     let author = new(s.plugins.show_me_your_name, "ShowMeYourName", author::find);
     let copy = new(s.plugins.copy_file_contents, "CopyFileContents", copyfile::find);
     let reply = new(s.plugins.no_reply_mention, "NoReplyMention", reply::find);
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
-    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, colors, author, copy, reply, video };
+    let f = Found { key, patches, section, room, cave, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, colors, author, copy, reply, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -190,6 +192,9 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             let mut marks = logged::Marks::new(hook(f.logged.take(), logged::ROOM)?.unwrap_or(0), p.pid);
             marks.style(&s);
             { let st = app.st(); marks.add(st.deleted.keys().filter(|i| !st.plain.contains(*i))); }
+            let mut kept = logged::Marks::new(hook(f.kept.take(), kept::ROOM)?.unwrap_or(0), p.pid);
+            kept.add(app.st().deleted.keys());
+            *app.kept.lock().unwrap() = kept;
             app.st().red = marks.on();
             *app.logged.lock().unwrap() = marks;
             let colors = colors::Colors::new(hook(f.colors.take(), colors::ROOM)?.unwrap_or(0), p.pid);
@@ -264,7 +269,7 @@ fn main() {
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
             match video_module(&e) { Ok((n, p)) => println!("  video decoders: {} in {n}", p.len()), Err(e) => println!("  {e:#}") }
-            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find), ("CopyFileContents", copyfile::find), ("NoReplyMention", reply::find)] {
+            for (name, find) in [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("MessageLogger", kept::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find), ("CopyFileContents", copyfile::find), ("NoReplyMention", reply::find)] {
                 match scan::Pe::open(&e).and_then(|pe| find(&pe)) { Ok(x) => println!("  {name}: {}", x.changes()), Err(e) => println!("  {e:#}") }
             }
             println!("  rollout experiments: {}", scan::Pe::open(&e)?.rollout_experiments().unwrap_or_default().join(", "));
@@ -306,7 +311,7 @@ mod tests {
         add("section", section.unwrap().place(base, to).unwrap().1);
         add("room", room.unwrap().place(base, to, (100., 100.)).unwrap().1);
         add("cave", cave.unwrap().place(base, to).unwrap().1);
-        for (name, find) in [("favorites", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("voice", voice::find), ("reacted", reacted::find), ("logged", logged::find), ("colors", colors::find), ("author", author::find), ("copy", copyfile::find), ("reply", reply::find)] {
+        for (name, find) in [("favorites", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("voice", voice::find), ("reacted", reacted::find), ("logged", logged::find), ("kept", kept::find), ("colors", colors::find), ("author", author::find), ("copy", copyfile::find), ("reply", reply::find)] {
             add(name, find(&pe).unwrap().place(base, to).unwrap().1);
         }
         all.sort_unstable();

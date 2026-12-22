@@ -398,9 +398,16 @@ fn mix(colors: usize, s: &Settings) -> [(usize, Vec<u8>); 2] {
 fn look(s: &Settings) -> Vec<u8> { match (s.red_deletes(), &*s.delete_style) { (false, _) => [0, 0], (_, "overlay") => [0, OVERLAY], _ => [TEXT, 0] }.map(u32::to_le_bytes).concat() }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::arch::asm;
+
+    /// The shared memory with these ids in it.
+    pub fn filled(ids: &[u64]) -> Vec<u64> {
+        let (mut m, mut room) = (Marks::default(), vec![0u64; ROOM / 8]);
+        for id in ids { let o = m.slot(*id).unwrap(); room[o / 8] = *id }
+        room
+    }
 
     // Stand-ins for Discord's two functions. They change everything a function may change.
     core::arch::global_asm!(r#"

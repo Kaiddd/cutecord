@@ -1,0 +1,247 @@
+//! MessageLogger: what can't be done with a message that was deleted isn't offered for it.
+//!
+//! As in Vencord, its menu has no edit, reply, delete and so on, and the up arrow edits the message before it.
+//! Discord asks a function for each entry of the menu, one for the reactions on top of it and one for whether
+//! a message can be edited. Our code runs in place of those: for a message in the memory shared with cutecord
+//! it gives the answer they have for "no", and for any other it goes on to them.
+use crate::{logged, scan::{Patch, Pe}, sidebar::Extension};
+use anyhow::{bail, Context, Result};
+use regex::bytes::Regex;
+
+/// The shared memory is like the one for the red messages: a `logged::Marks` fills it.
+pub const ROOM: usize = logged::ROOM;
+/// The entries Vencord takes away.
+const GONE: [&str; 11] = ["add-reaction", "edit", "reply", "forward", "thread", "pin", "delete", "mark-unread", "apps", "bookmark", "reminder"];
+
+// The slots: the shared memory, the three functions of Discord's, then numbers: which entries go (a bit each),
+// where the message is in what an entry is made from, where it is in the menu, and where the id is in a message.
+// Everything Discord's functions get stays as it is, so that they can go on as if they had been called themselves.
+core::arch::global_asm!(r#"
+.globl cc_kept_entry
+.globl cc_kept_quick
+.globl cc_kept_edit
+.globl cc_kept_slots
+.globl cc_kept_end
+.p2align 4
+cc_kept_entry:
+    movzx eax, byte ptr [r8]
+    cmp eax, 63
+    ja 1f
+    mov r10, [rip+cc_kept_slots+32]
+    bt r10, rax
+    jnc 1f
+    mov rax, [rdx]
+    add rax, [rip+cc_kept_slots+40]
+    mov rax, [rax]
+    mov rax, [rax]
+    call 7f
+    je 1f
+    mov qword ptr [rcx], -1
+    mov rax, rcx
+    ret
+1:  jmp [rip+cc_kept_slots+8]
+.p2align 4
+cc_kept_quick:
+    mov rax, [rip+cc_kept_slots+48]
+    mov rax, [rcx+rax]
+    call 7f
+    je 1f
+    xor eax, eax
+    ret
+1:  jmp [rip+cc_kept_slots+16]
+.p2align 4
+cc_kept_edit:
+    mov rax, rcx
+    call 7f
+    je 1f
+    xor eax, eax
+    ret
+1:  jmp [rip+cc_kept_slots+24]
+// Whether the message in rax is there: not zero. Only changes rax, r9, r10 and r11.
+7:  add rax, [rip+cc_kept_slots+56]
+    mov r11, [rax]
+    mov r9, [rip+cc_kept_slots]
+    movabs rax, 0x9E3779B97F4A7C15
+    imul rax, r11
+    shr rax, 50
+    mov r10d, 64
+3:  cmp qword ptr [r9+rax*8+0x1000], 0
+    je 5f
+    cmp [r9+rax*8+0x1000], r11
+    je 4f
+    inc eax
+    and eax, 0x3fff
+    dec r10d
+    jne 3b
+    ret
+4:  test r11, r11
+5:  ret
+.p2align 3
+cc_kept_slots: .fill 8, 8, 0
+cc_kept_end:
+"#);
+extern "C" { fn cc_kept_entry(); fn cc_kept_quick(); fn cc_kept_edit(); static cc_kept_slots: u8; static cc_kept_end: u8; }
+
+/// The instructions, where the second and the third part start and where the slots are.
+fn code() -> (Vec<u8>, usize, usize, usize) {
+    unsafe {
+        let a = cc_kept_entry as *const () as *const u8;
+        let at = |p: *const u8| p as usize - a as usize;
+        (std::slice::from_raw_parts(a, at(&raw const cc_kept_end)).to_vec(), at(cc_kept_quick as *const () as _), at(cc_kept_edit as *const () as _), at(&raw const cc_kept_slots))
+    }
+}
+
+fn number(b: &[u8]) -> usize { u32::from_le_bytes(b.try_into().unwrap()) as usize }
+
+/// The id of each entry, from the code that returns them: `lea rax, [id]; mov edx, length; ret`, the last two
+/// maybe shared with others. None for those that have two.
+fn ids(pe: &Pe, table: usize) -> Vec<Option<String>> {
+    let rel = |at: usize| Some((at + 4).wrapping_add(i32::from_le_bytes(pe.bytes(at, 4)?.try_into().ok()?) as isize as usize));
+    let one = |at: usize| {
+        if pe.bytes(at, 3)? != [0x48, 0x8d, 0x05] { return None }
+        let (text, mut t) = (rel(at + 3)?, at + 7);
+        match pe.bytes(t, 1)?[0] { 0xeb => t = (t + 2).wrapping_add(pe.bytes(t + 1, 1)?[0] as i8 as isize as usize), 0xe9 => t = rel(t + 1)?, _ => {} }
+        let d = pe.bytes(t, 6)?;
+        if d[0] != 0xba || d[5] != 0xc3 { return None }
+        String::from_utf8(pe.bytes(text, Some(number(&d[1..5])).filter(|n| *n < 64)?)?.to_vec()).ok()
+    };
+    (0..64).map(|i| one((rel(table + i * 4)?).wrapping_sub(4 + i * 4))).collect()
+}
+
+pub fn find(pe: &Pe) -> Result<Extension> {
+    const WHAT: &str = "menu of deleted messages";
+    let one = |v: Vec<usize>, what: &str| -> Result<usize> { let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) }; Ok(x) };
+    let only = |re: &str, what: &str| -> Result<usize> { one(pe.code_matches(&Regex::new(re)?)?, what) };
+    let to = |at: usize| -> Result<usize> { Ok((at + 4).wrapping_add(i32::from_le_bytes(pe.bytes(at, 4).context("code")?.try_into()?) as isize as usize)) };
+    let n = |at: usize| -> Result<usize> { Ok(number(pe.bytes(at, 4).context("code")?)) };
+    let patch = |call: usize| -> Result<Patch> { Ok(Patch { what: WHAT.into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("code")?.into(), new: vec![] }) };
+    let has = |f: usize, what: &[u8]| -> Result<bool> { let (a, z) = pe.function_range(f)?; Ok(memchr::memmem::find(pe.bytes(a, z - a).context("code")?, what).is_some()) };
+
+    // What makes an entry: mov r13, [rdx]; movzx eax, byte [r8]; and a jump by that.
+    let entry = pe.function_start(only(r"(?s-u)\x4c\x8b\x2a\x41\x0f\xb6\x00\x48\x8d\x0d....\x48\x63\x04\x81\x48\x01\xc8\xff\xe0", "ways to make an entry")?)?;
+    let (_, end) = pe.function_range(entry)?;
+    // "None" is mov [rsi], -1, with rsi from rcx.
+    let none = |f| Ok::<_, anyhow::Error>(has(f, &[0x48, 0xc7, 0x06, 255, 255, 255, 255])? && has(f, &[0x48, 0x89, 0xce])?);
+    if !none(entry)? { bail!("{WHAT}: every entry is always there") }
+    // Its entries' ids, from a function it calls: movzx eax, byte [rcx]; and a jump by that.
+    let mut bits = vec![];
+    for at in pe.code_matches(&Regex::new(r"(?s-u)\x0f\xb6\x01\x48\x8d\x15....\x48\x63\x04\x82\x48\x01\xd0\xff\xe0")?)? {
+        let ids = ids(pe, to(at + 6)?);
+        if ids[0].as_deref() != Some(GONE[0]) || !pe.callers(at)?.iter().any(|c| (entry..end).contains(c)) { continue }
+        let mut b = 0u64;
+        for g in GONE {
+            let v: Vec<usize> = (0..64).filter(|i| ids[*i].as_deref() == Some(g)).collect();
+            b |= 1 << one(v, g)?;
+        }
+        bits.push(b as usize);
+    }
+    let bits = one(bits, "lists of entries")?;
+    // Both callers compare what they got with -1.
+    let entries = pe.callers(entry)?;
+    for c in &entries {
+        let d = pe.bytes(c + 5, 16).context("code")?;
+        if !d.windows(4).any(|w| matches!(w[0], 0x48 | 0x49) && w[1] == 0x83 && w[2] & 0xf8 == 0xf8 && w[3] == 255) { bail!("{WHAT}: unexpected use of an entry") }
+    }
+    if entries.is_empty() { bail!("{WHAT}: no entries") }
+
+    // What makes the menu copies the message: mov rdx, [rdi + message]; lea rcx, ..; call; nop; lea rdx, ..; mov r8d, size
+    let at = only(r"(?s-u)\x48\x8b\x97....\x48\x8d\x8d....\xe8....\x90\x48\x8d\x95....\x41\xb8....\x4c\x8b\xb5....\x4c\x89\xf1\xe8....\x4c\x89\xb5", "menus")?;
+    let (message, copy, size) = (n(at + 3)?, to(at + 15)?, pe.bytes(at + 29, 4).context("code")?);
+    // An entry copies it again: mov r12, [r13 + from]; call; mov .., rax; mov rdx, [r12]; lea rcx, ..; call the same; and the same size.
+    let re = Regex::new(r"(?s-u)\x4d\x8b\x65(.)\xe8....\x48\x89\x85....\x49\x8b\x14\x24\x48\x8d\x8d....\xe8(....)\x90\x48\x8d\x95....\x41\xb8(....)")?;
+    let v = re.captures_iter(pe.bytes(entry, end - entry).context("code")?).filter(|c| to(entry + c.get(2).unwrap().start()).is_ok_and(|t| t == copy) && &c[3] == size).map(|c| c[1][0] as usize).collect();
+    let from = one(v, "messages of an entry")?;
+
+    // Whether there are reactions to pick from: not with a selection, else a check of [rcx + message].
+    let quick = only(r"(?s-u)\x48\x83\x79.\xff\x74.\x31\xf6\xeb.\x48\x89\xce\x4c\x8d\x05....\x48\x8d\x7d.\x48\x89\xf9\xe8....\x48\x8b\x17\x48\x83\xc2\x10\x4c\x8b\x86....\x48\x8d\x4d.\xe8", "checks for reactions")?;
+    if n(quick + 43)? != message { bail!("{WHAT}: reactions for something else") }
+    // That one looks its channel up: add rdi, channel. The message's own id is right before it.
+    let check = to(quick + 52)?;
+    let id = Regex::new(r"(?s-u)\x48\x81\xc7(....)\x4c\x89\xe1\x48\x89\xfa\xe8")?.captures(pe.bytes(check, 0x80).context("code")?).map(|c| number(&c[1])).context("menu of deleted messages: no channel")? - 8;
+    let quick = pe.function_start(quick)?;
+    let quicks = pe.callers(quick)?;
+    if quicks.is_empty() { bail!("{WHAT}: no reactions") }
+
+    // The up arrow goes through the messages: lea rcx, [r12 + 16]; mov rdx, rsi; call; ..; test al, al; je
+    let edit = only(r"(?s-u)\x4d\x8d\x77\xf0\x4d\x8b\x67\xf0\x49\x8d\x4c\x24\x10\x48\x89\xf2\xe8....\x48\x89\xe9\x4c\x89\xea\x84\xc0\x74", "searches for a message to edit")? + 16;
+    // and uses the id of the one it found: mov rcx, [r12 + 16 + id]
+    if !has(edit, &[&[0x49, 0x8b, 0x8c, 0x24][..], &(id as u32 + 16).to_le_bytes()].concat())? { bail!("{WHAT}: ids are somewhere else") }
+
+    let (mut code, second, third, slots) = code();
+    for (i, n) in [bits, from, message, id].into_iter().enumerate() { code[slots + 32 + i * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes()) }
+    let mut calls = vec![(patch(edit)?, third)];
+    for c in entries { calls.push((patch(c)?, 0)) }
+    for c in quicks { calls.push((patch(c)?, second)) }
+    Ok(Extension::hooks(code, slots, vec![(slots + 8, entry), (slots + 16, quick), (slots + 24, to(edit + 1)?)], calls))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::arch::asm;
+
+    // A stand-in for Discord's functions: says what it got, and changes everything a function may change.
+    core::arch::global_asm!(r#"
+    cc_test_kept:
+        mov rax, rcx
+        add rax, rdx
+        add rax, r8
+        add rax, 5
+        xor ecx, ecx
+        xor edx, edx
+        mov r8, -1
+        mov r9, -1
+        mov r10, -1
+        mov r11, -1
+        ret
+    "#);
+    extern "C" { fn cc_test_kept(); }
+
+    #[test]
+    fn deleted_messages_offer_less() {
+        use windows_sys::Win32::System::Memory::*;
+        let ids: Vec<u64> = (1..3000).map(|i| 1_400_000_000_000_000_000 + (i << 22)).collect();
+        let room = logged::tests::filled(&ids);
+        let (mut c, second, third, slots) = code();
+        for (i, v) in [room.as_ptr() as u64, cc_test_kept as *const () as u64, cc_test_kept as *const () as u64, cc_test_kept as *const () as u64, 1 << 0 | 1 << 5 | 1 << 63, 0x50, 0x80, 0x18].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
+        unsafe {
+            let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
+            std::ptr::copy_nonoverlapping(c.as_ptr(), at, c.len());
+            // Calls one part; the registers it must keep are checked.
+            let call = |part: usize, a: u64, b: u64, x: u64| -> u64 {
+                let (r, kept): (u64, u64);
+                asm!("push rbx", "push rbp", "mov rbx, 77", "mov rbp, 78", "mov r12, rsp", "and rsp, -16", "sub rsp, 32", "call r14", "add rsp, 32", "mov r15, r12", "and r15, -16", "sub r15, rsp", "mov rsp, r12", "add r15, rbx", "add r15, rbp", "pop rbp", "pop rbx",
+                    in("r14") at.add(part), in("rcx") a, in("rdx") b, in("r8") x, lateout("rax") r, lateout("r15") kept, out("r12") _, clobber_abi("win64"));
+                assert_eq!(kept, 155);
+                r
+            };
+            for (id, gone) in [(ids[0], true), (ids[2998], true), (ids[0] + 1, false), (0, false)] {
+                let message = [0u64, 0, 0, id];
+                let held = message.as_ptr() as u64;
+                let mut env = [0u64; 20];
+                env[10] = &raw const held as u64;
+                env[16] = held;
+                let env = env.as_ptr() as u64;
+                for (tag, listed) in [(0u8, true), (5, true), (63, true), (1, false), (62, false), (64, false), (255, false)] {
+                    let (mut out, action) = ([3u64; 2], [tag, 9]);
+                    let (o, e, x) = (out.as_mut_ptr() as u64, &raw const env as u64, action.as_ptr() as u64);
+                    let r = call(0, o, e, x);
+                    if gone && listed { assert_eq!((r, std::ptr::read_volatile(&out)), (o, [u64::MAX, 3])) } else { assert_eq!((r, std::ptr::read_volatile(&out)), (o.wrapping_add(e).wrapping_add(x) + 5, [3, 3])) }
+                }
+                assert_eq!(call(second, env, 6, 7), if gone { 0 } else { env + 18 });
+                assert_eq!(call(third, held, 6, 7), if gone { 0 } else { held + 18 });
+            }
+            VirtualFree(at as _, 0, MEM_RELEASE);
+        }
+    }
+
+    /// Needs a real client: `CUTECORD_TEST_EXE=...\Discord.exe cargo test`.
+    #[test]
+    fn real_client() {
+        let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
+        let pe = Pe::open(std::path::Path::new(&p)).unwrap();
+        let (b, p) = find(&pe).unwrap().place(pe.base, pe.base + 0x3000_0000).unwrap();
+        println!("{:x?} {:x?}", b[code().3..].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(), p.iter().map(|p| p.rva).collect::<Vec<_>>());
+        assert_eq!(p.len(), 5);
+    }
+}
