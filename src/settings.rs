@@ -264,6 +264,8 @@ pub struct Settings {
     /// Off in Vencord, which also has a button on messages. This is the only way to it here.
     pub raw_click: String,
     pub raw_message_menu: bool,
+    /// Vencord's "plugin UI elements": whether the button over messages is there.
+    pub raw_button: bool,
     pub raw_sort: bool,
     pub raw_strip: bool,
     pub icon_format: String,
@@ -302,7 +304,7 @@ impl Default for Settings {
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
             fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_stream_quality: true, fake_nitro_no_embed_check: false, request_dates: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
-            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, inverse_shift_reply: false, fake_nitro_emoji_size: 48, text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }], raw_click: "Left".into(), raw_message_menu: false, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, who_reacted_clickable: true, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_event_quotes: true, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], loading_delimiter: "|".into(), disable_analytics: true, allow_badge_tracking: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., boosted_volumes: Default::default(),
+            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, inverse_shift_reply: false, fake_nitro_emoji_size: 48, text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }], raw_click: "Left".into(), raw_message_menu: false, raw_button: true, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, who_reacted_clickable: true, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_event_quotes: true, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], loading_delimiter: "|".into(), disable_analytics: true, allow_badge_tracking: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., boosted_volumes: Default::default(),
         }
     }
 }

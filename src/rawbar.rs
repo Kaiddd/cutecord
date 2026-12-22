@@ -5,7 +5,7 @@ use crate::{app::App, clicks, launch, pop, scan::{Patch, Pe}, settings::Settings
 use anyhow::{bail, Context, Result};
 use std::sync::{atomic::Ordering, Arc};
 
-/// Shared memory: the icon's number (0: Discord's own), then whether the mouse buttons are swapped.
+/// Shared memory: the icon's number (0: Discord's own), then whether the mouse buttons are swapped, and whether it's hidden.
 pub const ROOM: usize = 0x1000;
 
 // Replaces the call that adds the reaction button (rcx: the bar, rdx: whether there's one, r8: what all buttons are made with).
@@ -15,6 +15,9 @@ core::arch::global_asm!(r#"
 .globl cc_raw_end
 .p2align 4
 cc_raw:
+    mov r10, [rip+cc_raw_slots+32]
+    cmp byte ptr [r10+3], 0
+    jne 9f
     push rbx
     push rsi
     push rdi
@@ -58,7 +61,7 @@ cc_raw:
     pop rdi
     pop rsi
     pop rbx
-    jmp [rip+cc_raw_slots+24]
+9:  jmp [rip+cc_raw_slots+24]
 11: .ascii "View Raw (Left Click) / Copy Raw (Right Click)"
 12: .ascii "Copy Raw (Left Click) / View Raw (Right Click)"
 13: .ascii "view-raw"
@@ -107,7 +110,7 @@ pub fn find(pe: &Pe) -> Result<Extension> {
 pub fn tell(pid: u32, at: usize, icon: Option<u16>, s: &Settings) {
     if at == 0 { return }
     let [a, b] = icon.unwrap_or(0).to_le_bytes();
-    launch::poke(pid, at, &[a, b, (s.raw_click == "Right") as u8]);
+    launch::poke(pid, at, &[a, b, (s.raw_click == "Right") as u8, !s.raw_button as u8]);
 }
 
 /// The button was pressed, on the thread of the page.
@@ -181,6 +184,12 @@ mod tests {
                 cc_reacted_test(p as usize, regs.as_ptr(), out.as_mut_ptr());
                 assert_eq!((out[0], &out[1..]), (10, &regs[1..]));
                 assert_eq!(std::mem::take(&mut *DID.lock().unwrap()), [format!("77 view-raw {seen} {label} 5c 0 1"), "7 hover-bar-view-raw".into(), "add 8 to 5".into(), "react 9 6 77".into()]);
+                // Hidden: only Discord's own.
+                shared.add(3).write_volatile(1);
+                cc_reacted_test(p as usize, regs.as_ptr(), out.as_mut_ptr());
+                assert_eq!((out[0], &out[1..]), (10, &regs[1..]));
+                assert_eq!(std::mem::take(&mut *DID.lock().unwrap()), ["react 5 6 77"]);
+                shared.add(3).write_volatile(0);
             }
         }
     }

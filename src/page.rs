@@ -21,7 +21,7 @@ const MOST: usize = 8;
 const AREA: f32 = 84.;
 pub struct Page {
     app: Arc<App>, hwnd: HWND, owner: HWND, d: Draw, rt: Option<ID2D1HwndRenderTarget>,
-    base: Layer, /// The open window: a plugin's id, or an author's name. / Those under it.
+    base: Layer, /// The open window: a plugin's id, `ELEMENTS`, or an author's name. / Those under it.
     dialog: Option<(&'static str, Layer)>, back: Vec<(&'static str, Layer)>, menu: Option<(Act, Layer)>,
     width: f32, view: f32, hover: Option<Act>, drag: Option<(f32, f32)>,
     edit: Option<Edit>, search: String, filter: usize, tags: Vec<&'static str>, /// Plugins that came with an update of the last two days.
@@ -139,7 +139,7 @@ impl Page {
         if let Some((id, old)) = self.dialog.take() {
             let w = 600f32.min(self.width - 48.);
             let mut b = Build { page: self, s: &s, x: 24., y: 24., w: w - 48., items: vec![] };
-            match info(id) { Some(p) => b.dialog(p)?, None => b.author(id)? }
+            match info(id) { Some(p) => b.dialog(p)?, None if id == ELEMENTS => b.elements()?, None => b.author(id)? }
             let (items, h) = (b.items, b.y + 24.);
             let view = h.min(self.view - 48.);
             let mut l = Layer { items, height: h, scroll: old.scroll, x: (self.width - w) / 2., y: (self.view - view) / 2., w, view };
@@ -491,6 +491,7 @@ impl Page {
 }
 
 /// Lays out one page or dialog from top to bottom.
+const ELEMENTS: &str = "UI elements";
 struct Build<'a> { page: &'a Page, s: &'a Settings, x: f32, y: f32, w: f32, items: Vec<Item> }
 impl Build<'_> {
     fn add(&mut self, shape: Shape, act: Option<Act>, layout: Option<IDWriteTextLayout>, x: f32, y: f32, w: f32, h: f32) -> &mut Item {
@@ -601,6 +602,8 @@ impl Build<'_> {
                     b.y = top + 128. - 16.;
                     Ok(())
                 })?;
+                self.y += 8.;
+                self.elements_card()?;
                 self.y += 20.;
                 self.title("Filters")?;
                 self.field(Key::Search, "Search for a plugin...", self.x, self.w, 40.)?;
@@ -776,6 +779,39 @@ impl Build<'_> {
     fn face(&mut self, name: &str, act: Option<Act>, x: f32, y: f32, size: f32) -> Result<()> {
         let (l, ..) = self.page.text(&name.chars().take(1).collect::<String>().to_uppercase(), size / 2., 500, size, 1)?;
         self.add(Shape::Initial, act, Some(l), x, y, size, size);
+        Ok(())
+    }
+    fn elements_card(&mut self) -> Result<()> {
+        let n = self.items.len();
+        self.card(Shape::Card, |b| {
+            b.add(Shape::Svg(Svg::Next), None, None, b.x + b.w - 24., b.y + 6., 24., 24.);
+            b.text("Manage plugin UI elements", 16., 600, Ink::Text, 0.)?;
+            b.text("Allows you to hide buttons you don't like", 12., 400, Ink::Text, 0.)
+        })?;
+        self.items[n].act = Some(Act::Details(ELEMENTS));
+        Ok(())
+    }
+    /// Which buttons plugins add to Discord. None of them has one next to the message box.
+    fn elements(&mut self) -> Result<()> {
+        self.icon(CLOSE, Act::Close, self.x + self.w - 24., self.y + 4.)?;
+        self.y += 4.;
+        self.text("Manage plugin UI elements", 20., 600, Ink::Text, 24.)?;
+        let mut raw = vec![];
+        if self.s.plugins.view_raw { raw.push(("ViewRaw", Svg::Raw, "raw_button")) }
+        for (title, about, all) in [("Chatbar Buttons", "These are the buttons on the right side of the chat input bar", vec![]), ("Message Popover Buttons", "These are the floating buttons on the right when you hover over a message", raw)] {
+            self.text(title, 20., 600, Ink::Text, 8.)?;
+            self.text(about, 14., 400, Ink::Muted, 20.)?;
+            if all.is_empty() { self.text("Buttons of enabled plugins will appear here.", 16., 500, Ink::Muted, 16.)?; }
+            for (name, icon, option) in all {
+                self.add(Shape::Svg(icon), None, None, self.x, self.y + 4., 20., 20.);
+                let (l, _, h) = self.page.text(name, 16., 600, self.w - 100., 1)?;
+                self.add(Shape::Text(Ink::Text), None, Some(l), self.x + 36., self.y + (28. - h) / 2., self.w - 100., h);
+                self.add(Shape::Switch(self.s.option(option)), Some(Act::Option(option)), None, self.x + self.w - 44., self.y, 44., 28.);
+                self.y += 28. + 16.;
+            }
+            self.y += 16.;
+        }
+        self.y -= 32.;
         Ok(())
     }
     /// An author's window: everything they made, as on the page.
@@ -967,6 +1003,7 @@ mod tests {
                 ("lines", 1, |p| { p.edit = None; p.act(Act::Close, 0., 0.); p.act(Act::Details("loading_quotes"), 0., 0.); p.change(|s| s.set_text("loading_quotes", "one|two")); p.act(Act::Edit(Key::Option("loading_quotes")), 0., 0.); for _ in 0..4 { p.key(VK_RETURN); } p.char(b'x' as u16); assert!(p.area().is_some() && p.app.s().loading_quotes.len() == 2); p.reveal(); let l = &mut p.dialog.as_mut().unwrap().1; l.scroll = l.end(); }),
                 ("about", 1, |p| { p.done(); p.act(Act::Close, 0., 0.); p.act(Act::Details("fix_images_quality"), 0., 0.); p.hover = Some(Act::Favorite("fix_images_quality")) }),
                 ("author", 1, |p| { p.act(Act::Close, 0., 0.); p.act(Act::Details("no_track"), 0., 0.); p.act(Act::Author("Cynosphere"), 0., 0.); }),
+                ("elements", 1, |p| { p.leave(); p.leave(); p.act(Act::Details(ELEMENTS), 0., 0.); p.act(Act::Option("raw_button"), 0., 0.); assert!(!p.app.s().raw_button); }),
                 ("experiments", 1, |p| { p.leave(); p.leave(); p.act(Act::Details("experiments"), 0., 0.); }),
                 ("authors", 1, |p| {
                     // Back to the plugin the author was opened from, then to the page.
