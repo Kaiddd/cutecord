@@ -31,7 +31,8 @@ const OVERLAY: u32 = 0xf047_4726;
 // The slots: the shared memory, the two functions of Discord's, then numbers: where the message's row is in the
 // caller's frame, where the id is in the row, where it is in a message, and which highlight a mention has. Then where the
 // message is in the row (0: not known), its author in that, and their id in that. For "(edited)": where its message is in
-// the caller's frame, Discord's two functions that draw it, and the one that gives it a colour.
+// the caller's frame, Discord's two functions that draw it, and the one that gives it a colour. Last, where the time's colour is in
+// what has the colours.
 core::arch::global_asm!(r#"
 .globl cc_logged_colors
 .globl cc_logged_kind
@@ -39,6 +40,7 @@ core::arch::global_asm!(r#"
 .globl cc_logged_edited_too
 .globl cc_logged_small
 .globl cc_logged_time
+.globl cc_logged_time_too
 .globl cc_logged_slots
 .globl cc_logged_end
 .p2align 4
@@ -279,6 +281,20 @@ cc_logged_time:
     test eax, eax
     cmovne r14d, eax
 1:  ret
+// The same where messages are laid out another way: mov edx, [rsi + colour]. r13 is where the id is, and rax is still needed.
+.p2align 4
+cc_logged_time_too:
+    mov rdx, [rip+cc_logged_slots+112]
+    mov edx, [rsi+rdx]
+    push rdx
+    mov rcx, [r13]
+    call 7b
+    pop rdx
+    je 1f
+    mov ecx, [r9]
+    test ecx, ecx
+    cmovne edx, ecx
+1:  ret
 // (what's drawn, its colour)
 .p2align 4
 cc_logged_small:
@@ -289,10 +305,10 @@ cc_logged_small:
     cmovne edx, eax
     jmp [rip+cc_logged_slots+104]
 .p2align 3
-cc_logged_slots: .fill 14, 8, 0
+cc_logged_slots: .fill 15, 8, 0
 cc_logged_end:
 "#);
-extern "C" { fn cc_logged_colors(); fn cc_logged_kind(); fn cc_logged_edited(); fn cc_logged_edited_too(); fn cc_logged_small(); fn cc_logged_time(); static cc_logged_slots: u8; static cc_logged_end: u8; }
+extern "C" { fn cc_logged_colors(); fn cc_logged_kind(); fn cc_logged_edited(); fn cc_logged_edited_too(); fn cc_logged_small(); fn cc_logged_time(); fn cc_logged_time_too(); static cc_logged_slots: u8; static cc_logged_end: u8; }
 
 /// Where the parts for "(edited)" are: the two that come before Discord's, and the one for the colour.
 fn small() -> [usize; 3] { [cc_logged_edited as *const () as usize, cc_logged_edited_too as *const () as usize, cc_logged_small as *const () as usize].map(|a| a - cc_logged_colors as *const () as usize) }
@@ -417,6 +433,10 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         Ok(at) => x.instead(pe, at, cc_logged_time as *const () as usize - cc_logged_colors as *const () as usize)?,
         Err(e) => eprintln!("times of deleted messages: {e:#}"),
     }
+    match time_too(pe) {
+        Ok((at, color)) => { x.instead(pe, at, cc_logged_time_too as *const () as usize - cc_logged_colors as *const () as usize)?; x.number(slots + 112, color) }
+        Err(e) => eprintln!("times of deleted messages in the other layout: {e:#}"),
+    }
     Ok(x)
 }
 
@@ -433,6 +453,29 @@ fn time(pe: &Pe) -> Result<usize> {
     }
     let [at] = v[..] else { bail!("found {}", v.len()) };
     Ok(at)
+}
+
+/// The same for the other layout, and where the colour is.
+fn time_too(pe: &Pe) -> Result<(usize, usize)> {
+    // The id is what's in the time's name: mov rax, [rcx + id]; mov [rbp + ..], rax; ..; lea r13, [rbp + ..]
+    let first = Regex::new(r"(?s-u)\x48\x8b\x81(....)\x48\x89\x85(....).{20,140}?\x4c\x8d\xad(....)")?;
+    // mov edx, [rsi + colour]; ..; mov rcx, rax; call; nop; mov r15, rax; mov [..], rax; lea r8, ..; mov [r8], r13; mov [r8 + 8], r14; ..; lea rdx, "message-time-"
+    let re = Regex::new(r"(?s-u)(\x8b\x96(....))\xc6\x85....\x00\x48\x89\xc1\xe8....\x90\x49\x89\xc7\x48\x89\x45.\x4c\x8d\x45.\x4d\x89\x28\x4d\x89\x70\x08\xc6\x85.....\x48\x8d\x15(....)")?;
+    let names = pe.find_rdata(b"\x0dmessage-time-\xc0")?;
+    let mut v = vec![];
+    for f in pe.users_of(b"\x0dmessage-time-\xc0")? {
+        let (a, z) = pe.function_range(f)?;
+        let d = pe.bytes(a, z - a).context("code")?;
+        if !first.captures(&d[..d.len().min(0x140)]).is_some_and(|c| c[2] == c[3]) { continue }
+        for c in re.captures_iter(d) {
+            let g = c.get(3).unwrap();
+            let name = (a + g.end()).wrapping_add(i32::from_le_bytes(g.as_bytes().try_into().unwrap()) as isize as usize);
+            if names.contains(&name) { v.push((a + c.get(1).unwrap().start(), u32::from_le_bytes(c[2].try_into().unwrap()) as usize)) }
+        }
+    }
+    let [one] = v[..] else { bail!("found {}", v.len()) };
+    if one.1 > 0x2000 { bail!("no colour") }
+    Ok(one)
 }
 
 /// What draws "(edited)": where the message is in the frame of the function that lays it out, the function that draws it,
@@ -854,7 +897,7 @@ pub mod tests {
         let x = |s: &str| { let mut x = Settings { delete_style: s.into(), ..Default::default() }; x.plugins.message_logger = true; u64::from_le_bytes(look(&x).try_into().unwrap()) };
         let (mut c, _, slots) = code();
         let (draw, tint) = (cc_test_draw as *const () as u64, cc_test_tint as *const () as u64);
-        for (i, v) in [(0, room.as_ptr() as u64), (5, 8), (10, 8), (11, draw), (12, draw), (13, tint)] { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
+        for (i, v) in [(0, room.as_ptr() as u64), (5, 8), (10, 8), (11, draw), (12, draw), (13, tint), (14, 4)] { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
         unsafe {
             let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
             std::ptr::copy_nonoverlapping(c.as_ptr(), at, c.len());
@@ -870,6 +913,11 @@ pub mod tests {
                 let (mut time, mut set) = (GREY as u32, 0u64);
                 asm!("mov r14, r15", "mov r12, rsp", "and rsp, -16", "mov r13, r12", "call r14", "mov rsp, r13", in("r15") at.add(cc_logged_time as *const () as usize - cc_logged_colors as *const () as usize), in("rax") &time, in("rdi") m, lateout("r12") set, out("r13") _, lateout("r14") time, clobber_abi("win64"));
                 assert_eq!((time as u64, set as u8), (want, 1), "{style}");
+                let colors = [0u32, GREY as u32];
+                let (mut time, same): (u64, u64);
+                asm!("push rsi", "mov rsi, r15", "mov r12, rsp", "and rsp, -16", "call r14", "mov rsp, r12", "pop rsi", in("r15") colors.as_ptr(), in("r14") at.add(cc_logged_time_too as *const () as usize - cc_logged_colors as *const () as usize), in("r13") &m, inout("rax") 77u64 => same, lateout("rdx") time, out("r12") _, out("rcx") _, out("r8") _, out("r9") _, out("r10") _, out("r11") _);
+                time &= 0xffff_ffff;
+                assert_eq!((time, same), (want, 77), "{style}");
                 let message = [0u64, m];
                 let frame = [0u64, message.as_ptr() as u64];
                 for part in [first, second] {
@@ -896,8 +944,8 @@ pub mod tests {
         let (b, p) = x.place(pe.base, pe.base + 0x3000_0000).unwrap();
         let slots = code().2;
         assert!(!b[slots + 56..slots + 112].chunks(8).any(|c| c == [0; 8]));
-        assert_eq!(p.len(), 9);
-        assert_eq!(time(&pe).unwrap() + 1, p[8].rva);
+        assert_eq!(p.len(), 12);
+        for at in [time(&pe).unwrap(), time_too(&pe).unwrap().0] { assert!([0, 1, 5].iter().all(|i| p.iter().any(|p| p.rva == at + i))) }
         println!("{:x?} {:x?}", b[slots..].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(), p.iter().map(|p| p.rva).collect::<Vec<_>>());
     }
 }

@@ -55,6 +55,8 @@ impl Extension {
         self.leas.push((at + 1, old[1..5].into(), to));
         Ok(())
     }
+    /// A number for one of the slots.
+    pub fn number(&mut self, at: usize, n: usize) { self.blob[at..at + 8].copy_from_slice(&(n as u64).to_le_bytes()) }
     pub fn share(&mut self, at: usize) { self.blob[self.memory..self.memory + 8].copy_from_slice(&(at as u64).to_le_bytes()) }
 
     /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`.
