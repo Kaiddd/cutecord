@@ -118,6 +118,8 @@ pub const OPTIONS: &[Opt] = &[
     opt("allow_badge_tracking", "no_track", "Allow Badge Tracking", Kind::Switch, "Still send the events needed for badges to track your progress (eg: hours played, hours streamed)"),
     opt("free_will_lockout", "permission_free_will", "Lockout", Kind::Switch, "Bypass the permission lockout prevention (\"Pretty sure you don't want to do this\")"),
     opt("free_will_onboarding", "permission_free_will", "Onboarding", Kind::Switch, "Bypass the onboarding requirements (\"Making this change will make your server incompatible [...]\")"),
+    opt("platform_in_list", "platform_indicators", "List", Kind::Switch, "Show indicators in the member list"),
+    opt("platform_in_messages", "platform_indicators", "Messages", Kind::Switch, "Show indicators inside messages"),
     opt("reply_ping_users", "no_reply_mention", "User List", Kind::Ids, "List of user ids to allow or exempt pings for (separated by commas or spaces)"),
     opt("reply_ping_roles", "no_reply_mention", "Role List", Kind::Ids, "List of role ids to allow or exempt pings for (separated by commas or spaces)"),
     opt("reply_ping_listed", "no_reply_mention", "Should Ping Listed", Kind::Choice(&[("false", "Do not ping the listed users / roles"), ("true", "Only ping the listed users / roles")]), "Behaviour"),
@@ -160,6 +162,8 @@ pub struct Settings {
     pub timer_format: String,
     pub channel_filter: String,
     pub show_mode: String,
+    pub platform_in_list: bool,
+    pub platform_in_messages: bool,
     pub typing_in_current_channel: bool,
     pub typing_in_muted_channels: bool,
     pub typing_by_ignored_users: bool,
@@ -227,7 +231,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             plugins: Default::default(), name_format: "{nick} ({username})".into(), timer_format: "stopwatch".into(), original_images_in_chat: false, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "note".into(), log_deletes: true, log_edits: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
-            channel_filter: "all".into(), show_mode: "lock".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
+            channel_filter: "all".into(), show_mode: "lock".into(), platform_in_list: true, platform_in_messages: true, typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
             fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),

@@ -78,8 +78,10 @@ pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
     let mut out = vec![];
     if s.plugins.platform_indicators && !st.users.get(id).is_some_and(|u| u.bot) {
         for (k, name) in [("desktop", "Screen"), ("web", "GlobeEarth"), ("mobile", "MobilePhone"), ("embedded", "GameController"), ("vr", "VrHeadset")] {
+            let phone = k == "mobile";
             let color = match st.devices.get(id).and_then(|d| d.s(k)) { Some("online") => 0x45a366, Some("idle") => 0xffc04e, Some("dnd") => 0xda3e44, _ => continue };
-            out.push(Icon { name, places: cave::MEMBERS, size: if k == "mobile" { 14 } else { 17 }, color });
+            if s.platform_in_list { out.push(Icon { name, places: cave::MEMBERS | cave::DMS, size: if phone { 14 } else { 17 }, color }) }
+            if s.platform_in_messages { out.push(Icon { name, places: cave::MESSAGES, size: if phone { 17 } else { 20 }, color }) }
         }
     }
     if s.plugins.user_voice_show {
@@ -142,19 +144,24 @@ mod tests {
     }
     #[test]
     fn a_device_is_an_icon_in_the_colour_of_its_status() {
-        let (s, mut st) = (Settings::default(), st());
+        let (mut s, mut st) = (Settings::default(), st());
+        let list = |id: &str, place: u8, s: &Settings, st: &State| icons(id, s, st).iter().filter(|i| i.places & place != 0).map(|i| (i.name, i.color, i.size)).collect::<Vec<_>>();
         presence(&json!({ "user": { "id": "2" }, "client_status": { "desktop": "dnd", "mobile": "idle", "web": "offline" }, "activities": [] }), &mut st);
         assert!(st.changed.contains("2"));
-        assert_eq!(icons("2", &s, &st).iter().map(|i| (i.name, i.color)).collect::<Vec<_>>(), [("Screen", 0xda3e44), ("MobilePhone", 0xffc04e)]);
+        for place in [cave::MEMBERS, cave::DMS] { assert_eq!(list("2", place, &s, &st), [("Screen", 0xda3e44, 17), ("MobilePhone", 0xffc04e, 14)]) }
+        assert_eq!(list("2", cave::MESSAGES, &s, &st), [("Screen", 0xda3e44, 20), ("MobilePhone", 0xffc04e, 17)]);
+        s.platform_in_messages = false;
+        assert!(list("2", cave::MESSAGES, &s, &st).is_empty() && list("2", cave::DMS, &s, &st).len() == 2);
+        s.platform_in_messages = true;
         sessions(&[json!({ "session_id": "all", "status": "dnd", "client_info": { "client": "unknown" } }), json!({ "session_id": "a", "status": "online", "client_info": { "client": "web" } })], &mut st);
-        assert_eq!(icons("1", &s, &st).iter().map(|i| i.name).collect::<Vec<_>>(), ["GlobeEarth"]);
+        assert_eq!(icons("1", &s, &st).iter().map(|i| i.name).collect::<Vec<_>>(), ["GlobeEarth"; 2]);
         st.users.entry("2".into()).or_default().bot = true;
         assert!(icons("2", &s, &st).is_empty());
         let voice = |mute: bool| json!({ "user_id": "2", "channel_id": "7", "self_mute": mute });
         st.note_voice(&voice(false));
         assert!(icons("2", &s, &st).is_empty());
         st.note_voice(&voice(true));
-        assert_eq!(icons("2", &s, &st)[0].name, "MicrophoneSlash");
+        assert_eq!(list("2", cave::MEMBERS, &s, &st), [("MicrophoneSlash", cave::PLAIN, 16)]);
     }
     #[test]
     fn newest_requests_first_without_moving_friends() {
