@@ -32,13 +32,15 @@ impl Do {
 pub enum Target { Message { channel: String, id: String }, User(String), Guild(String) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Of { Message, User, Guild }
+pub enum Of { Message, User, Guild, /// The menu under the open server's name.
+    Header }
 
 /// What a menu is for, by its entries' ids (`cm3-root-copy-link`), which don't depend on the language.
 pub fn menu_of<'a>(ids: impl IntoIterator<Item = &'a str>) -> Option<Of> {
     ids.into_iter().find_map(|i| match i.split_once("-root-").filter(|(a, _)| a.starts_with("cm"))?.1 {
         "add-reaction" | "quick-0" | "forward" | "mark-unread" | "copy-text" => Some(Of::Message),
         "user-profile" | "message-user" => Some(Of::User),
+        "premium-subscribe" | "app-directory" => Some(Of::Header),
         "mark-guild-read" | "guild-notifications" | "hide-muted-channels" => Some(Of::Guild),
         _ => None,
     })
@@ -99,6 +101,7 @@ pub fn target(of: Of, nodes: &[Node], (x, y): (i32, i32), st: &State) -> Option<
             }
             found.map(|i| Target::User(i.into()))
         }
+        (Of::Header, _) => match &st.open { Some(c) => st.channel_guild.get(c).cloned(), None => st.subscribed.clone() }.map(Target::Guild),
         (Of::Guild, _) => {
             let row = row()?;
             let names: Vec<&str> = nodes.iter().filter(|c| c.inside(row)).map(|c| c.name.trim()).collect();
@@ -160,7 +163,7 @@ async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
         },
         (Do::Avatar, Target::Guild(id)) => { let h = app.st().guilds.get(id).and_then(|g| g.icon.clone()); image(app, h.map(|h| ("icons", id.clone(), h))).await }
         (Do::Banner, Target::Guild(id)) => { let h = app.st().guilds.get(id).and_then(|g| g.banner.clone()); image(app, h.map(|h| ("banners", id.clone(), h))).await }
-        (Do::ServerInfo, Target::Guild(id)) => server(app, id).await,
+        (Do::ServerInfo, Target::Guild(id)) => crate::server::info(app, id).await,
         (Do::Forget, Target::Message { channel, id }) => { app.forget_message(channel, id); Show::Nothing }
         (_, Target::Message { channel, id }) => {
             let Some(m) = app.st().messages.get(id).map(|c| c.msg.clone()) else { return say("This message isn't loaded anymore") };
@@ -190,7 +193,7 @@ fn raw(v: &Value, content: Option<&str>) -> Show {
 }
 
 /// Only used with addresses made here, on Discord's image host.
-async fn picture(app: &App, url: &str, max: u32) -> Option<Picture> {
+pub async fn picture(app: &App, url: &str, max: u32) -> Option<Picture> {
     let r = app.http.get(url).timeout(Duration::from_secs(15)).send().await.ok()?;
     if !r.status().is_success() { return None }
     let b = r.bytes().await.ok()?;
@@ -205,28 +208,6 @@ async fn image(app: &App, i: Option<(&str, String, String)>) -> Show {
         Some(p) => Show::Dialog(Dialog { plain: true, pictures: vec![p], buttons: vec![("Open in Browser".into(), Press::Open(format!("{base}.{}?size=4096", if h.starts_with("a_") { "gif" } else { "png" })))], ..Default::default() }),
         None => Show::Sorry("Couldn't load the image".into()),
     }
-}
-
-async fn server(app: &App, id: &str) -> Show {
-    let (mut fields, name, icon, owner, features) = {
-        let st = app.st();
-        let Some(g) = st.guilds.get(id) else { return Show::Sorry("This server isn't loaded".into()) };
-        let count = |t: &[u64]| g.channels.values().filter(|c| c["type"].as_u64().is_some_and(|x| t.contains(&x))).count();
-        let hidden = g.channels.keys().filter(|c| st.hidden.contains(*c)).count();
-        let f = vec![
-            ("Created At", iso_from_secs(snowflake_secs(id))[..10].to_string()), ("Members", g.members.to_string()), ("Online Members", if g.online > 0 { g.online.to_string() } else { "Unknown".into() }),
-            ("Server Boosts", g.boosts.to_string()), ("Text Channels", count(&[0, 5]).to_string()), ("Voice Channels", count(&[2, 13]).to_string()), ("Forums", count(&[15, 16]).to_string()), ("Hidden Channels", hidden.to_string()),
-            ("Roles", g.roles.len().saturating_sub(1).to_string()), ("Emojis", g.emojis.to_string()), ("Stickers", g.stickers.to_string()), ("Server ID", id.to_string()),
-        ];
-        (f.into_iter().map(|(a, b)| (a.to_string(), b)).collect::<Vec<_>>(), g.name.clone(), g.icon.clone(), g.owner_id.clone(), g.features.join(", ").to_lowercase().replace('_', " "))
-    };
-    let known = app.st().users.get(&owner).map(|u| u.name.clone().unwrap_or(u.username.clone()));
-    let owner = match known { Some(n) => n, None => app.lookup_json(&format!("/users/{owner}")).await.and_then(|u| u.s("username").map(Into::into)).unwrap_or(owner) };
-    fields.insert(0, ("Server Owner".into(), owner));
-    let pic = match icon { Some(h) => picture(app, &format!("{}/icons/{id}/{h}.png?size=128", app.cdn), 128).await, None => None };
-    let mut d = Dialog { title: name, width: 560., badge: pic.is_some(), pictures: pic.into_iter().collect(), blocks: vec![Block::Fields(fields)], ..Default::default() };
-    if !features.is_empty() { d.blocks.extend([Block::Heading("Features".into()), Block::Text(features)]) }
-    Show::Dialog(d)
 }
 
 /// Only Discord's own file hosts, so a message can't point cutecord somewhere else.
@@ -306,6 +287,7 @@ mod tests {
         assert_eq!(menu_of(["Item 1", "cm1-root-quick-0"]), Some(Of::Message));
         assert_eq!(menu_of(["cm12-root-user-profile"]), Some(Of::User));
         assert_eq!(menu_of(["cm3-root-mark-guild-read"]), Some(Of::Guild));
+        assert_eq!(menu_of(["rail-home", "cm1-root-premium-subscribe"]), Some(Of::Header));
         assert_eq!(menu_of(["cm3-root-something", "rail-home"]), None);
     }
     #[test]

@@ -210,7 +210,7 @@ impl Page {
             Act::RuleRegex(n) => self.change(|s| if let Some(r) = s.text_replace.get_mut(n) { r.regex = !r.regex }),
             Act::AddLine => self.change(|s| s.loading_quotes.push(String::new())),
             Act::DropLine(n) => self.change(|s| if n < s.loading_quotes.len() { s.loading_quotes.remove(n); }),
-            Act::Edit(_) | Act::Tool(_) | Act::Press(_) => {}
+            Act::Edit(_) | Act::Tool(_) | Act::Press(_) | Act::Tab(_) => {}
         }
         let _ = self.build();
         // Something new at the end should be on screen.

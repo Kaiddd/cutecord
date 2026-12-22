@@ -38,6 +38,9 @@ pub struct App {
     pub cdn: String,
     api: String,
     gateway: String,
+    /// To Discord, on the open connection, and who waits for an answer there.
+    up: Mutex<Option<UnboundedSender<Value>>>,
+    asked: Mutex<HashMap<String, UnboundedSender<Value>>>,
 }
 
 type Shared = Arc<App>;
@@ -46,7 +49,7 @@ impl App {
     pub fn new(settings: Settings, port: u16) -> Result<Shared> {
         let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
         Ok(Arc::new(Self {
-            settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
+            up: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), clients: Default::default(), port, pid: Default::default(), restart: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
             report: Default::default(), recorder: Default::default(), started: Default::default(), fonts: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
@@ -119,6 +122,24 @@ impl App {
         let r = self.lookup(path).await?;
         if !r.status().is_success() { return None }
         r.json().await.ok()
+    }
+
+    /// Which of these people are members of a server, asked like the client asks.
+    pub async fn members(&self, guild: &str, mut ids: Vec<String>) -> Vec<Value> {
+        ids.truncate(1000);
+        let nonce = format!("cute{:016x}", rand::random::<u64>());
+        let (tx, mut rx) = unbounded_channel();
+        self.asked.lock().unwrap().insert(nonce.clone(), tx);
+        let mut left = 0;
+        if let Some(up) = &*self.up.lock().unwrap() { for c in ids.chunks(100) { if up.send(crate::server::question(guild, c, &nonce)).is_ok() { left += 1 } } }
+        let mut out = vec![];
+        while left > 0 {
+            let Ok(Some(d)) = tokio::time::timeout(Duration::from_secs(4), rx.recv()).await else { break };
+            out.extend(d.list("members").iter().cloned());
+            if d["chunk_index"].as_u64().unwrap_or(0) + 1 >= d["chunk_count"].as_u64().unwrap_or(1) { left -= 1 }
+        }
+        self.asked.lock().unwrap().remove(&nonce);
+        out
     }
 
     /// ValidUser: at most a few lookups per batch, and never the same id twice.
@@ -301,6 +322,8 @@ async fn gateway(app: Shared, client: WebSocket, host: String, query: String, ua
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, mut injected) = unbounded_channel::<Value>();
+    let (ask, mut asked) = unbounded_channel::<Value>();
+    if !transparent { *app.up.lock().unwrap() = Some(ask) }
     app.clients.lock().unwrap().insert(id, tx);
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let mut ready = false;
@@ -331,6 +354,7 @@ async fn gateway(app: Shared, client: WebSocket, host: String, query: String, ua
             e["s"] = Value::Null;
             if ready { send(&mut cl_tx, codec.as_mut().unwrap(), e.to_string().as_bytes()).await? } else { waiting.push(e) }
         }
+        Some(q) = asked.recv() => if ready { up_tx.send(Message::Text(q.to_string().into())).await? },
         m = cl_rx.next() => {
             let Some(Ok(m)) = m else { break };
             match m {
@@ -376,6 +400,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
+    for r in d.list("relationships") { st.note_relation(r) }
     if let Some(u) = d.s("resume_gateway_url") { st.resume_host = Some(u.trim_end_matches('/').into()); d["resume_gateway_url"] = format!("ws://127.0.0.1:{}/{}/resume", app.port, app.key).into() }
     let mine: Vec<Vec<String>> = d.list("merged_members").iter().map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).map(role_ids).unwrap_or_default()).collect();
     if let Some(gs) = d.get_mut("guilds").and_then(Value::as_array_mut) {
@@ -397,6 +422,8 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
 fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
     if v["op"] != 0 { return vec![v] }
     let t = v.s("t").unwrap_or("").to_string();
+    // An answer to cutecord, which the client never asked for.
+    if t == "GUILD_MEMBERS_CHUNK" { if let Some(tx) = v["d"].s("nonce").and_then(|n| app.asked.lock().unwrap().get(n).cloned()) { let _ = tx.send(v["d"].take()); return vec![] } }
     let mut st = app.st();
     let st = &mut *st;
     let mut after = vec![];
@@ -443,6 +470,8 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                     }
                 }
             }
+            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => st.note_relation(d),
+            "RELATIONSHIP_REMOVE" => if let Some(id) = d.s("id") { st.relations.remove(id); },
             "MESSAGE_REACTION_ADD" => st.react(d, 1),
             "MESSAGE_REACTION_REMOVE" => st.react(d, -1),
             "MESSAGE_REACTION_REMOVE_ALL" | "MESSAGE_REACTION_REMOVE_EMOJI" => st.react(d, 0),

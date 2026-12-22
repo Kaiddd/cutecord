@@ -10,14 +10,20 @@ use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *
 /// Thread message: a boxed `Show`.
 pub const SHOW: u32 = WM_APP + 40;
 
+#[derive(Clone)]
 pub enum Press { Copy(String), Open(String) }
+#[derive(Clone)]
 pub enum Block { Heading(String), Text(String), Code(String), Fields(Vec<(String, String)>), /// Picture and name.
-    People(Vec<(Option<usize>, String)>) }
-#[derive(Default)]
+    People(Vec<(Option<usize>, String)>),
+    /// Picture n across the dialog. / Name, value and a picture before it, three in a row. / Rows of picture, name and username.
+    Banner(usize), Info(Vec<(String, String, Option<usize>)>), Users(Vec<(Option<usize>, String, String)>) }
+#[derive(Default, Clone)]
 pub struct Dialog {
     pub title: String, pub width: f32, pub blocks: Vec<Block>, pub buttons: Vec<(String, Press)>, pub pictures: Vec<Picture>,
     /// Only the first picture, without a box around it. / The first picture goes next to the title.
     pub plain: bool, pub badge: bool,
+    /// Under the title. / Pages with their names, which come after `blocks`, and the open one.
+    pub about: Option<String>, pub tabs: Vec<(String, Vec<Block>)>, pub tab: usize,
 }
 /// `at`: Discord's menu on the screen.
 pub struct Menu { pub at: RECT, pub icons: bool, pub target: Target, pub entries: Vec<Do> }
@@ -40,7 +46,9 @@ struct Pop {
     body: Layer, foot: Layer, plain: bool, /// The menu grows upwards.
     /// The timer's start, and how wide the name before it is.
     since: u64, name: f32,
-    up: bool, hover: Option<Act>, drag: Option<(f32, f32)>, target: Option<Target>, press: Vec<Press>,
+    up: bool, hover: Option<Act>, drag: Option<(f32, f32)>, target: Option<Target>, press: Vec<Press>, dialog: Option<Dialog>,
+    /// Where Discord's menu shows its colour.
+    probe: (i32, i32),
 }
 impl Drop for Pop { fn drop(&mut self) { unsafe { SelectObject(self.dc, self.old); let _ = DeleteObject(self.bmp.into()); let _ = DeleteDC(self.dc); } } }
 
@@ -133,7 +141,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
         let rt = d.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: dpi, dpiY: dpi, ..Default::default() })?;
         let mut o = RECT::default();
         GetWindowRect(owner, &mut o)?;
-        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., hover: None, drag: None, target: None, press: vec![] })
+        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., hover: None, drag: None, target: None, press: vec![], dialog: None, probe: (0, 0) })
     }
 }
 /// Puts it on the screen, instead of any other of its kind.
@@ -143,6 +151,8 @@ fn present(p: Pop) -> Result<()> {
     unsafe {
         let _ = ShowWindow(p.hwnd, SW_SHOWNOACTIVATE);
         if p.kind == Kind::Timer { SetTimer(Some(p.hwnd), 1, 250, None); }
+        // Discord's menu fades in; its colour is only right once that's over.
+        if p.kind == Kind::Menu { SetTimer(Some(p.hwnd), 1, 180, None); }
         if p.kind == Kind::Toast { SetTimer(Some(p.hwnd), 1, 3000, None); }
         if p.kind == Kind::Dialog && std::env::var_os("CUTECORD_SANDBOX").is_none() { let _ = SetForegroundWindow(p.hwnd); }
     }
@@ -167,6 +177,14 @@ fn place(m: RECT, high: i32, over: i32, room: RECT) -> (RECT, bool) {
     }
 }
 
+/// Discord's menu colour, seen on the menu itself.
+fn menu_colour(owner: HWND, at: (i32, i32)) -> [f32; 3] {
+    MENU_BG.with(|b| {
+        if let Some([c]) = pixels(owner, [at]).filter(|c| c[0] != CLR_INVALID) { *b.borrow_mut() = [c & 255, c >> 8 & 255, c >> 16 & 255].map(|x| x as f32 / 255.) }
+        *b.borrow()
+    })
+}
+
 fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
     let mut d = drawing(app, owner)?;
     // Its border and padding. The entries start where Discord's last one ends, and cover its rounded end.
@@ -178,17 +196,8 @@ fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
     let mut room = area(owner);
     unsafe { let mut i = MONITORINFO { cbSize: 40, ..Default::default() }; if GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut i).as_bool() { room.bottom = room.bottom.min(i.rcWork.bottom); room.top = room.top.max(i.rcWork.top) } }
     let (r, up) = place(m.at, (h * k).round() as i32, (EDGE * k).round() as i32, room);
-    d.bg = MENU_BG.with(|b| {
-        unsafe {
-            if GetForegroundWindow() == owner {
-                let dc = GetDC(None);
-                let c = GetPixel(dc, m.at.left + (4. * k) as i32, (m.at.top + m.at.bottom) / 2).0;
-                ReleaseDC(None, dc);
-                if c != CLR_INVALID { *b.borrow_mut() = [c & 255, c >> 8 & 255, c >> 16 & 255].map(|x| x as f32 / 255.) }
-            }
-        }
-        *b.borrow()
-    });
+    let probe = (m.at.left + (4. * k) as i32, (m.at.top + m.at.bottom) / 2);
+    d.bg = menu_colour(owner, probe);
     let mut items = vec![];
     let start = if up { EDGE } else { GAP };
     items.push(item(Shape::Line, None, None, EDGE, if up { h - 9. } else { 8. }, w - 2. * EDGE, 1.));
@@ -202,7 +211,7 @@ fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
     }
     let mut p = open(app, owner, Kind::Menu, r, d)?;
     p.body = Layer { items, height: h, scroll: 0., x: 0., y: 0., w, view: h };
-    (p.up, p.target) = (up, Some(m.target));
+    (p.up, p.target, p.probe) = (up, Some(m.target), probe);
     present(p)
 }
 
@@ -260,6 +269,7 @@ fn toast(app: &Arc<App>, owner: HWND, t: &str, icon: &str) -> Result<()> {
 }
 
 fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
+    let keep = (!c.tabs.is_empty()).then(|| c.clone());
     let mut d = drawing(app, owner)?;
     d.bg = MENU_BG.with(|b| *b.borrow());
     let (a, k) = (area(owner), d.scale);
@@ -280,11 +290,25 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
         let it = &mut body.items;
         let left = if c.badge { it.push(item(Shape::Image(0, 16.), None, None, x, y, 48., 48.)); x + 60. } else { x };
         let (t, _, th) = d.text(&c.title, 20., 700, w - left - 60., 1)?;
-        it.push(item(Shape::Text(Ink::Text), None, Some(t), left, if c.badge { y + (48. - th) / 2. } else { y }, w - left - 60., th));
+        let about = c.about.as_ref().map(|a| d.text(a, 14., 400, w - left - 60., 2)).transpose()?;
+        let high = th + about.as_ref().map_or(0., |a| a.2 + 3.);
+        let top = if c.badge { y + (48. - high).max(0.) / 2. } else { y };
+        it.push(item(Shape::Text(Ink::Text), None, Some(t), left, top, w - left - 60., th));
+        if let Some((a, _, h)) = about { it.push(item(Shape::Text(Ink::Muted), None, Some(a), left, top + th + 3., w - left - 60., h)) }
         let (t, ..) = d.text(CLOSE, -17., 400, 24., 1)?;
         it.push(item(Shape::Icon, Some(Act::Close), Some(t), w - 48., y, 24., 24.));
-        y += if c.badge { 48. } else { th } + 20.;
-        for b in &c.blocks {
+        y += if c.badge { high.max(48.) } else { high } + 20.;
+        let mut tx = x;
+        for (n, (name, _)) in c.tabs.iter().enumerate() {
+            let on = n == c.tab;
+            let (l, tw, h) = d.text(name, 16., 500, 300., 1)?;
+            it.push(item(Shape::Text(if on { Ink::Text } else { Ink::Muted }), None, Some(l), tx, y, tw, h));
+            if on { it.push(item(Shape::Mark, None, None, tx, y + h + 10., tw, 2.)) }
+            it.push(item(Shape::Hit, Some(Act::Tab(n)), None, tx - 12., y - 8., tw + 24., h + 20.));
+            tx += tw + 40.;
+        }
+        if !c.tabs.is_empty() { it.push(item(Shape::Line, None, None, x, y + 32., cw, 1.)); y += 32. + 17. }
+        for b in c.blocks.iter().chain(c.tabs.get(c.tab).into_iter().flat_map(|t| &t.1)) {
             match b {
                 Block::Heading(t) => { let (l, _, h) = d.text(t, 16., 600, cw, 0)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h)); y += h + 8. }
                 Block::Text(t) => { let (l, _, h) = d.text(t, 14., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Muted), None, Some(l), x, y, cw, h)); y += h + 20. }
@@ -300,6 +324,29 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
                     }
                     y += f.len().div_ceil(n) as f32 * 52. + 8.;
                 }
+                Block::Banner(n) => { let h = (cw * 135. / 240.).min(334.); it.push(item(Shape::Image(*n, 8.), None, None, x, y, cw, h)); y += h + 20. }
+                Block::Info(f) => {
+                    let fw = cw / 3.;
+                    for (i, (name, v, pic)) in f.iter().enumerate() {
+                        let (fx, fy) = (x + (i % 3) as f32 * fw, y + (i / 3) as f32 * 66.);
+                        let (a, _, h1) = d.text(name, 16., 600, fw - 12., 1)?;
+                        it.push(item(Shape::Text(Ink::Text), None, Some(a), fx, fy, fw - 12., h1));
+                        let left = if let Some(p) = pic { it.push(item(Shape::Image(*p, 10.), None, None, fx, fy + h1 + 7., 20., 20.)); 25. } else { 0. };
+                        let (b, _, h2) = d.text(v, 16., 400, fw - 12. - left, 1)?;
+                        it.push(item(Shape::Text(Ink::Muted), None, Some(b), fx + left, fy + h1 + 7., fw - 12. - left, h2));
+                    }
+                    y += f.len().div_ceil(3) as f32 * 66. + 8.;
+                }
+                Block::Users(l) => {
+                    for (i, (pic, name, user)) in l.iter().enumerate() {
+                        let fy = y + i as f32 * 50.;
+                        it.push(item(Shape::Image(pic.unwrap_or(usize::MAX), 16.), None, None, x + 8., fy + 9., 32., 32.));
+                        let ((a, _, h1), (b, _, h2)) = (d.text(name, 16., 600, cw - 70., 1)?, d.text(user, 14., 400, cw - 70., 1)?);
+                        it.push(item(Shape::Text(Ink::Text), None, Some(a), x + 52., fy + (50. - h1 - h2) / 2., cw - 70., h1));
+                        it.push(item(Shape::Text(Ink::Muted), None, Some(b), x + 52., fy + (50. - h1 - h2) / 2. + h1, cw - 70., h2));
+                    }
+                    y += l.len() as f32 * 50. + 12.;
+                }
                 Block::People(l) => {
                     let fw = cw / 2.;
                     for (i, (pic, name)) in l.iter().enumerate() {
@@ -313,6 +360,8 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
             }
         }
         let fh = if c.buttons.is_empty() { 0. } else { 68. };
+        // A dialog with tabs keeps its size when another one is opened.
+        if !c.tabs.is_empty() { y = y.max(520.) }
         let view = y.min(ah - 64. - fh);
         let (px, py) = ((aw - w) / 2., (ah - view - fh) / 2.);
         (body.height, body.x, body.y, body.w, body.view) = (y, px, py, w, view);
@@ -327,12 +376,13 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
     }
     d.set_pictures(c.pictures);
     let mut p = open(app, owner, Kind::Dialog, a, d)?;
+    p.dialog = keep;
     (p.body, p.foot, p.plain, p.press) = (body, foot, c.plain, c.buttons.into_iter().map(|b| b.1).collect());
     present(p)
 }
 
 /// What a message leads to once the window isn't in use anymore.
-enum After { Handled, Close, Run(Do, Target) }
+enum After { Handled, Close, Run(Do, Target), Again(Dialog) }
 
 impl Pop {
     /// The timer's text for now. It goes behind the channel's name, or over its end if there's no room.
@@ -416,6 +466,7 @@ impl Pop {
                         Press::Copy(t) => { crate::win::copy(t); send(&self.app, Show::Toast("Copied to clipboard!".into())); After::Handled }
                         Press::Open(u) => { crate::win::open(u); After::Handled }
                     },
+                    Some(Act::Tab(n)) => { let mut d = self.dialog.take()?; if n == d.tab { self.dialog = Some(d); After::Handled } else { d.tab = n; After::Again(d) } }
                     Some(_) => After::Close,
                     None if self.kind == Kind::Dialog && (x < self.body.x || x > self.body.x + self.body.w || y < self.body.y || y > self.body.y + whole) => After::Close,
                     None => After::Handled,
@@ -423,6 +474,7 @@ impl Pop {
             }
             WM_KEYDOWN if VIRTUAL_KEY(wp.0 as u16) == VK_ESCAPE => return Some(After::Close),
             WM_TIMER if self.kind == Kind::Timer => { let _ = self.tick(); }
+            WM_TIMER if self.kind == Kind::Menu => { unsafe { let _ = KillTimer(Some(self.hwnd), 1); } self.d.bg = menu_colour(self.owner, self.probe) }
             WM_TIMER => return Some(After::Close),
             _ => return None,
         }
@@ -443,6 +495,7 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         None => return unsafe { DefWindowProcW(h, m, w, l) },
         Some((_, _, _, After::Handled)) => {}
         Some((k, _, _, After::Close)) => close(k),
+        Some((_, owner, app, After::Again(d))) => if let Err(e) = dialog(&app, owner, d) { eprintln!("showing something failed: {e}") },
         Some((k, owner, app, After::Run(d, t))) => {
             close(k);
             // Closes Discord's half of the menu.

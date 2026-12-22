@@ -8,6 +8,7 @@ mod pop;
 mod plugins;
 mod proxy;
 mod scan;
+mod server;
 mod settings;
 mod sidebar;
 mod state;

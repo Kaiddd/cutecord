@@ -28,6 +28,14 @@ pub fn new_snowflake() -> String {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     (((ms - 1_420_070_400_000) << 22) | (N.fetch_add(1, Ordering::Relaxed) & 0xfff)).to_string()
 }
+pub fn secs_from_iso(t: &str) -> Option<u64> {
+    let n = |a: usize, b: usize| t.get(a..b)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
+    let y = y - i64::from(m <= 2);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + doy - 719_468;
+    u64::try_from(days * 86400 + n(11, 13)? * 3600 + n(14, 16)? * 60 + n(17, 19)?).ok()
+}
 pub fn iso_from_secs(s: u64) -> String {
     let (days, t) = ((s / 86400) as i64, s % 86400);
     let z = days + 719_468;
@@ -62,6 +70,12 @@ pub struct Guild {
     pub listed: Option<u64>,
     pub emojis: usize,
     pub stickers: usize,
+    pub description: Option<String>,
+    pub vanity: Option<String>,
+    pub locale: Option<String>,
+    pub verification: u64,
+    pub tier: u64,
+    pub joined: Option<String>,
 }
 
 impl Guild {
@@ -92,6 +106,8 @@ pub struct State {
     /// Names as the client shows them, and whose they are.
     pub shown: HashMap<String, Vec<String>>,
     pub guilds: HashMap<String, Guild>,
+    /// Relationship type, and whether the person is ignored.
+    pub relations: HashMap<String, (u64, bool)>,
     pub channel_guild: HashMap<String, String>,
     pub channel_names: HashMap<String, String>,
     pub hidden: HashSet<String>,
@@ -138,6 +154,13 @@ impl State {
         let e = self.shown.entry(name.trim().into()).or_default();
         if !e.iter().any(|x| x == id) { e.push(id.into()) }
     }
+    pub fn note_relation(&mut self, r: &Value) {
+        let Some(id) = r.s("id").or(r.s("user_id")) else { return };
+        let e = self.relations.entry(id.into()).or_default();
+        if let Some(t) = r["type"].as_u64() { e.0 = t }
+        if let Some(i) = r["user_ignored"].as_bool() { e.1 = i }
+        if let Some(u) = r.get("user") { self.note_user(u) }
+    }
     /// Keeps a cached message's reactions current. `by` is 1 or -1; 0 removes the emoji, or all of them without one.
     pub fn react(&mut self, d: &Value, by: i64) {
         let Some(m) = d.s("message_id").and_then(|i| self.messages.get_mut(i)) else { return };
@@ -168,10 +191,13 @@ impl State {
         let set = |t: &mut Option<String>, k: &str| if let Some(v) = props.get(k) { *t = v.as_str().map(Into::into) };
         if let Some(n) = props.s("name") { e.name = n.into() }
         if let Some(o) = props.s("owner_id") { e.owner_id = o.into() }
-        set(&mut e.icon, "icon"); set(&mut e.banner, "banner"); set(&mut e.splash, "splash");
+        set(&mut e.icon, "icon"); set(&mut e.banner, "banner"); set(&mut e.splash, "splash"); set(&mut e.description, "description"); set(&mut e.vanity, "vanity_url_code"); set(&mut e.locale, "preferred_locale");
         let num = |k: &str| g.get(k).or(props.get(k)).and_then(Value::as_u64);
         if let Some(n) = num("premium_subscription_count") { e.boosts = n }
         if let Some(n) = num("member_count") { e.members = n }
+        if let Some(n) = num("verification_level") { e.verification = n }
+        if let Some(n) = num("premium_tier") { e.tier = n }
+        if let Some(t) = g.s("joined_at") { e.joined = Some(t.into()) }
         if props.get("features").is_some() { e.features = props.list("features").iter().filter_map(|f| f.as_str().map(Into::into)).collect() }
         if g.get("roles").is_some() { e.roles = g.list("roles").iter().filter_map(|r| Some((r.s("id")?.to_string(), r.clone()))).collect() }
         if g.get("emojis").is_some() {
