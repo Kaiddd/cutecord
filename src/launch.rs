@@ -120,7 +120,7 @@ fn resume(pid: u32) -> Result<()> {
 }
 
 /// A running process.
-pub struct Proc { h: *mut c_void, pub pid: u32 }
+pub struct Proc { pub h: *mut c_void, pub pid: u32 }
 impl Proc {
     fn open(pid: u32) -> Result<Self> {
         let h = unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, pid) };

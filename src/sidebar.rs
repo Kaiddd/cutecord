@@ -40,6 +40,13 @@ impl Extension {
     pub fn hooks(code: Vec<u8>, memory: usize, functions: Vec<(usize, usize)>, calls: Vec<(Patch, usize)>) -> Self {
         Self { blob: code, memory, pointers: functions.into_iter().map(|(o, f)| (o, To::Image(f))).collect(), leas: calls.into_iter().map(|(c, o)| (c.rva, c.old, o)).collect(), ..Default::default() }
     }
+    /// A whole program: `addresses` are where it needs those of its own parts, `config` where the shared memory's goes.
+    /// `functions`: where in it, and Discord's functions. `own`: the same for parts of the program.
+    pub fn program(image: &[u8], config: usize, addresses: &[(usize, usize)], functions: Vec<(usize, usize)>, own: &[(usize, usize)], calls: Vec<(Patch, usize)>) -> Self {
+        let mut x = Self::hooks(image.into(), config, functions, calls);
+        x.pointers.extend(addresses.iter().chain(own).map(|(o, to)| (*o, To::Blob(*to))));
+        x
+    }
     pub fn share(&mut self, at: usize) { self.blob[self.memory..self.memory + 8].copy_from_slice(&(at as u64).to_le_bytes()) }
 
     /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`.

@@ -3,9 +3,12 @@ mod author;
 mod cave;
 mod codec;
 mod copyfile;
+#[allow(dead_code)]
+mod inside;
 mod install;
 mod kept;
 mod launch;
+mod link;
 mod logged;
 mod colors;
 mod draw;
