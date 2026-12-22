@@ -7,6 +7,7 @@ mod page;
 mod pop;
 mod plugins;
 mod proxy;
+mod room;
 mod scan;
 mod server;
 mod settings;
@@ -37,7 +38,7 @@ fn find_client(root: &Path) -> Result<PathBuf> {
 /// What was found in this Discord version, for the Patch Helper page: what, and how many or why not.
 pub type Report = Vec<(String, std::result::Result<usize, String>)>;
 
-fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<scan::Patch>, Option<sidebar::Extension>, Report)> {
+fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<scan::Patch>, Option<sidebar::Extension>, Option<room::Room>, Report)> {
     let pe = scan::Pe::open(exe)?;
     let mut p = vec![pe.endpoint_override_patch()?];
     let mut report: Report = vec![("Connection".into(), Ok(1))];
@@ -45,6 +46,10 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     let section = match sidebar::find(&pe) {
         Ok(x) => { report.push(("Settings section".into(), Ok(x.changes()))); Some(x) }
         Err(e) => { eprintln!("skipped: {e:#}"); report.push(("Settings section".into(), Err(format!("{e:#}")))); None }
+    };
+    let room = match room::find(&pe) {
+        Ok(x) => { report.push(("Context menus".into(), Ok(x.changes()))); Some(x) }
+        Err(e) => { eprintln!("skipped: {e:#}"); report.push(("Context menus".into(), Err(format!("{e:#}")))); None }
     };
     let mut add = |id: &str, r: &dyn Fn() -> Result<Vec<scan::Patch>>| if s.plugins.get(id) == Some(true) {
         let name = settings::info(id).map_or(id, |p| p.name).to_string();
@@ -59,7 +64,7 @@ fn patches(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<(Vec<sca
     add("no_track", &|| pe.crash_report_patches());
     add("loading_quotes", &|| pe.loading_line_patches(&s.loading_quotes));
     if sandbox { p.extend(pe.sandbox_patches()?) }
-    Ok((p, section, report))
+    Ok((p, section, room, report))
 }
 
 /// The module that decodes video, and what to change in it.
@@ -74,7 +79,7 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
+struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
     fonts: Vec<(usize, usize)>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
@@ -82,12 +87,12 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     let key = format!("{exe:?} {:?} {:?} {sandbox} {:?} {:?}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)), s.plugins, s.loading_quotes);
     let file = settings::dir().join("found.json");
     if let Some(f) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Found>(&b).ok()) { if f.key == key { return Ok(f) } }
-    let (patches, section, mut report) = patches(exe, s, sandbox)?;
+    let (patches, section, room, mut report) = patches(exe, s, sandbox)?;
     let video = s.plugins.disable_hardware_acceleration.then(|| video_module(exe).map_err(|e| format!("{e:#}")));
     if let Some(v) = &video { report.push(("DisableHardwareAcceleration".into(), v.as_ref().map(|v| v.1.len()).map_err(Clone::clone))) }
     let pe = scan::Pe::open(exe)?;
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
-    let f = Found { key, patches, section, report, rollout, recorder: pe.recorder_experiment(), fonts, video };
+    let f = Found { key, patches, section, room, report, rollout, recorder: pe.recorder_experiment(), fonts, video };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -120,7 +125,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         };
         let t = Instant::now();
         let s = app.settings.read().unwrap().clone();
-        let f = match found(&exe, &s, sandbox).and_then(|f| { launch::begin(&p, &f.patches, f.section.as_ref())?; Ok(f) }) { Ok(f) => f, Err(e) => { p.kill(); return Err(e) } };
+        let f = match found(&exe, &s, sandbox).and_then(|f| { launch::begin(&p, &f.patches, f.section.as_ref(), f.room.as_ref().map(|r| (r, pop::room(tools::most(&s.plugins)))))?; Ok(f) }) { Ok(f) => f, Err(e) => { p.kill(); return Err(e) } };
         eprintln!("Discord started (pid {}), {} patches in {:?}", p.pid, f.patches.len(), t.elapsed());
         app.pid.store(p.pid, Ordering::Relaxed);
         *app.started.write().unwrap() = Some(s);
@@ -167,7 +172,7 @@ fn main() {
     let r = match args.first().and_then(|a| a.to_str()) {
         Some("check") => find_client(&root).and_then(|e| {
             let s = settings::Settings { plugins: settings::Plugins { no_track: true, loading_quotes: true, experiments: true, no_unblock_to_jump: true, permission_free_will: true, color_sighted: true, no_onboarding_delay: true, ..Default::default() }, ..Default::default() };
-            let (p, _, report) = patches(&e, &s, false)?;
+            let (p, _, _, report) = patches(&e, &s, false)?;
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
             match video_module(&e) { Ok((n, p)) => println!("  video decoders: {} in {n}", p.len()), Err(e) => println!("  {e:#}") }

@@ -118,6 +118,15 @@ fn text_file(m: &Value) -> Option<&Value> {
         || a.s("filename").and_then(|f| f.rsplit_once('.')).is_some_and(|(_, e)| EXT.contains(&e.to_lowercase().as_str())))
 }
 
+/// The most entries a menu can get.
+pub fn most(p: &crate::settings::Plugins) -> usize {
+    let n = |l: &[(bool, usize)]| l.iter().filter(|e| e.0).map(|e| e.1).sum::<usize>();
+    // A message has text or a voice message, hardly ever a file of each.
+    let message = n(&[(p.copy_file_contents || p.voice_download, 1), (p.who_reacted, 1), (p.view_raw, 1), (p.message_logger, 1)]);
+    let user = n(&[(p.view_icons, 3), (p.copy_user_urls, 1), (p.view_raw, 1)]);
+    message.max(user).max(n(&[(p.server_info, 1), (p.view_icons, 2), (p.view_raw, 1)]))
+}
+
 /// The entries for something, empty when none apply.
 pub fn entries(app: &App, t: &Target) -> Vec<Do> {
     let (s, st) = (app.s(), app.st());

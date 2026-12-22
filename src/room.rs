@@ -1,0 +1,113 @@
+//! Room under Discord's context menus, for cutecord's entries.
+//!
+//! Discord moves a menu that would go over the window's bottom edge up until it fits. Here that edge is
+//! a bit higher, for menus that open at the mouse, so that there's always place for more entries below.
+//! Two of Discord's instructions read the window's height for this: one where it puts something next to a
+//! point, one where a menu decides how tall it can be. Each then goes through a copy that subtracts the room.
+use crate::scan::{Patch, Pe};
+use anyhow::{bail, Context, Result};
+use regex::bytes::Regex;
+
+const WHAT: &str = "room under menus";
+
+/// An instruction that loads the window's height, alone or as the second half of a size.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+struct Load { rva: usize, old: Vec<u8>, reg: u8, second: bool }
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+pub struct Room { loads: Vec<Load> }
+
+/// 0, room, 0, 0 (to subtract from a size), then the other room alone; the copies come after.
+const CODE: usize = 32;
+
+impl Room {
+    pub fn changes(&self) -> usize { self.loads.len() }
+    pub fn len(&self) -> usize { 128 }
+    /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`. `below` is kept free
+    /// under a menu, and one that's too tall for that scrolls once less than `least` would be.
+    pub fn place(&self, base: usize, at: usize, (below, least): (f32, f32)) -> Result<(Vec<u8>, Vec<Patch>)> {
+        let mut b = [0., least, 0., 0., below, 0., 0., 0.].map(f32::to_le_bytes).concat();
+        let to = |from: usize, to: usize| Ok::<_, anyhow::Error>(i32::try_from(to as i64 - from as i64)?.to_le_bytes());
+        let mut out = vec![];
+        debug_assert_eq!(b.len(), CODE);
+        for l in &self.loads {
+            let start = at + b.len();
+            b.extend(&l.old);
+            // subps reg, [the size] or subss reg, [the height]
+            if !l.second { b.push(0xf3) }
+            if l.reg > 7 { b.push(0x44) }
+            b.extend([0x0f, 0x5c, 5 | (l.reg & 7) << 3]);
+            let next = at + b.len() + 4;
+            b.extend(to(next, if l.second { at } else { at + 16 })?);
+            b.push(0xe9);
+            let next = at + b.len() + 4;
+            b.extend(to(next, base + l.rva + l.old.len())?);
+            let mut new = vec![0xe9];
+            new.extend(to(base + l.rva + 5, start)?);
+            new.resize(l.old.len(), 0x90);
+            out.push(Patch { what: WHAT.into(), rva: l.rva, old: l.old.clone(), new });
+        }
+        if b.len() > self.len() { bail!("{WHAT}: too long") }
+        Ok((b, out))
+    }
+}
+
+/// `movss xmmN, [rsp+at]` in `d`: where, how long, and N.
+fn stack_loads(d: &[u8], at: u32) -> Vec<(usize, usize, u8)> {
+    let mut out = vec![];
+    for i in memchr::memmem::find_iter(d, &[0x0f, 0x10]) {
+        let high = i >= 1 && d[i - 1] == 0x44;
+        let Some(s) = i.checked_sub(1 + high as usize) else { continue };
+        let (Some(m), Some(0x24), 0xf3) = (d.get(i + 2), d.get(i + 3), d[s]) else { continue };
+        let n = match m & 0xc7 { 0x44 if d.get(i + 4).is_some_and(|x| *x as u32 == at) && at < 128 => 5, 0x84 if d.get(i + 4..i + 8) == Some(&at.to_le_bytes()) => 8, _ => continue };
+        out.push((s, i + n - s, (m >> 3 & 7) + if high { 8 } else { 0 }));
+    }
+    out
+}
+
+pub fn find(pe: &Pe) -> Result<Room> {
+    // Which corner ends up at the point when it's flipped to its other side: two small tables, both in this function.
+    let (text, d) = pe.section(".text")?;
+    let mut at: Vec<(usize, usize)> = vec![];
+    for i in memchr::memmem::find_iter(d, &[1, 0, 3, 2, 4, 5, 7, 6]) {
+        let (a, b) = pe.function_range(text.rva + i)?;
+        if b - a < 0x800 && !at.contains(&(a, b)) && pe.bytes(a, b - a).is_some_and(|f| memchr::memmem::find(f, &[2, 3, 0, 1, 5, 4, 6, 7]).is_some()) { at.push((a, b)) }
+    }
+    let [(a, b)] = at[..] else { bail!("{WHAT}: found {} functions that place something", at.len()) };
+    let f = pe.bytes(a, b - a).context("function outside the file")?;
+    // f(result, x, y, width, height, the window's width, its height, margin, ..): the 7th is 0x40 above the frame.
+    let [0x48, 0x83, 0xec, frame, ..] = f else { bail!("{WHAT}: unexpected start") };
+    let [(s, n, reg)] = stack_loads(f, *frame as u32 + 0x40)[..] else { bail!("{WHAT}: the height isn't read once") };
+    let mut loads = vec![Load { rva: a + s, old: f[s..s + n].into(), reg, second: false }];
+
+    // The menu takes `Some(the window's size)` for its own limit: `mov word [window+..], 0x101; mov dword [menu+..], 1; movsd xmmN, [window+..]`.
+    let re = Regex::new(r"(?s-u)\x66\x41?\xc7[\x80-\x87].{4}\x01\x01\x41?\xc7[\x80-\x87].{4}\x01\x00\x00\x00(\xf2\x41?\x0f\x10[\x80-\xbf].{4})\xf2").unwrap();
+    let mut found = vec![];
+    for a in pe.users_of(b"ManaMenuSurface")? {
+        let (a, b) = pe.function_range(a)?;
+        found.extend(re.captures_iter(pe.bytes(a, b - a).unwrap_or_default()).map(|c| { let m = c.get(1).unwrap(); let b = m.as_bytes(); Load { rva: a + m.start(), old: b.into(), reg: b[b.len() - 5] >> 3 & 7, second: true } }));
+    }
+    match found.len() { 1 => loads.append(&mut found), n => eprintln!("{WHAT}: found {n} height limits") }
+    Ok(Room { loads })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn goes_through_a_copy_that_leaves_room() {
+        let one = Load { rva: 0x1000, old: vec![0xf3, 0x0f, 0x10, 0xac, 0x24, 0x98, 0, 0, 0], reg: 5, second: false };
+        let two = Load { rva: 0x2000, old: vec![0xf2, 0x0f, 0x10, 0x83, 0x20, 0x3c, 0, 0], reg: 0, second: true };
+        assert_eq!(stack_loads(&[&[0x90][..], &one.old].concat(), 0x98), [(1, 9, 5)]);
+        let (b, p) = Room { loads: vec![one.clone(), two] }.place(0x100000, 0x200000, (190., 80.)).unwrap();
+        assert_eq!((&b[4..8], &b[16..20]), (&80f32.to_le_bytes()[..], &190f32.to_le_bytes()[..]));
+        assert_eq!(p[0].new[..5], [0xe9, 0x1b, 0xf0, 0x0f, 0]);
+        assert_eq!((p[0].new.len(), p[1].new.len()), (9, 8));
+        // The copy: the same load, subss xmm5 from the number at 16, back to after the load.
+        assert_eq!(b[32..41], one.old);
+        assert_eq!(b[41..49], [0xf3, 0x0f, 0x5c, 0x2d, 0xdf, 0xff, 0xff, 0xff]);
+        assert_eq!(i32::from_le_bytes(b[50..54].try_into().unwrap()) as i64 + 0x200000 + 54, 0x101009);
+        // subps xmm0 from the size at 0.
+        assert_eq!(b[62..65], [0x0f, 0x5c, 0x05]);
+    }
+}

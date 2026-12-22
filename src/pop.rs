@@ -166,15 +166,24 @@ fn drawing(app: &App, owner: HWND) -> Result<Draw> {
 }
 fn item(shape: Shape, act: Option<Act>, l: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>, x: f32, y: f32, w: f32, h: f32) -> Item { Item { shape, act, layout: l, x, y, w, h, dim: false } }
 
-/// Where the entries go: under Discord's menu, above it, or next to it where neither has room.
-fn place(m: RECT, high: i32, over: i32, room: RECT) -> (RECT, bool) {
+/// Where the entries go: under Discord's menu, or next to its end if the screen has no room there.
+fn place(m: RECT, high: i32, over: i32, room: RECT) -> RECT {
     let below = RECT { left: m.left, top: m.bottom - over, right: m.right, bottom: m.bottom - over + high };
-    let above = RECT { left: m.left, top: m.top + over - high, right: m.right, bottom: m.top + over };
-    if below.bottom <= room.bottom { (below, false) } else if above.top >= room.top { (above, true) } else {
-        let w = m.right - m.left;
-        let left = if m.right + w <= room.right { m.right - 1 } else { m.left - w + 1 };
-        (RECT { left, top: m.bottom - high, right: left + w, bottom: m.bottom }, false)
-    }
+    if below.bottom <= room.bottom { return below }
+    let w = m.right - m.left;
+    let left = if m.right + w <= room.right { m.right - 1 } else { m.left - w + 1 };
+    RECT { left, top: m.bottom - high, right: left + w, bottom: m.bottom }
+}
+
+/// Its border and padding. The entries start where Discord's last one ends, and cover its rounded end.
+const EDGE: f32 = 9.;
+const GAP: f32 = 17.;
+const fn row(icons: bool) -> f32 { if icons { 36. } else { 34. } }
+/// How much Discord keeps free below a menu for this many entries, and how much if the menu is very tall:
+/// those are messages' menus, which rarely get more than a few.
+pub fn room(most: usize) -> (f32, f32) {
+    if most == 0 { return (0., 0.) }
+    (GAP + row(true) * most as f32, GAP + row(true) * most.min(4) as f32)
 }
 
 /// Discord's menu colour, seen on the menu itself.
@@ -187,22 +196,18 @@ fn menu_colour(owner: HWND, at: (i32, i32)) -> [f32; 3] {
 
 fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
     let mut d = drawing(app, owner)?;
-    // Its border and padding. The entries start where Discord's last one ends, and cover its rounded end.
-    const EDGE: f32 = 9.;
-    const GAP: f32 = 17.;
-    let (row, k) = (if m.icons { 36. } else { 34. }, d.scale);
+    let (row, k) = (row(m.icons), d.scale);
     let w = (m.at.right - m.at.left) as f32 / k;
     let h = EDGE + GAP + row * m.entries.len() as f32;
     let mut room = area(owner);
-    unsafe { let mut i = MONITORINFO { cbSize: 40, ..Default::default() }; if GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut i).as_bool() { room.bottom = room.bottom.min(i.rcWork.bottom); room.top = room.top.max(i.rcWork.top) } }
-    let (r, up) = place(m.at, (h * k).round() as i32, (EDGE * k).round() as i32, room);
+    unsafe { let mut i = MONITORINFO { cbSize: 40, ..Default::default() }; if GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut i).as_bool() { room.bottom = i.rcWork.bottom } }
+    let r = place(m.at, (h * k).round() as i32, (EDGE * k).round() as i32, room);
     let probe = (m.at.left + (4. * k) as i32, (m.at.top + m.at.bottom) / 2);
     d.bg = menu_colour(owner, probe);
     let mut items = vec![];
-    let start = if up { EDGE } else { GAP };
-    items.push(item(Shape::Line, None, None, EDGE, if up { h - 9. } else { 8. }, w - 2. * EDGE, 1.));
+    items.push(item(Shape::Line, None, None, EDGE, 8., w - 2. * EDGE, 1.));
     for (n, e) in m.entries.iter().enumerate() {
-        let y = start + n as f32 * row;
+        let y = GAP + n as f32 * row;
         items.push(item(Shape::Entry(false), Some(Act::Tool(*e)), None, EDGE, y, w - 2. * EDGE, row));
         let left = if m.icons { 45. } else { 17. };
         let (t, _, th) = d.text(tools::name(*e, &m.target), 14., 500, w - left - EDGE, 1)?;
@@ -211,7 +216,7 @@ fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
     }
     let mut p = open(app, owner, Kind::Menu, r, d)?;
     p.body = Layer { items, height: h, scroll: 0., x: 0., y: 0., w, view: h };
-    (p.up, p.target, p.probe) = (up, Some(m.target), probe);
+    (p.target, p.probe) = (Some(m.target), probe);
     present(p)
 }
 
@@ -407,8 +412,8 @@ impl Pop {
             let (bg, edge) = (self.d.bg, if self.d.light() { self.d.bg.map(|c| c - 0.09) } else { self.d.bg.map(|c| c + 0.053) });
             match self.kind {
                 Kind::Menu => {
-                    // Rounded only at the end that isn't attached to Discord's menu.
-                    let r = if self.up { round(0.5, 0.5, w - 1., h + 20., 8.) } else { round(0.5, -20.5, w - 1., h + 20., 8.) };
+                    // Not rounded where it continues Discord's menu.
+                    let r = round(0.5, -20.5, w - 1., h + 20., 8.);
                     rt.FillRoundedRectangle(&r, &brush(bg, 1.)?);
                     rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
                 }
@@ -517,8 +522,7 @@ mod tests {
     #[test]
     fn entries_go_where_there_is_room() {
         let (room, r) = (RECT { left: 0, top: 0, right: 1000, bottom: 800 }, |top, bottom| RECT { left: 100, top, right: 300, bottom });
-        assert_eq!(place(r(100, 300), 60, 9, room), (RECT { left: 100, top: 291, right: 300, bottom: 351 }, false));
-        assert_eq!(place(r(500, 790), 60, 9, room), (RECT { left: 100, top: 449, right: 300, bottom: 509 }, true));
-        assert_eq!(place(r(10, 795), 60, 9, room).0, RECT { left: 299, top: 735, right: 499, bottom: 795 });
+        assert_eq!(place(r(100, 300), 60, 9, room), RECT { left: 100, top: 291, right: 300, bottom: 351 });
+        assert_eq!(place(r(10, 795), 60, 9, room), RECT { left: 299, top: 735, right: 499, bottom: 795 });
     }
 }

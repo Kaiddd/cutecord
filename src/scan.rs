@@ -39,7 +39,7 @@ impl Pe {
         Ok(Self { map, sections, base })
     }
 
-    fn section(&self, name: &str) -> Result<(&Section, &[u8])> {
+    pub fn section(&self, name: &str) -> Result<(&Section, &[u8])> {
         let s = self.sections.iter().find(|s| s.name == name).with_context(|| format!("no {name} section"))?;
         let d = self.map.get(s.raw..s.raw + s.raw_size.min(s.vsize)).context("truncated section")?;
         Ok((s, d))
@@ -400,7 +400,7 @@ impl Pe {
     }
 
     /// The functions using a text of the client.
-    fn users_of(&self, text: &[u8]) -> Result<Vec<usize>> {
+    pub fn users_of(&self, text: &[u8]) -> Result<Vec<usize>> {
         let at = self.find_rdata(text)?;
         let mut f = self.lea_refs_any(at)?.into_iter().map(|r| self.function_start(r.0)).collect::<Result<Vec<_>>>()?;
         f.sort_unstable(); f.dedup();
