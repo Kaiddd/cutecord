@@ -89,20 +89,25 @@ fn link(url: &str, size: u32, name: &str, s: &Settings) -> String {
     let url = reqwest::Url::parse_with_params(url, [("size", size.to_string().as_str()), ("name", name), ("lossless", "true")]).map(String::from).unwrap_or_default();
     if s.fake_nitro_links { format!("[{}]({url})", s.fake_nitro_link_text.replace("{{NAME}}", name)) } else { url }
 }
+/// The code in a message, where nothing means anything.
+const CODE: &str = r"```.*?```|``.+?``|`[^`]+`";
 fn space(next: Option<char>) -> &'static str { if next.is_none_or(char::is_whitespace) { "" } else { " " } }
 
 fn nitro(b: &mut Value, channel: &str, s: &Settings, st: &State) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"(\\?)<(a?):(\w{2,32}):(\d{17,20})>").unwrap());
+    // Code and what's behind a backslash (`\<:x:1>`) is text the user wants to see.
+    let re = RE.get_or_init(|| Regex::new(&format!(r"(?s){CODE}|\\.|<(a?):(\w{{2,32}}):(\d{{17,20}})>")).unwrap());
     let here = st.channel_guild.get(channel);
     if let Some(c) = b.s("content") {
         let n = re.replace_all(c, |m: &regex::Captures| {
-            let from = st.emojis.get(&m[4]);
-            let usable = !st.locked_emojis.contains(&m[4]) && if st.premium > 0 || st.has_role_emoji(&m[4]) { from.is_none() || from == here || st.can(channel, EXTERNAL_EMOJIS) } else { &m[2] != "a" && here.is_some() && from == here };
-            // An escaped emoji (`\<:x:1>`) is text the user wants to see, and so is one that doesn't exist.
-            if usable || !m[1].is_empty() || from.is_none() && !st.partly { return m[0].to_string() }
+            let (Some(a), Some(name), Some(id)) = (m.get(1), m.get(2), m.get(3)) else { return m[0].to_string() };
+            let (a, name, id) = (a.as_str() == "a", name.as_str(), id.as_str());
+            let from = st.emojis.get(id);
+            let usable = !st.locked_emojis.contains(id) && if st.premium > 0 || st.has_role_emoji(id) { from.is_none() || from == here || st.can(channel, EXTERNAL_EMOJIS) } else { !a && here.is_some() && from == here };
+            // One that doesn't exist is text too.
+            if usable || from.is_none() && !st.partly { return m[0].to_string() }
             let all = m.get(0).unwrap();
-            let l = link(&format!("https://cdn.discordapp.com/emojis/{}.{}", &m[4], if &m[2] == "a" { "gif" } else { "webp" }), s.fake_nitro_emoji_size, &m[3], s);
+            let l = link(&format!("https://cdn.discordapp.com/emojis/{id}.{}", if a { "gif" } else { "webp" }), s.fake_nitro_emoji_size, name, s);
             format!("{}{l}{}", space(c[..all.start()].chars().next_back()), space(c[all.end()..].chars().next()))
         }).into_owned();
         if n != c { b["content"] = n.into(); return true }
@@ -146,14 +151,14 @@ pub fn unfake(m: &mut Value, s: &Settings, st: &State) {
     let known = &st.stickers;
     if s.fake_nitro_transform_stickers { animated(m, known) }
     static RE: OnceLock<[Regex; 3]> = OnceLock::new();
-    let [any, emoji, sticker] = RE.get_or_init(|| [r"\[[^\]\n]+\]\((<?)(https?://[^\s<>)]+)>?\)|(<?)(https?://[^\s<>)]+)>?", r"/emojis/(\d+)\.(png|webp|gif)", r"/stickers/(\d+)\."].map(|r| Regex::new(r).unwrap()));
+    let [any, emoji, sticker] = RE.get_or_init(|| [&*format!(r"(?s){CODE}|\[[^\]\n]+\]\((<?)(https?://[^\s<>)]+)>?\)|(<?)(https?://[^\s<>)]+)>?"), r"/emojis/(\d+)\.(png|webp|gif)", r"/stickers/(\d+)\."].map(|r| Regex::new(r).unwrap()));
     let c = m.s("content").unwrap_or("").trim().to_string();
     let alone = any.find(&c).is_some_and(|f| f.len() == c.len());
-    // Links in code are text.
-    if !alone && (!s.fake_nitro_transform_compound || c.contains('`')) { return }
+    if !alone && !s.fake_nitro_transform_compound { return }
     let (mut items, mut done) = (vec![], vec![]);
     let text = any.replace_all(&c, |l: &regex::Captures| {
-        let url = l.get(2).or(l.get(4)).unwrap().as_str();
+        // Links in code are text.
+        let Some(url) = l.get(2).or(l.get(4)).map(|u| u.as_str()) else { return l[0].to_string() };
         // Discord shows no picture for a link in <>, so it stays a link.
         let hidden = l.get(1).or(l.get(3)).is_some_and(|x| !x.is_empty());
         let param = |k: &str| reqwest::Url::parse(url).ok()?.query_pairs().find(|p| p.0 == k).map(|p| p.1.into_owned());
@@ -222,6 +227,11 @@ mod tests {
         st.premium = 0;
         let sent = |st: &State| { let mut b = json!({ "content": "<:no:22222222222222222>" }); (message(&mut b, "2", false, &s, st), b["content"] == "<:no:22222222222222222>") };
         assert_eq!(sent(&st), (true, false));
+        // In code they're text, and a backslash can be escaped itself.
+        for (c, same) in [("`<:no:22222222222222222>`", true), ("```\n` <:no:22222222222222222>```", true), ("``a` <:no:22222222222222222>``", true), ("`a` <:no:22222222222222222>", false), (r"\\<:no:22222222222222222>", false), ("a` <:no:22222222222222222>", false)] {
+            let mut b = json!({ "content": c });
+            assert_eq!((message(&mut b, "2", false, &s, &st), b["content"] == c), (!same, same), "{c}");
+        }
         st.note_emojis(&[], "other");
         assert_eq!((sent(&st), st.emojis.len(), st.emoji_names.len()), ((false, true), 1, 1));
         st.partly = true;
@@ -304,7 +314,8 @@ mod tests {
         s.fake_nitro_transform_compound = true;
         let m = seen(&format!("look {e} and {x}"), &s);
         assert_eq!((&m["content"], &m["sticker_items"][0]["id"]), (&json!("look <a:ok:11111111111111111> and"), &json!("3")));
-        assert_eq!(seen(&format!("`{e}`"), &s)["content"], format!("`{e}`"));
+        for c in [format!("`{e}`"), format!("```\n{e}\n```"), format!("``a ` {e}``")] { assert_eq!(seen(&c, &s)["content"], c) }
+        assert_eq!(seen(&format!("`{e}` {e}"), &s)["content"], format!("`{e}` <a:ok:11111111111111111>"));
         s.fake_nitro_transform_emojis = false;
         assert_eq!(seen(e, &s)["content"], e);
     }
