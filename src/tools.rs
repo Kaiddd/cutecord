@@ -174,6 +174,8 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
     list.into_iter().filter(|e| e.0).map(|e| e.1).collect()
 }
 /// Servers have an icon, not an avatar.
+/// Whether it's red in the menu, like in Vencord.
+pub fn danger(d: Do) -> bool { matches!(d, Do::Forget | Do::ForgetAll) }
 pub fn name(d: Do, t: &Target) -> &'static str { if d == Do::Avatar && matches!(t, Target::Guild(_)) { "View Icon" } else { d.label().1 } }
 
 pub fn start(app: &Arc<App>, d: Do, t: Target) {

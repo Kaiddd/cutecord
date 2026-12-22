@@ -31,7 +31,8 @@ pub enum Key { /// What a message says, over several lines.
     Message, Search, Option(&'static str), Rule(usize, u8), Line(usize) }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Ink { Text, Muted, Link }
+pub enum Ink { Text, Muted, Link, /// Discord's red, for what can't be undone.
+    Danger }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Shape { Text(Ink), Card, Warning, Chip, Line, Switch(bool), Button(bool), Icon, Field(Key), Code,
     /// Picture n, with rounded corners.
@@ -233,7 +234,7 @@ impl Draw {
                 let size = |t: &IDWriteTextLayout| { let mut m = DWRITE_TEXT_METRICS::default(); let _ = t.GetMetrics(&mut m); (m.width, m.height) };
                 match i.shape {
                     Shape::Line => rt.FillRectangle(&rect(x, y, i.w, 1.), &brush(ink, 0.10)?),
-                    Shape::Text(k) => if let Some(t) = &i.layout { put(t, x, y, &match k { Ink::Text => brush(ink, fade)?, Ink::Muted => brush(ink, 0.7 * fade)?, Ink::Link => brush(link, fade)? }) },
+                    Shape::Text(k) => if let Some(t) = &i.layout { put(t, x, y, &match k { Ink::Text => brush(ink, fade)?, Ink::Muted => brush(ink, 0.7 * fade)?, Ink::Link => brush(link, fade)?, Ink::Danger => brush([0.941, 0.278, 0.278], 1.)? }) },
                     Shape::Card | Shape::Warning => {
                         let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 8.);
                         rt.FillRoundedRectangle(&r, &if i.shape == Shape::Warning { brush([0.94, 0.70, 0.2], 0.12)? } else { brush(self.raised(0.022), 1.)? });

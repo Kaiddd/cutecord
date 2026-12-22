@@ -221,8 +221,10 @@ fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
         items.push(item(Shape::Entry(false), Some(Act::Tool(*e)), None, EDGE, y, w - 2. * EDGE, row));
         let left = if m.icons { 45. } else { 17. };
         let (t, _, th) = d.text(tools::name(*e, &m.target), 14., 500, w - left - EDGE, 1)?;
-        items.push(item(Shape::Text(Ink::Text), None, Some(t), left, y + (row - th) / 2., w - left - EDGE, th));
-        if m.icons { let (t, ..) = d.text(e.label().0, -17., 400, 24., 1)?; let mut i = item(Shape::Icon, None, Some(t), 15., y + (row - 24.) / 2., 24., 24.); i.dim = true; items.push(i) }
+        let red = tools::danger(*e);
+        items.push(item(Shape::Text(if red { Ink::Danger } else { Ink::Text }), None, Some(t), left, y + (row - th) / 2., w - left - EDGE, th));
+        if m.icons && red { let (t, tw, th) = d.text(e.label().0, -17., 400, 24., 1)?; items.push(item(Shape::Text(Ink::Danger), None, Some(t), 27. - tw / 2., y + (row - th) / 2., tw, th)) }
+        else if m.icons { let (t, ..) = d.text(e.label().0, -17., 400, 24., 1)?; let mut i = item(Shape::Icon, None, Some(t), 15., y + (row - 24.) / 2., 24., 24.); i.dim = true; items.push(i) }
     }
     let mut p = open(app, owner, Kind::Menu, r, d)?;
     p.body = Layer { items, height: h, scroll: 0., x: 0., y: 0., w, view: h };
