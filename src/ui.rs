@@ -190,9 +190,9 @@ impl Tree {
             (!r.iter().any(|r| (r.right - r.left) * 10 > (a.right - a.left) * 9 && (r.bottom - r.top) * 10 > (a.bottom - a.top) * 9)).then_some(r)
         }
     }
-    /// Something of Discord's is open on top.
-    fn popup(&self) -> bool {
-        self.by_id("search-popout").is_some() || [UIA_WindowControlTypeId, UIA_MenuControlTypeId, UIA_ToolTipControlTypeId].into_iter()
+    /// Something of Discord's is open on top that hides everything else from the tree. A tooltip doesn't.
+    fn hides(&self) -> bool {
+        self.by_id("search-popout").is_some() || [UIA_WindowControlTypeId, UIA_MenuControlTypeId].into_iter()
             .any(|t| self.of(t).is_some_and(|c| unsafe { self.root.FindFirst(TreeScope_Descendants, &c).is_ok() }))
     }
     /// Which of our pages is open, and where its content goes.
@@ -450,6 +450,8 @@ impl Count {
             let (s, st) = (app.s(), app.st());
             if open.as_ref().is_some_and(|c| c == "1" || st.dms.contains(c)) { return None }
             let mut n = crate::plugins::channels::counts(open.and_then(|c| st.channel_guild.get(&c)).or(self.guild.as_ref())?, &st)?;
+    /// What's in Discord's header, and since when.
+    header: (Option<u64>, Option<Instant>),
             if !s.voice_activity { n[2].clear() }
             Some((r, n))
         });
@@ -475,12 +477,23 @@ impl Count {
                         self.guild = match ch { Some(c) => st.channel_guild.get(&c).cloned(), None => st.subscribed.clone() };
                     }
                 }
+            let header = app.header();
+            if header != self.header.0 { self.header = (header, Some(Instant::now())) }
+            // Another channel's list isn't there right away.
+            if r.is_none() && self.header.1.is_some_and(|s| s.elapsed() < Duration::from_millis(2500)) && self.look.is_some_and(|l| l - Instant::now() < Duration::from_millis(1300)) { self.look = None }
             }
             let strip = |r: RECT| RECT { bottom: r.top + 20 * k / 96, ..r };
             let ground = |r: RECT| pop::pixels(hwnd, [(r.left + 3, r.top + 4), (r.right - 14 * k / 96, r.top + 4)]);
             match r {
                 Some((l, h)) if (l.top - h.top).abs() <= 1 => {
-                    if let Some(g) = ground(l) { if self.ground != Some(g) { if tree().is_none_or(|t| t.popup()) { return None } self.ground = Some(g) } }
+                    // Another page without such a list, like the shop. A popup hides the list from the tree, too, but not from the screen.
+                    if r.is_none() && !t.hides() { return None }
+                    if let Some(g) = ground(l) { if self.ground != Some(g) {
+                        // Not the colour of something on top. A tooltip somewhere else doesn't matter.
+                        let on = |h: &RECT| h.left < l.right && h.right > l.left && h.top < strip(l).bottom && h.bottom > l.top;
+                        if tree().and_then(|t| t.on_top()).is_none_or(|o| o.iter().any(on)) { return None }
+                        self.ground = Some(g)
+                    } }
                     Some(strip(l))
                 }
                 Some(_) => None,
