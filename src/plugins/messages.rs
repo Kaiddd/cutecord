@@ -145,12 +145,11 @@ pub fn decorate(m: &mut Value, s: &Settings, st: &mut State) {
     if let Some(a) = m.get_mut("attachments").and_then(Value::as_array_mut) { for l in lost { if !a.iter().any(|b| b.s("id") == l.s("id")) { a.push(l) } } }
 }
 
-/// Discord only draws a message again if something in it changed. Its time has microseconds, which Discord never uses.
+/// Discord only draws a message again if something in it changed that can be seen, and it doesn't count when it was written.
+/// Which roles it mentions does count, and one that no server has shows nowhere.
 fn differ(m: &mut Value, n: u32) {
-    let Some(t) = m.s("timestamp").filter(|t| t.len() > 19 && t.is_ascii()) else { return };
-    let zone = t[19..].find(['+', '-', 'Z']).map_or("+00:00", |i| &t[19 + i..]);
-    let ms: String = t[19..].trim_start_matches('.').chars().take_while(char::is_ascii_digit).chain("000".chars()).take(3).collect();
-    m["timestamp"] = format!("{}.{ms}{:03}{zone}", &t[..19], n % 1000).into();
+    if !m["mention_roles"].is_array() { m["mention_roles"] = json!([]) }
+    m["mention_roles"].as_array_mut().unwrap().push(n.to_string().into());
 }
 
 /// Editing a message sends its files back. Discord doesn't have those that only the logger still shows.
@@ -458,22 +457,22 @@ mod tests {
     #[test]
     fn own_edits_are_logged_and_only_the_look_changes() {
         let (mut s, mut st) = (Settings::default(), State { me: "2".into(), dimmed: true, red: true, texts: shown::tests::here(), ..Default::default() });
-        let see = |m: Value, s: &Settings, st: &mut State| { let mut m = m; m["timestamp"] = "2026-01-02T03:04:05.678000+00:00".into(); incoming(&mut m, s, st); (m["content"].as_str().unwrap().to_string(), m["timestamp"].as_str().unwrap()[20..26].to_string(), shown::tests::drawn(&st.texts, m["id"].as_str().unwrap().parse().unwrap()).unwrap_or_default().replace(MARK, "~").replace(EDITED, "(edited)")) };
+        let see = |m: Value, s: &Settings, st: &mut State| { let mut m = m; incoming(&mut m, s, st); (m["content"].as_str().unwrap().to_string(), m.list("mention_roles").last().map_or(String::new(), |r| r.as_str().unwrap().into()), shown::tests::drawn(&st.texts, m["id"].as_str().unwrap().parse().unwrap()).unwrap_or_default().replace(MARK, "~").replace(EDITED, "(edited)")) };
         let is = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
-        assert_eq!(see(msg(1, "a", false), &s, &mut st), is("a", "678000", ""));
+        assert_eq!(see(msg(1, "a", false), &s, &mut st), is("a", "", ""));
         // Discord keeps the real text, also in the edit box, and draws the other.
-        for _ in 0..2 { assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "678001", "-# ~a (edited)\nb")) }
+        for _ in 0..2 { assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "1", "-# ~a (edited)\nb")) }
         // Deleting it, taking the highlight off, and forgetting all that make it look different each time.
         deleted(&json!({ "id": "1", "channel_id": "9" }), &s, &mut st);
-        assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "678002", "-# ~a (edited)\nb "));
+        assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "2", "-# ~a (edited)\nb "));
         st.plain.insert("1".into());
-        assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "678003", "-# ~a (edited)\nb"));
+        assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "3", "-# ~a (edited)\nb"));
         dismiss("1", &mut st);
-        assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "678004", ""));
+        assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "4", ""));
         // Files an edit took away are only here.
         let with = |files: &[&str]| { let mut m = msg(5, "x", true); m["attachments"] = files.iter().map(|f| json!({ "id": f, "filename": f })).collect(); m };
         see(with(&["p", "q"]), &s, &mut st);
-        assert_eq!(see(with(&["q"]), &s, &mut st), is("x", "678001", "-# p (deleted)\nx"));
+        assert_eq!(see(with(&["q"]), &s, &mut st), is("x", "1", "-# p (deleted)\nx"));
         let mut b = json!({ "content": "y", "attachments": [{ "id": "q" }, { "id": "p" }] });
         without_lost(&mut b, "5", &st);
         assert_eq!(b["attachments"], json!([{ "id": "q" }]));
@@ -481,10 +480,10 @@ mod tests {
         st.greyed = true;
         let pic = |files: &[&str]| { let mut m = msg(6, "x", true); m["attachments"] = files.iter().map(|f| json!({ "id": f, "filename": f, "content_type": "image/png" })).collect(); m };
         see(pic(&["p"]), &s, &mut st);
-        for _ in 0..2 { assert_eq!(see(pic(&[]), &s, &mut st), is("x", "678001", "")) }
+        for _ in 0..2 { assert_eq!(see(pic(&[]), &s, &mut st), is("x", "1", "")) }
         s.logger_ignore_self = true;
         see(msg(3, "a", false), &s, &mut st);
-        assert_eq!(see(msg(3, "b", true), &s, &mut st), is("b", "678000", ""));
+        assert_eq!(see(msg(3, "b", true), &s, &mut st), is("b", "", ""));
     }
     #[test]
     fn own_edits_are_left_alone_without_the_code_for_it() {
