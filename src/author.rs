@@ -37,6 +37,7 @@ core::arch::global_asm!(r#"
 .globl cc_reply_at
 .globl cc_reply_plain
 .globl cc_reply_styled
+.globl cc_author_styled
 .globl cc_author_slots
 .globl cc_author_end
 .p2align 4
@@ -146,6 +147,35 @@ cc_author_child:
     pop rdi
     pop rsi
     pop rbx
+    ret
+// The same for a name in a style of its own. Discord measures that name itself, without a hidden copy (see below), so with a
+// second name there has to be one of both, and it has to come first: what comes after them would be over the second otherwise.
+cc_author_styled:
+    mov r10, [rip+cc_author_slots]
+    cmp qword ptr [r10+0x30], 0
+    jne 2f
+    mov qword ptr [r10+0x38], 0
+    jmp [rip+cc_author_slots+32]
+2:  sub rsp, 0x1b8
+    mov [rsp+0x1a8], rcx
+    mov [rsp+0x1b0], rdx
+    lea rcx, [rsp+0x20]
+    lea rdx, [r10+0x500]
+    mov r8, [r10+0x38]
+    mov qword ptr [r10+0x38], 0
+    call [rip+cc_author_slots+80]
+    mov r10, [rip+cc_author_slots]
+    lea rcx, [rsp+0x40]
+    mov rdx, [r10+0x20]
+    lea r8, [rsp+0x20]
+    call [rip+cc_author_slots+136]
+    mov rcx, [rsp+0x1a8]
+    lea rdx, [rsp+0x40]
+    call [rip+cc_author_slots+168]
+    mov rcx, rax
+    mov rdx, [rsp+0x1b0]
+    call cc_author_child
+    add rsp, 0x1b8
     ret
 // (out, .., &text): makes a hidden copy of the name, which Discord measures to put what comes after the name (icons, the
 // time) at its end. The text is ours to drop.
@@ -506,33 +536,37 @@ cc_author_style2:
 5:  test esp, esp
     ret
 .p2align 3
-cc_author_slots: .fill 21, 8, 0
+cc_author_slots: .fill 22, 8, 0
 cc_author_end:
 "#);
 extern "C" {
     fn cc_author(); fn cc_author_name(); fn cc_author_text(); fn cc_author_child(); fn cc_author_style1(); fn cc_author_style2(); fn cc_author_probe();
-    fn cc_reply_copy(); fn cc_reply_at(); fn cc_reply_plain(); fn cc_reply_styled();
+    fn cc_reply_copy(); fn cc_reply_at(); fn cc_reply_plain(); fn cc_reply_styled(); fn cc_author_styled();
     static cc_author_slots: u8; static cc_author_end: u8;
 }
 /// Our code by the slot of the function of Discord's it stands in for.
-const PARTS: [unsafe extern "C" fn(); 11] = [cc_author, cc_author_name, cc_author_text, cc_author_child, cc_author_style1, cc_author_style2, cc_author_probe, cc_reply_copy, cc_reply_at, cc_reply_plain, cc_reply_styled];
-fn slot(part: usize) -> usize { match part { STYLED => 4, PROBE.. => NUMBERS + 3 + part - PROBE, _ => 1 + part } }
+const PARTS: [unsafe extern "C" fn(); 12] = [cc_author, cc_author_name, cc_author_text, cc_author_child, cc_author_style1, cc_author_style2, cc_author_probe, cc_reply_copy, cc_reply_at, cc_reply_plain, cc_reply_styled, cc_author_styled];
+fn slot(part: usize) -> usize { match part { STYLED | OWN_STYLE => 4, PROBE.. => NUMBERS + 3 + part - PROBE, _ => 1 + part } }
 /// The part for the copy that's measured, which has the last slot.
 const PROBE: usize = 6;
 /// The parts for replies: the name, with an @, as a text, and in a style, which has the slot of what adds an element.
 const REPLIES: usize = 7;
 const STYLED: usize = 10;
+/// An author's name in a style, which has the same slot.
+const OWN_STYLE: usize = 11;
 /// The other functions: a new element, what kind it is, its colour, a new text, memory for a name, and what puts
 /// the things in an element next to each other, and in the middle of the line.
 const HELPERS: usize = 7;
 /// Where the name and the message are in a row, and the dimmed colour in the theme.
 const NUMBERS: usize = 14;
+/// What puts the copy that's measured into an element.
+const PUT: usize = 21;
 
 fn at(p: *const u8) -> usize { p as usize - cc_author as *const () as usize }
 fn code() -> (Vec<u8>, usize) { unsafe { (std::slice::from_raw_parts(cc_author as *const () as *const u8, at(&raw const cc_author_end)).to_vec(), at(&raw const cc_author_slots)) } }
 
 /// The calls (which part of ours, where the call is), the helpers and the numbers.
-struct Header { calls: Vec<(usize, usize)>, helpers: [usize; 7], numbers: [usize; 3], strong: usize }
+struct Header { calls: Vec<(usize, usize)>, helpers: [usize; 7], numbers: [usize; 3], strong: usize, put: usize }
 
 struct Look<'a> { pe: &'a Pe }
 impl<'a> Look<'a> {
@@ -569,6 +603,11 @@ impl<'a> Look<'a> {
         if self.target(styled)? != self.target(child)? || !(styled < new[0].0 && new[1].0 < text) { bail!("other names") }
         // The theme is still in rbx after all of that: cmp byte [rbx + ..], 0
         if !self.all(name, r"\x80\xbb(....)\x00")?.iter().any(|g| g[0].0 > child && number(g[0].1).abs_diff(strong) < 0x400) { bail!("the theme is somewhere else") }
+
+        // The copy that's measured: call; nop; ..; lea rdx, [..]; mov rcx, r14; call put
+        let put = self.one(name, r"(\xe8)....\x90(?:\xc6\x85.....)*\x48\x8d\x55.\x4c\x89\xf1(\xe8)....\x90", "places of what's measured")?;
+        if put[0].0 != measured { bail!("something else is measured") }
+        let put = put[1].0;
 
         // Who draws it, in the two ways a message can look; the compact one has dimmed text, seven colours before the normal one.
         let (muted, by) = (strong.wrapping_sub(7 * 4), pe.callers(name)?);
@@ -611,9 +650,9 @@ impl<'a> Look<'a> {
         // There can be copies of it, which do the same.
         let [_, flex, center, ..] = crate::cave::lines(pe)?.into_iter().map(|l| l.2).find(|l| through(l[0]) == through(new_one)).context("no lines with names")?;
 
-        let mut calls = vec![(2, text), (3, child), (3, styled), (4, first), (5, second), (PROBE, measured)];
+        let mut calls = vec![(2, text), (3, child), (OWN_STYLE, styled), (4, first), (5, second), (PROBE, measured)];
         calls.extend(by.into_iter().map(|c| (1, c)).chain(drawn.into_iter().map(|c| (0, c))));
-        Ok(Header { calls, helpers: [self.target(new[0].0)?, self.target(new[1].0)?, color, smol, self.target(memory)?, flex, center], numbers: [offset, message, muted], strong })
+        Ok(Header { calls, helpers: [self.target(new[0].0)?, self.target(new[1].0)?, color, smol, self.target(memory)?, flex, center], numbers: [offset, message, muted], strong, put: self.target(put)? })
     }
     /// The calls for the name in the line above a reply, all in one function. Its text is put into nothing else there: no
     /// copy of it is measured.
@@ -654,6 +693,7 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let (mut code, slots) = code();
     for (i, n) in h.numbers.iter().enumerate() { code[slots + (NUMBERS + i) * 8..][..8].copy_from_slice(&(*n as u64).to_le_bytes()) }
     let mut functions: Vec<(usize, usize)> = h.helpers.iter().enumerate().map(|(i, f)| (slots + (HELPERS + i) * 8, *f)).collect();
+    functions.push((slots + PUT * 8, h.put));
     let mut calls = vec![];
     for (part, call) in h.calls {
         functions.push((slots + slot(part) * 8, l.target(call)?));
@@ -733,7 +773,7 @@ mod tests {
     .globl cc_author_call
     .p2align 4
     cc_author_stands:
-    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20
+    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21
     .p2align 4
         mov [rsp+16], rdx
         mov eax, \n
@@ -881,7 +921,7 @@ mod tests {
             use windows_sys::Win32::System::Memory::*;
             let (mut c, slots) = code();
             let room = vec![0u64; ROOM / 8];
-            let mut n = [0u64; 21];
+            let mut n = [0u64; 22];
             for (i, n) in n.iter_mut().enumerate() { *n = (&raw const cc_author_stands) as u64 + i as u64 * 16 }
             (n[0], n[14], n[15], n[16]) = (room.as_ptr() as u64, 8, 32, 12);
             for (i, n) in n.iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&n.to_le_bytes()) }
@@ -940,8 +980,10 @@ mod tests {
                 out = t.clone();
             }
             (a[0], a[1]) = (400, 500);
-            let (r, seen) = self.call(3, a);
+            let (r, mut seen) = self.call(if styled { OWN_STYLE } else { 3 }, a);
             assert_eq!(r, 400);
+            // A styled name with a second one also gets the copy of both that's measured.
+            let copy = (styled && seen.len() > 1).then(|| seen.drain(..3).collect::<Vec<_>>());
             if seen.len() == 1 { assert_eq!((seen[0].0, &seen[0].1[..2]), (4, &[400, 500][..])) } else {
                 // A line (900) with the name (500) and then the second one (910), in what the name was for (400).
                 assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [7, 8, 12, 13, 4, 7, 8, 9, 10, 3, 4, 4]);
@@ -950,6 +992,7 @@ mod tests {
                 assert_eq!((seen[6].1[0], seen[7].1[0], seen[7].1[1] as u32, seen[9].1[0]), (910, 910, MUTED, 910));
                 out += &format!("|{}", seen[9].2);
             }
+            if let Some(c) = copy { assert_eq!((c[0].0, c[1].0, c[1].1[1], &c[1].2, c[2].0, c[2].1[0], c[2].1[1]), (10, 17, 77, &out.replace('|', ""), 21, 400, c[1].1[0])) }
             if !styled {
                 // What's measured is everything that's drawn. The second time, nothing is left from the first.
                 for want in [out.replace('|', ""), name.into()] {
