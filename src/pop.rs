@@ -62,6 +62,8 @@ pub enum Show { Menu(Menu), NoMenu, Dialog(Dialog), Toast(String), /// A toast a
 #[derive(Clone, PartialEq)]
 pub struct Lock { pub at: RECT, pub page: crate::plugins::channels::Page, /// Who's connected: name and picture, and how many of those are loaded.
     pub people: Vec<(String, String, u64)>, pub faces: usize, pub holes: Vec<RECT>, pub bg: u32,
+    /// How much of its light Discord takes away behind a window of its own.
+    pub dim: f32,
     /// The channel's topic, the pictures of the emojis in it, and which of its spoilers were opened.
     pub topic: Option<Part>, pub emojis: Vec<String>, pub seen: Vec<usize> }
 
@@ -339,7 +341,7 @@ fn tip(app: &Arc<App>, owner: HWND, at: RECT, t: &str, up: bool) -> Result<()> {
 fn lock(app: &Arc<App>, owner: HWND, l: Lock) -> Result<()> {
     // Only the holes changed: the page stays as it is, also where it's scrolled to.
     // Without what doesn't change how it looks.
-    let look = |l: &Lock| Lock { holes: vec![], seen: vec![], ..l.clone() };
+    let look = |l: &Lock| Lock { holes: vec![], seen: vec![], dim: 0., ..l.clone() };
     let kept = POPS.with(|p| p.borrow_mut().iter_mut().find(|p| p.kind == Kind::Lock && p.lock.as_ref().is_some_and(|o| look(o) == look(&l) && (l.seen.is_empty() || l.seen == o.seen))).map(|p| { p.lock = Some(Lock { seen: p.lock.take().map(|o| o.seen).unwrap_or_default(), ..l.clone() }); p.draw() }));
     if let Some(r) = kept { return r }
     let mut d = drawing(app, owner)?;
@@ -752,7 +754,7 @@ impl Pop {
                 self.d.layer(rt, l, self.hover, None)?;
             }
             // Clicks go through what's fully clear as well.
-            if let Some(l) = &self.lock { for r in &l.holes {
+            if let Some(l) = &self.lock { if l.dim > 0. { rt.FillRoundedRectangle(&round(-20., -20., w + 20., h + 20., if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush([0.; 3], l.dim)?) } for r in &l.holes {
                 let k = self.d.scale;
                 rt.PushAxisAlignedClip(&rect((r.left - l.at.left) as f32 / k, (r.top - l.at.top) as f32 / k, (r.right - r.left) as f32 / k, (r.bottom - r.top) as f32 / k), D2D1_ANTIALIAS_MODE_ALIASED);
                 rt.Clear(Some(&D2D1_COLOR_F::default()));
@@ -1201,7 +1203,7 @@ mod tests {
         app.faces.lock().unwrap().insert("Bob".into(), Some(Picture::decode(&red, 64).unwrap()));
         for (name, w, h, page, people, holes) in [("lock", 830, 710, &text, vec![], vec![]), ("lock_voice", 830, 710, &voice, people, vec![RECT { left: -8990, top: 110, right: -8800, bottom: 300 }]), ("lock_small", 360, 300, &voice, vec![], vec![])] {
             let clear = !holes.is_empty();
-            lock(&app, owner, Lock { at: RECT { left: -9000, top: 100, right: -9000 + w, bottom: 100 + h }, page: page.clone(), faces: 0, people: people.into_iter().map(|n: String| (n.clone(), n, 5)).collect(), holes, bg: 0x1e1a1a, topic: page.topic.as_ref().map(|t| crate::markdown::topic(t, &crate::markdown::Names { st: &Default::default(), msg: &serde_json::Value::Null, emojis: &Default::default() })), emojis: vec![], seen: vec![] }).unwrap();
+            lock(&app, owner, Lock { at: RECT { left: -9000, top: 100, right: -9000 + w, bottom: 100 + h }, page: page.clone(), faces: 0, people: people.into_iter().map(|n: String| (n.clone(), n, 5)).collect(), holes, bg: 0x1e1a1a, topic: page.topic.as_ref().map(|t| crate::markdown::topic(t, &crate::markdown::Names { st: &Default::default(), msg: &serde_json::Value::Null, emojis: &Default::default() })), emojis: vec![], seen: vec![], dim: if clear { 0.5 } else { 0. } }).unwrap();
             POPS.with(|l| {
                 let mut l = l.borrow_mut();
                 let p = l.iter_mut().find(|p| p.kind == Kind::Lock).unwrap();
@@ -1209,9 +1211,10 @@ mod tests {
                 let mut px = vec![0u8; (w * h * 4) as usize];
                 unsafe { GetDIBits(p.dc, p.bmp, 0, h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS); }
                 let alpha = |x: i32, y: i32| px[((y * w + x) * 4 + 3) as usize];
-                assert!(px.chunks(4).any(|c| c[0] > 200) && alpha(w / 2, 2) == 255, "{name} is blank");
-                assert_eq!(px.chunks(4).any(|c| c[2] > 250 && c[0] < 5 && c[1] < 5), clear, "{name}: the picture");
+                assert!(px.chunks(4).any(|c| c[0] > if clear { 100 } else { 200 }) && alpha(w / 2, 2) == 255, "{name} is blank");
+                assert_eq!(px.chunks(4).any(|c| c[2] > 125 && c[0] < 5 && c[1] < 5), clear, "{name}: the picture");
                 assert_eq!((alpha(100, 100) == 0, alpha(205, 100)), (clear, 255));
+                assert_eq!(px[((5 * w + w / 2) * 4) as usize], if clear { 0xf } else { 0x1e }, "{name}: how dark it is");
                 std::fs::write(std::path::Path::new(&out).join(format!("{name}_{w}x{h}.bgra")), px).unwrap();
                 // The date and the topic's spoiler are where they can be pointed at.
                 let of = |a: Act| p.body.items.iter().find(|i| i.act == Some(a)).map(|i| (i.x + i.w / 2., i.y + i.h / 2.));
