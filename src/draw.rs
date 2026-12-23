@@ -69,7 +69,8 @@ pub enum Ink { Text, Muted, Link, /// Only there while it's pointed at.
     Hovered, /// Discord's red, for what can't be undone.
     Danger }
 #[derive(Clone, Copy, PartialEq)]
-pub enum Shape { Text(Ink), Card, Warning, Chip, Line, Switch(bool), Button(bool), Icon, Field(Key), Code,
+pub enum Shape { Text(Ink), Card, /// A card that's pointed at.
+    Raised, Warning, Chip, Line, Switch(bool), Button(bool), Icon, Field(Key), Code,
     /// A red and a yellow button; a pill with an icon; the badge of new plugins; an icon, and one on a round background.
     Danger, Idle, Pill(Svg), New, Svg(Svg), Round(Svg),
     /// Something to slide along `n` steps, at step `.1`. / Where a dragged rule goes.
@@ -150,6 +151,10 @@ fn fonts(dw: &IDWriteFactory, files: &[Vec<u8>]) -> Result<IDWriteFontCollection
         Ok(f.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()?)
     }
 }
+
+/// On the knob of a switch, in a box of 20.
+const TICK: [&str; 2] = ["M7.89561 14.8538L6.30462 13.2629L14.3099 5.25755L15.9009 6.84854L7.89561 14.8538Z", "M4.08643 11.0903L5.67742 9.49929L9.4485 13.2704L7.85751 14.8614L4.08643 11.0903Z"];
+const CROSS: [&str; 2] = ["M5.13231 6.72963L6.7233 5.13864L14.855 13.2704L13.264 14.8614L5.13231 6.72963Z", "M13.2704 5.13864L14.8614 6.72963L6.72963 14.8614L5.13864 13.2704L13.2704 5.13864Z"];
 
 
 /// An SVG path's commands, one for every set of numbers they take.
@@ -379,6 +384,12 @@ impl Draw {
                 let on = i.act.is_some() && i.act == hover;
                 let fade = if i.dim { 0.6 } else { 1. };
                 let put = |t: &IDWriteTextLayout, x: f32, y: f32, b: &ID2D1SolidColorBrush| rt.DrawTextLayout(Vector2 { X: x, Y: y }, t, b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                // What's pointed at is a pixel higher and throws Discord's `elevation-high`.
+                let shadow = |x: f32, y: f32, w: f32, h: f32| -> Result<()> {
+                    let b = brush([0.; 3], 0.24 / 12.)?;
+                    for n in 0..12 { let by = 11. - 2. * n as f32; rt.FillRoundedRectangle(&round(x - by, y + 12. - by, w + 2. * by, h + 2. * by, (8. + by).max(1.)), &b) }
+                    Ok(())
+                };
                 let size = |t: &IDWriteTextLayout| { let mut m = DWRITE_TEXT_METRICS::default(); let _ = t.GetMetrics(&mut m); (m.width, m.height) };
                 match i.shape {
                     Shape::Line => rt.FillRectangle(&rect(x, y, i.w, 1.), &brush(ink, 0.10)?),
@@ -402,7 +413,8 @@ impl Draw {
                         put(t, x, y, &match k { Ink::Text => brush(ink, fade)?, Ink::Muted => brush(ink, 0.7 * fade)?, Ink::Hovered => brush(ink, if on { 0.7 } else { 0. })?, Ink::Link => brush(link, fade)?, Ink::Danger => brush([0.941, 0.278, 0.278], 1.)? });
                         for r in hidden { rt.FillRoundedRectangle(&round(x + r.left, y + r.top + 1., r.width, r.height - 2., 3.), &brush([0, 1, 2].map(|n| ink[n] * 0.4 + self.bg[n] * 0.6), 1.)?) }
                     },
-                    Shape::Card | Shape::Warning => {
+                    Shape::Card | Shape::Warning | Shape::Raised => {
+                        if i.shape == Shape::Raised { shadow(x, y, i.w, i.h)? }
                         let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 8.);
                         rt.FillRoundedRectangle(&r, &if i.shape == Shape::Warning { brush([0.94, 0.70, 0.2], 0.12)? } else { brush(self.raised(if on && matches!(i.act, Some(Act::Details(_))) { 0.05 } else { 0.022 }), 1.)? });
                         rt.DrawRoundedRectangle(&r, &if i.shape == Shape::Warning { brush([0.94, 0.70, 0.2], 0.55)? } else { brush(ink, 0.08)? }, 1., None);
@@ -421,11 +433,12 @@ impl Draw {
                         if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush([1.; 3], 1.)?) }
                     }
                     Shape::Pill(g) => {
+                        let y = if on { shadow(x, y - 1., i.w, i.h)?; y - 1. } else { y };
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush(ink, if on { 0.17 } else { 0.10 })?);
                         self.glyph(rt, g, x + 9., y + (i.h - 24.) / 2., 24., &brush(ink, 0.95)?)?;
                         if let Some(t) = &i.layout { put(t, x + 41., y + (i.h - size(t).1) / 2., &brush(ink, 0.95)?) }
                     }
-                    Shape::Svg(g) => self.glyph(rt, g, x, y, i.w, &brush(ink, if on { 1. } else { 0.6 })?)?,
+                    Shape::Svg(g) => self.glyph(rt, g, x, y, i.w, &brush(ink, fade * if on { 1. } else { 0.6 })?)?,
                     Shape::Round(g) => {
                         let r = i.w / 2.;
                         rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + r, Y: y + r }, radiusX: r, radiusY: r }, &brush(if light { [0.89; 3] } else { [0.07; 3] }, 1.)?);
@@ -447,9 +460,13 @@ impl Draw {
                     }
                     Shape::Icon => if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, if on { 1. } else { 0.6 })?) },
                     Shape::Switch(v) => {
-                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.h / 2.), &if v { brush(blurple, fade)? } else { brush(ink, 0.28 * fade)? });
-                        let r = i.h / 2.;
-                        rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: if v { x + i.w - r } else { x + r }, Y: y + r }, radiusX: r - 4., radiusY: r - 4. }, &brush([1.; 3], 1.)?);
+                        // Vencord's: a tick or a cross on the knob, in the colour around it.
+                        let (r, fade) = (i.h / 2., if i.dim { 0.3 } else { 1. });
+                        let back = if v { blurple } else { [0.502, 0.518, 0.557] };
+                        let left = x + if v { 20. } else { 5. };
+                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, r), &brush(back, fade)?);
+                        rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: left + 10., Y: y + r }, radiusX: 10., radiusY: 10. }, &brush([1.; 3], fade)?);
+                        for p in if v { TICK } else { CROSS } { self.svg(rt, p, (0., 20.), left, y + 4., 20., &brush(back, fade)?)? }
                     }
                     Shape::Acronym => {
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 16.), &brush(ink, 0.1)?);

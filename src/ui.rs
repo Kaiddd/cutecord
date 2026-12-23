@@ -155,9 +155,8 @@ impl Tree {
         }
     }
     /// Which of our pages is open, and where its content goes.
-    fn page(&self) -> Option<(usize, RECT)> {
+    fn page(&self, title: IUIAutomationElement) -> Option<(usize, RECT)> {
         unsafe {
-            let title = self.by_id("settings-page-title")?;
             let name = title.CurrentName().ok()?.to_string();
             let tab = crate::sidebar::ENTRIES.iter().position(|e| e.0 == name.trim())?;
             let t = title.CurrentBoundingRectangle().ok()?;
@@ -381,6 +380,8 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
         let (mut shown, mut until) = (None::<(usize, RECT)>, Instant::now());
         let (mut last, mut down) = (None::<Click>, POINT::default());
         let mut menus = Menus::default();
+        // Discord's settings are open, on whichever page, and when to look at them next.
+        let (mut settings, mut next) = (false, Instant::now());
         let (mut mouse, mut moved) = ((0, 0), false);
         let (mut timer, mut locked, mut join) = (Timer::default(), Locked::default(), Join::default());
         loop {
@@ -433,13 +434,19 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
-            if front { app.check_tooltip() }
+            if front {
+                app.check_tooltip();
+                // Ctrl+, opens the settings too.
+                if GetAsyncKeyState(VK_OEM_COMMA.0 as i32) < 0 && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 { until = Instant::now() + Duration::from_millis(900) }
+            }
             join.check(app, hwnd, tree);
             if front || shown.is_some() { timer.check(app, tree, shown.is_some() || menus.shown.is_some()); locked.check(app, hwnd, tree, shown.is_some(), Instant::now() < until) }
-            if !(shown.is_some() || menus.shown.is_some() || Instant::now() < until) { continue }
+            // The arrow keys and a slow PC open a page long after the last click.
+            if !(shown.is_some() || menus.shown.is_some() || Instant::now() < until || settings && Instant::now() > next) { continue }
+            next = Instant::now() + Duration::from_millis(250);
             let t = if IsIconic(hwnd).as_bool() { None } else { tree() };
             if let Some(t) = &t { menus.check(app, t) }
-            let now = t.and_then(|t| t.page());
+            let now = t.and_then(|t| { let title = t.by_id("settings-page-title"); settings = title.is_some(); t.page(title?) });
             if now != shown {
                 match now {
                     Some((n, r)) => { let _ = PostThreadMessageW(ui, SHOW + n as u32, WPARAM((r.left as u32 as u64 | (r.top as u32 as u64) << 32) as usize), LPARAM((r.right as u32 as u64 | (r.bottom as u32 as u64) << 32) as isize)); }

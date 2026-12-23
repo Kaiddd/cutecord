@@ -5,8 +5,8 @@
 //! window owned by Discord's, on cutecord's side.
 use crate::{draw::*, app::App, pop::{self, Block, Dialog, Press}, settings::{info, Info, Kind, Rule, Settings, OPTIONS, PLUGINS, REQUIRED}};
 use std::{cell::RefCell, sync::{atomic::Ordering, Arc}};
-use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::DXGI_FORMAT_UNKNOWN, Gdi::*},
-    System::LibraryLoader::GetModuleHandleW, UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
+use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN}, Gdi::*},
+    System::LibraryLoader::GetModuleHandleW, UI::{Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
 
 /// The tag of plugins that are about the client itself. They're on the first page, not under Plugins.
 const CLIENT: &str = "Client";
@@ -19,11 +19,17 @@ const TAGS: [&str; 21] = ["Accessibility", "Activity", "Appearance", "Chat", "Co
 const MOST: usize = 8;
 /// Several lines of text.
 const AREA: f32 = 84.;
+/// How much lighter than the page an open window is.
+const PANEL: f32 = 0.03;
 pub struct Page {
     app: Arc<App>, hwnd: HWND, owner: HWND, d: Draw, rt: Option<ID2D1HwndRenderTarget>,
     base: Layer, /// The open window: a plugin's id, `ELEMENTS`, or an author's name. / Those under it.
     dialog: Option<(&'static str, Layer)>, back: Vec<(&'static str, Layer)>, menu: Option<(Act, Layer)>,
     width: f32, view: f32, hover: Option<Act>, drag: Option<(f32, f32)>,
+    /// Where the mouse is, and the card under it: its place in the list, and how many things it's made of.
+    mouse: (f32, f32), raised: Option<(usize, usize)>,
+    /// What the open window is drawn on.
+    glass: Option<Glass>,
     edit: Option<Edit>, search: String, filter: usize, tags: Vec<&'static str>, /// Plugins that came with an update of the last two days.
     new: Vec<&'static str>,
     /// The slider that's being moved. / The rule that's being dragged, where that began, and which one it goes before.
@@ -39,6 +45,27 @@ pub struct Page {
     /// Which of the pages in `sidebar::ENTRIES` this is.
     tab: usize,
 }
+
+/// A window over all of Discord's, for what Vencord shows as a modal.
+struct Glass { hwnd: HWND, rt: ID2D1DCRenderTarget, dc: HDC, bmp: HBITMAP, old: HGDIOBJ, at: RECT }
+impl Glass {
+    fn new(owner: HWND, at: RECT, d: &Draw) -> Result<Self> {
+        unsafe {
+            let (w, h) = ((at.right - at.left).max(1), (at.bottom - at.top).max(1));
+            let hwnd = pop::window(owner, WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, at.left, at.top, w, h)?;
+            let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+            let mut bits = std::ptr::null_mut();
+            let bmp = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0)?;
+            let dc = CreateCompatibleDC(None);
+            let old = SelectObject(dc, bmp.into());
+            let dpi = 96. * d.scale;
+            let rt = d.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: dpi, dpiY: dpi, ..Default::default() })?;
+            Ok(Self { hwnd, rt, dc, bmp, old, at })
+        }
+    }
+    fn size(&self) -> (i32, i32) { (self.at.right - self.at.left, self.at.bottom - self.at.top) }
+}
+impl Drop for Glass { fn drop(&mut self) { unsafe { SelectObject(self.dc, self.old); let _ = DeleteObject(self.bmp.into()); let _ = DeleteDC(self.dc); let _ = DestroyWindow(self.hwnd); } } }
 
 /// The result of the last export or import.
 static NOTE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -56,7 +83,7 @@ pub fn create(app: Arc<App>, owner: HWND) -> Result<()> {
         let d = Draw::new(&app.fonts.read().unwrap())?;
         let page = Page {
             d, app, hwnd, owner, rt: None,
-            base: Layer::default(), dialog: None, back: vec![], menu: None, width: 0., view: 0., hover: None, drag: None,
+            base: Layer::default(), dialog: None, back: vec![], menu: None, width: 0., view: 0., hover: None, drag: None, mouse: (-1., -1.), raised: None, glass: None,
             edit: None, search: String::new(), filter: 0, tags: vec![], new: new_plugins(), slide: None, grip: None, open: vec![], find: Default::default(), attempt: String::new(), was: None, offset: (0, 0), rect: RECT::default(), visible: false, pictures: Default::default(), tab: 0,
         };
         PAGE.with(|p| *p.borrow_mut() = Some(page));
@@ -106,7 +133,7 @@ impl Page {
             (self.width, self.view) = (w as f32 / self.scale, h as f32 / self.scale);
             self.build()?;
             self.draw()?;
-            if !self.visible { self.visible = true; let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); let _ = InvalidateRect(Some(self.hwnd), None, false); }
+            if !self.visible { self.visible = true; self.mouse = (-1., -1.); let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); let _ = InvalidateRect(Some(self.hwnd), None, false); }
         }
         Ok(())
     }
@@ -117,7 +144,7 @@ impl Page {
         let names: Vec<_> = s.restarts(&then).into_iter().filter(|n| now.contains(n)).collect();
         if !names.is_empty() { restart(&self.app, vec![Block::Heading("The following plugins require a restart:".into()), Block::Text(names.join(", "))]) }
     }
-    pub fn hide(&mut self) { if self.visible { self.left(); self.visible = false; self.drag = None; self.edit = None; unsafe { let _ = ShowWindow(self.hwnd, SW_HIDE); } } }
+    pub fn hide(&mut self) { if self.visible { self.left(); self.visible = false; self.drag = None; self.edit = None; self.dialog = None; self.back.clear(); self.back_to_discord(); self.glass = None; unsafe { let _ = ShowWindow(self.hwnd, SW_HIDE); } } }
     pub fn follow(&mut self) {
         if !self.visible { return }
         let mut o = RECT::default();
@@ -127,25 +154,30 @@ impl Page {
             if (x, y) == (self.rect.left, self.rect.top) { return }
             self.rect = RECT { left: x, top: y, right: x + self.rect.right - self.rect.left, bottom: y + self.rect.bottom - self.rect.top };
             let _ = SetWindowPos(self.hwnd, None, x, y, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
+            if let Some(g) = &mut self.glass { let (a, (w, h)) = (pop::area(self.owner), g.size()); g.at = RECT { right: a.left + w, bottom: a.top + h, ..a }; let _ = SetWindowPos(g.hwnd, None, a.left, a.top, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE); }
         }
     }
 
     fn build(&mut self) -> Result<()> {
         let s = self.app.s();
         self.pictures.borrow_mut().clear();
-        let cw = 740f32.min(self.width - 48.);
+        self.raised = None;
+        // As wide as what's on Discord's own pages.
+        let cw = 696f32.min(self.width - 64.);
         let mut b = Build { page: self, s: &s, x: (self.width - cw) / 2., y: 24., w: cw, items: vec![] };
         b.tab(self.tab)?;
         let (items, y) = (b.items, b.y);
         self.base = Layer { items, height: y + 32., scroll: self.base.scroll, x: 0., y: 0., w: self.width, view: self.view };
         self.base.scroll = self.base.scroll.clamp(0., self.base.end());
+        let (aw, ah) = self.room();
         if let Some((id, old)) = self.dialog.take() {
-            let w = 600f32.min(self.width - 48.);
+            // Vencord's sizes `lg` and `md`.
+            let w = if info(id).is_some() { 800f32 } else { 600. }.min(aw - 48.);
             let mut b = Build { page: self, s: &s, x: 24., y: 24., w: w - 48., items: vec![] };
             match info(id) { Some(p) => b.dialog(p)?, None if id == ELEMENTS => b.elements()?, None => b.author(id)? }
             let (items, h) = (b.items, b.y + 24.);
-            let view = h.min(self.view - 48.);
-            let mut l = Layer { items, height: h, scroll: old.scroll, x: (self.width - w) / 2., y: (self.view - view) / 2., w, view };
+            let view = h.min(ah - 64.);
+            let mut l = Layer { items, height: h, scroll: old.scroll, x: ((aw - w) / 2.).floor(), y: ((ah - view) / 2.).floor(), w, view };
             l.scroll = l.scroll.clamp(0., l.end());
             self.dialog = Some((id, l));
         }
@@ -155,7 +187,37 @@ impl Page {
             Some((Act::TagMenu, l)) => { self.drop_down(Act::TagMenu)?; if let Some((_, n)) = &mut self.menu { n.scroll = l.scroll } }
             _ => {}
         }
+        self.lift();
         Ok(())
+    }
+    /// How large the window is that takes the clicks now: the page's, or all of Discord's.
+    fn room(&self) -> (f32, f32) {
+        if self.dialog.is_none() { return (self.width, self.view) }
+        let a = pop::area(self.owner);
+        ((a.right - a.left) as f32 / self.scale, (a.bottom - a.top) as f32 / self.scale)
+    }
+    fn front(&self) -> HWND { self.glass.as_ref().filter(|_| self.dialog.is_some()).map_or(self.hwnd, |g| g.hwnd) }
+    /// A plugin's card comes a pixel closer while the mouse is anywhere on it, on top of the others.
+    fn lift(&mut self) {
+        let ((x, y), was, open) = (self.mouse, self.raised.take(), self.menu.is_some());
+        let l = if let Some(d) = &mut self.dialog { &mut d.1 } else { &mut self.base };
+        if let Some((at, n)) = was {
+            let mut c = l.items.split_off(l.items.len() - n);
+            for i in &mut c { i.y += 1. }
+            c[0].shape = Shape::Card;
+            l.items.splice(at..at, c);
+        }
+        if open || x < l.x || y < l.y || x >= l.x + l.w || y >= l.y + l.view { return }
+        let (x, y) = (x - l.x, y - l.y + l.scroll);
+        let Some(at) = l.items.windows(3).position(|i| i[0].shape == Shape::Card && matches!(i[2].shape, Shape::Svg(_) | Shape::New) && i[0].has(x, y)) else { return };
+        let c = &l.items[at];
+        let (cx, cy, ex, ey) = (c.x, c.y, c.x + c.w, c.y + c.h);
+        let n = 1 + l.items[at + 1..].iter().take_while(|i| i.x >= cx && i.x < ex && i.y >= cy && i.y < ey).count();
+        let mut c: Vec<Item> = l.items.splice(at..at + n, []).collect();
+        for i in &mut c { i.y -= 1. }
+        c[0].shape = Shape::Raised;
+        l.items.extend(c);
+        self.raised = Some((at, n));
     }
     #[cfg(test)]
     fn list(&self) -> Vec<&'static str> { let s = self.app.s(); Build { page: self, s: &s, x: 0., y: 0., w: 0., items: vec![] }.list().iter().map(|p| p.id).collect() }
@@ -172,7 +234,8 @@ impl Page {
         let Some(i) = l.items.iter().find(|i| i.act == Some(a)) else { return Ok(()) };
         let (x, top, w) = (l.x + i.x, l.y + i.y - l.scroll, i.w);
         let (all, h) = (names.len() as f32 * 40. + 8., names.len().min(MOST) as f32 * 40. + 8.);
-        let y = if top + i.h + 4. + h > self.view { (top - h - 4.).max(4.) } else { top + i.h + 4. };
+        let view = self.room().1;
+        let y = if top + i.h + 4. + h > view { (top - h - 4.).max(4.) } else { top + i.h + 4. };
         let mut items = vec![];
         for (n, t) in names.iter().enumerate() {
             let picked = a == Act::TagMenu && self.tags.contains(t);
@@ -202,22 +265,61 @@ impl Page {
             self.paint(&rt)?;
             // A lost graphics device is recreated on the next paint.
             if rt.EndDraw(None, None).is_err() { self.rt = None }
-            Ok(())
+            self.draw_dialog()
         }
     }
+    /// The open window lies over everything of Discord's, like in Vencord.
+    fn draw_dialog(&mut self) -> Result<()> {
+        if self.dialog.is_none() { self.back_to_discord(); self.glass = None; return Ok(()) }
+        let at = pop::area(self.owner);
+        let new = self.glass.as_ref().is_none_or(|g| g.at != at);
+        if new { let g = Glass::new(self.owner, at, &self.d)?; if self.glass.is_some() { self.back_to_discord(); } self.glass = Some(g) }
+        let g = self.glass.as_ref().unwrap();
+        let (w, h) = g.size();
+        unsafe {
+            // Pictures belong to what they were drawn on.
+            self.d.set_pictures(self.pictures.borrow().clone());
+            g.rt.BindDC(g.dc, &RECT { left: 0, top: 0, right: w, bottom: h })?;
+            let rt: &ID2D1RenderTarget = &g.rt;
+            rt.BeginDraw();
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            rt.Clear(Some(&D2D1_COLOR_F::default()));
+            let r = self.paint_dialog(rt);
+            rt.EndDraw(None, None)?;
+            r?;
+            self.d.set_pictures(self.pictures.borrow().clone());
+            let (size, zero) = (SIZE { cx: w, cy: h }, POINT::default());
+            UpdateLayeredWindow(g.hwnd, None, None, Some(&size), Some(g.dc), Some(&zero), COLORREF(0), Some(&BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() }), ULW_ALPHA)?;
+            if new {
+                let _ = ShowWindow(g.hwnd, SW_SHOWNOACTIVATE);
+                // For Escape, which would close all of Discord's settings.
+                if std::env::var_os("CUTECORD_SANDBOX").is_none() { let _ = SetForegroundWindow(g.hwnd); }
+            }
+        }
+        Ok(())
+    }
+    /// Gives the keyboard back.
+    fn back_to_discord(&self) { unsafe { let f = GetForegroundWindow(); if f == self.hwnd || self.glass.as_ref().is_some_and(|g| g.hwnd == f) { let _ = SetForegroundWindow(self.owner); } } }
     fn paint(&self, rt: &ID2D1RenderTarget) -> Result<()> {
         unsafe {
             rt.Clear(Some(&col(self.bg, 1.)));
             self.layer(rt, &self.base, self.hover, self.edit.as_ref())?;
-            if let Some((_, l)) = &self.dialog {
-                rt.FillRectangle(&rect(0., 0., self.width, self.view), &rt.CreateSolidColorBrush(&col([0.; 3], 0.7), None)?);
-                self.panel(rt, l, 0.03)?;
-                self.layer(rt, l, self.hover, self.edit.as_ref())?;
-            }
-            self.tip(rt)?;
-            if let Some((_, l)) = &self.menu { self.panel(rt, l, 0.055)?; self.layer(rt, l, self.hover, None)?; }
+            if self.dialog.is_none() { self.paint_top(rt)? }
             Ok(())
         }
+    }
+    fn paint_dialog(&self, rt: &ID2D1RenderTarget) -> Result<()> {
+        let Some((_, l)) = &self.dialog else { return Ok(()) };
+        let (w, h) = self.room();
+        unsafe { rt.FillRoundedRectangle(&round(0., 0., w, h, if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &rt.CreateSolidColorBrush(&col([0.; 3], 0.7), None)?) }
+        self.panel(rt, l, PANEL)?;
+        self.layer(rt, l, self.hover, self.edit.as_ref())?;
+        self.paint_top(rt)
+    }
+    fn paint_top(&self, rt: &ID2D1RenderTarget) -> Result<()> {
+        self.tip(rt)?;
+        if let Some((_, l)) = &self.menu { self.panel(rt, l, 0.055)?; self.layer(rt, l, self.hover, None)?; }
+        Ok(())
     }
     /// What the thing under the mouse is for, above it.
     fn tip(&self, rt: &ID2D1RenderTarget) -> Result<()> {
@@ -236,7 +338,7 @@ impl Page {
         let (t, w, h) = self.text(t, 14., 500, 400., 1)?;
         let (w, h) = (w + 24., h + 16.);
         let y = l.y + i.y - l.scroll;
-        let (x, y) = ((l.x + i.x + (i.w - w) / 2.).clamp(4., (self.width - w - 4.).max(4.)), if y - h - 6. > 0. { y - h - 6. } else { y + i.h + 6. });
+        let (x, y) = ((l.x + i.x + (i.w - w) / 2.).clamp(4., (self.room().0 - w - 4.).max(4.)), if y - h - 6. > 0. { y - h - 6. } else { y + i.h + 6. });
         let l = Layer { items: vec![Item { shape: Shape::Text(Ink::Text), act: None, layout: Some(t), x: 12., y: 8., w: w - 24., h: h - 16., dim: false, marks: vec![] }], height: h, scroll: 0., x, y, w, view: h };
         self.panel(rt, &l, 0.055)?;
         self.layer(rt, &l, None, None)
@@ -274,7 +376,7 @@ impl Page {
         // Rules with nothing in them go once nobody types in them, except for the last.
         if !matches!(a, Act::Rule(_) | Act::DropRule(_)) { self.tidy() }
         match a {
-            Act::Slide(o) => { self.slide = Some(o); unsafe { SetCapture(self.hwnd); } return self.slid(o, x) }
+            Act::Slide(o) => { self.slide = Some(o); unsafe { SetCapture(self.front()); } return self.slid(o, x) }
             Act::Favorite(p) => self.change(|s| if let Some(n) = s.favorites.iter().position(|f| f == p) { s.favorites.remove(n); } else { s.favorites.push(p.into()) }),
             Act::Rule(n) => { if let Some(i) = self.open.iter().position(|o| *o == n) { self.open.remove(i); } else { self.open.push(n) } }
             Act::Plugin(_) | Act::Option(_) => {
@@ -357,7 +459,7 @@ impl Page {
             let text = wide(&self.stored(k));
             self.edit = Some(Edit { key: k, at: text.len(), from: text.len(), text, shift: 0. });
             // The page never takes the keyboard on its own, only for typing.
-            if std::env::var_os("CUTECORD_SANDBOX").is_none() { unsafe { let _ = SetForegroundWindow(self.hwnd); let _ = SetFocus(Some(self.hwnd)); } }
+            if std::env::var_os("CUTECORD_SANDBOX").is_none() { unsafe { let _ = SetForegroundWindow(self.front()); let _ = SetFocus(Some(self.front())); } }
         }
         if let Some((left, top, _, t, _)) = self.area() {
             let e = self.edit.as_mut().unwrap();
@@ -408,7 +510,7 @@ impl Page {
         let at: Vec<(usize, f32, f32)> = l.items.iter().filter_map(|i| match i.act { Some(Act::Rule(m)) if r.get(m)?.regex == kind => Some((m, l.y + i.y - l.scroll, i.h)), _ => None }).collect();
         at.iter().find(|(_, top, h)| y < top + h / 2.).map(|a| a.0).or(at.last().map(|a| a.0 + 1))
     }
-    fn done(&mut self) { if self.edit.take().is_some() { self.tidy(); let _ = self.build(); } unsafe { if GetForegroundWindow() == self.hwnd { let _ = SetForegroundWindow(self.owner); } } }
+    fn done(&mut self) { if self.edit.take().is_some() { self.tidy(); let _ = self.build(); } if self.dialog.is_none() { self.back_to_discord() } }
     /// Keeps the cursor inside the field.
     fn reveal(&mut self) {
         if let Some((_, _, view, t, h)) = self.area() {
@@ -459,15 +561,16 @@ impl Page {
         match m {
             WM_PAINT => unsafe { let _ = ValidateRect(Some(self.hwnd), None); },
             REFRESH => { let _ = self.build(); }
-            WM_MOUSEWHEEL => { if self.menu.as_ref().is_some_and(|m| m.1.end() == 0.) { self.menu = None } let l = self.top(); l.scroll = (l.scroll - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 100.).clamp(0., l.end()); }
+            WM_MOUSEWHEEL => { if self.menu.as_ref().is_some_and(|m| m.1.end() == 0.) { self.menu = None } let l = self.top(); l.scroll = (l.scroll - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 100.).clamp(0., l.end()); let (x, y) = self.mouse; self.hover = self.hit(x, y); self.lift() }
+            WM_MOUSELEAVE => { self.mouse = (-1., -1.); self.hover = None; self.lift() }
             WM_LBUTTONDOWN => {
                 let l = self.top();
-                if l.thumb().is_some() && x > l.x + l.w - 16. && x <= l.x + l.w { self.drag = Some((y, l.scroll)); unsafe { SetCapture(self.hwnd); } }
+                if l.thumb().is_some() && x > l.x + l.w - 16. && x <= l.x + l.w { self.drag = Some((y, l.scroll)); unsafe { SetCapture(self.front()); } }
                 else if let Some(Act::Rule(n)) = self.hit(x, y) {
                     if self.edit.is_some() { self.done(); }
                     // Opens when it's let go, unless it was dragged.
                     self.grip = Some((n, y, None));
-                    unsafe { SetCapture(self.hwnd); }
+                    unsafe { SetCapture(self.front()); }
                 }
                 else if let Some(a) = self.hit(x, y) { self.act(a, x, y); self.reveal() }
                 else if self.menu.take().is_none() {
@@ -486,8 +589,13 @@ impl Page {
                 let _ = self.build();
             } else {
                 let h = self.hit(x, y);
+                self.mouse = (x, y);
+                let was = self.raised;
+                self.lift();
+                // The pretend mouse of a test is never really there.
+                if std::env::var_os("CUTECORD_SANDBOX").is_none() { unsafe { let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.front(), dwHoverTime: 0 }); } }
                 unsafe { SetCursor(LoadCursorW(None, match h { Some(Act::Edit(_)) => IDC_IBEAM, Some(_) => IDC_HAND, None => IDC_ARROW }).ok()); }
-                if h == self.hover { return true }
+                if h == self.hover && was == self.raised { return true }
                 self.hover = h;
             },
             WM_LBUTTONUP => {
@@ -560,6 +668,8 @@ impl Build<'_> {
         let (x, y, h) = (self.x, self.y, h1 + gap + h2);
         self.add(Shape::Text(Ink::Text), None, Some(l), x, y, tw, h1);
         self.add(Shape::Text(Ink::Muted), None, Some(d), x, y + h1 + gap, tw, h2);
+        // A click anywhere in the row counts, like on a label.
+        if act.is_some() { self.add(Shape::Blank, act, None, x, y, self.w, h); }
         self.add(Shape::Switch(on), act, None, x + self.w - 44., y + (h - 28.) / 2., 44., 28.).dim = act.is_none();
         self.y += h + 20.;
         Ok(())
@@ -584,7 +694,7 @@ impl Build<'_> {
             0 => {
                 self.heading("Quick Actions")?;
                 self.padded(Shape::Card, 8., |b| {
-                    let n = if b.w > 640. { 3 } else { 2 };
+                    let n = if (pop::area(b.page.owner).right - pop::area(b.page.owner).left) as f32 / b.page.scale > 1040. { 3 } else { 2 };
                     let w = (b.w - 8. * (n - 1) as f32) / n as f32;
                     let all = [("Open Settings File", Svg::Log, Act::OpenFile), ("Relaunch Discord", Svg::Restart, Act::Restart), ("Open Settings Folder", Svg::Folder, Act::OpenFolder), ("View Source Code", Svg::Github, Act::Source)];
                     for (i, (t, g, a)) in all.iter().enumerate() {
@@ -701,7 +811,7 @@ impl Build<'_> {
             let (l, tw, h) = self.page.text(p.name, 16., 700, room, 1)?;
             self.add(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 12. + (28. - h) / 2., room, h).dim = must;
             if new { let (l, ..) = self.page.text("NEW", 12., 500, 40., 1)?; self.add(Shape::New, None, Some(l), x + 12. + tw.min(room) + 8., y + 18., 36., 16.); }
-            self.add(Shape::Svg(if OPTIONS.iter().any(|o| o.plugin == p.id) { Svg::Cog } else { Svg::Info }), Some(Act::Details(p.id)), None, x + w - 12. - 44. - 16. - 24., y + 14., 24., 24.);
+            self.add(Shape::Svg(if OPTIONS.iter().any(|o| o.plugin == p.id) { Svg::Cog } else { Svg::Info }), Some(Act::Details(p.id)), None, x + w - 12. - 44. - 16. - 24., y + 14., 24., 24.).dim = must;
             self.add(Shape::Switch(self.s.plugins.get(p.id) == Some(true)), (!must).then_some(Act::Plugin(p.id)), None, x + w - 12. - 44., y + 12., 44., 28.).dim = must;
             let (l, _, h) = self.page.text(p.about, 14., 400, w - 24., 2)?;
             self.add(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 47., w - 24., h.min(38.)).dim = must;
@@ -731,7 +841,12 @@ impl Build<'_> {
         }
         self.y += if p.tags.is_empty() { 16. } else { 32. + 16. };
         self.text("Authors", 20., 600, Ink::Text, 8.)?;
-        for (n, a) in crate::authors::of(p.id).iter().take(6).enumerate() { self.face(a, Some(Act::Author(a)), self.x + n as f32 * 28., self.y, 24.)? }
+        for (n, a) in crate::authors::of(p.id).iter().take(6).enumerate() {
+            let x = self.x + n as f32 * 20.;
+            // They overlap, each cut out where the next one is. A dot fills two thirds of its place.
+            if n > 0 { let c = self.page.raised(PANEL); self.add(Shape::Dot(c), None, None, x - 9., self.y - 9., 42., 42.); }
+            self.face(a, Some(Act::Author(a)), x, self.y, 24.)?
+        }
         self.y += 24. + 16.;
         match p.id {
             "fix_images_quality" => self.card(Shape::Card, |b| {
@@ -981,6 +1096,9 @@ fn transfer(app: Arc<App>, owner: HWND, page: HWND, export: bool) {
     });
 }
 
+/// What happens to the window of a plugin or an author. False: nothing of the page's.
+pub fn over(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> bool { with(|p| p.dialog.is_some() && p.front() == h && p.event(m, w, l)) == Some(true) }
+
 extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -988,7 +1106,8 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         WM_SETCURSOR => return LRESULT(1),
         _ => {}
     }
-    if with(|p| p.event(m, w, l)) == Some(true) { return LRESULT(0) }
+    // With a window open, that gets everything.
+    if with(|p| if p.dialog.is_some() && !matches!(m, WM_PAINT | REFRESH) { m != WM_KILLFOCUS } else { p.event(m, w, l) }) == Some(true) { return LRESULT(0) }
     unsafe { DefWindowProcW(h, m, w, l) }
 }
 
@@ -1104,6 +1223,7 @@ mod tests {
                     rt.BindDC(mem, &RECT { left: 0, top: 0, right: W, bottom: H }).unwrap();
                     rt.BeginDraw();
                     p.paint(&rt).unwrap();
+                    p.paint_dialog(&rt).unwrap();
                     rt.EndDraw(None, None).unwrap();
                     p.d.set_pictures(p.pictures.borrow().clone());
                 }).unwrap();
