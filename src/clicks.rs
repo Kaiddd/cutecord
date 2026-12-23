@@ -50,7 +50,18 @@ cc_click_two:
     mov r9, [r10+0x10]
     jmp 5f
 2:  cmp r11, [rip+cc_click_slots+48]
+    je 8f
+    // A right click: ours is on a message with the highest bit set.
+    cmp r11, [rip+cc_click_slots+72]
     jne 9f
+    mov r11, [r10+8]
+    btr r11, 63
+    jnc 9f
+    mov r8, r11
+    mov edx, 0x803b
+    mov r9d, 1
+    jmp 5f
+8:
     mov r11, [r10+8]
     cmp r11, [rip+cc_click_slots+56]
     jne 3f
@@ -59,16 +70,17 @@ cc_click_two:
     cmp byte ptr [r10+0x18], 0x5c
     jne 9f
     xor r9d, r9d
-    jmp 4f
+    mov edx, 0x803b
+    mov r8, [r10+0x10]
+    jmp 5f
+    // Where a button is on screen, told whenever that changes. Discord wouldn't know whose place it is.
 3:  cmp r11, [rip+cc_click_slots+64]
     jne 9f
     cmp byte ptr [r10+0x28], 0x5d
     je 7f
     cmp byte ptr [r10+0x28], 0x5c
-    jne 9f
-    mov r9d, 1
-4:  mov edx, 0x803b
-    mov r8, [r10+0x10]
+    je 7f
+    jmp 9f
 5:  sub rsp, 0x28
     mov rax, [rip+cc_click_slots+32]
     mov ecx, [rax]
@@ -86,15 +98,15 @@ cc_click_two:
 9:  jmp rax
 .p2align 3
 cc_click_mark: .ascii "cutecopy"
-cc_click_slots: .fill 9, 8, 0
+cc_click_slots: .fill 10, 8, 0
 cc_click_end:
 "#);
 extern "C" { fn cc_click_view(); fn cc_click_one(); fn cc_click_two(); static cc_click_slots: u8; static cc_click_end: u8; }
 
 /// What the instructions read, in this order: functions (the three deliveries, where the address of
 /// PostThreadMessageW is), the shared memory, and numbers (CopyFileContents' action, the action of the buttons over a
-/// message, and which one of those a click and a right click are).
-struct Slots { functions: [usize; 4], numbers: [u64; 4] }
+/// message, which one of those a click and a button's place are, and the action of a right click).
+struct Slots { functions: [usize; 4], numbers: [u64; 5] }
 
 fn at(p: *const u8) -> usize { p as usize - cc_click_view as *const () as usize }
 fn parts() -> [usize; 3] { [cc_click_view as *const () as _, cc_click_one as *const () as _, cc_click_two as *const () as _].map(at) }
@@ -129,14 +141,15 @@ fn action_of(pe: &Pe, table: usize) -> Result<usize> {
 }
 
 /// The buttons in the bar over a message, as the reply button is made.
-pub struct Bar { pub button: usize, pub id: usize, pub add: usize, pub reply: usize, action: u64, press: u64, menu: u64 }
+/// `right`: attaches a right click to one of these, given the message.
+pub struct Bar { pub button: usize, pub id: usize, pub add: usize, pub reply: usize, pub right: usize, action: u64, press: u64, place: u64, menu: u64 }
 pub fn bar(pe: &Pe) -> Result<Bar> {
     let [reply] = pe.users_of(b"hover-bar-reply")?[..] else { bail!("buttons over messages: no reply button") };
     let (a, d) = code(pe, reply)?;
     let c = regex(concat!(r"\x88\x44\x24\x38\x48\x89\x5c\x24\x20\xc6\x44\x24\x30\x00\xc6\x44\x24\x28\x02\x41\xb8\x05\x00\x00\x00\x66\x41\xb9..\xe8(....)\x90",
         r".{4}\x48\x8d\x15....\x41\xb8\x0f\x00\x00\x00\x48\x89\xc1\xe8(....)\x90.{4}\x48\x89\xf1\x48\x89\xc2\xe8(....)\x90"))?.captures(d).context("buttons over messages: another reply button")?;
     let (button, id, add) = (to(a, &c, 1), to(a, &c, 2), to(a, &c, 3));
-    // A click: the action, which one, the message, the kind of button. Then a right click, made when it happens.
+    // A click: the action, which one, the message, the kind of button. Then its place, told when it's drawn.
     let (a, d) = code(pe, button)?;
     let c = regex(concat!(r"\x48\x8b\x07\x48\xb9(.{8})\x4c\x8d\x45.\x49\x89\x48\x08\x49\x89\x40\x10\x8a\x85(....)\x41\x88\x40\x18\x49\xc7\x00(....).{14}\x4c\x89\xf2\xe8(....)\x90",
         r".{80,140}?\x48\x8b\x17.{7}\x48\x89\xc1\x44\x8a\x85(....)\xe8(....)\x90"))?.captures(d).context("buttons over messages: another click")?;
@@ -150,9 +163,31 @@ pub fn bar(pe: &Pe) -> Result<Bar> {
     let c = regex(r"\x48\x8b\x01\x8a\x49\x08.*\x48\xc7\x45(.)(....)\x48\xba(.{8})\x48\x89\x55(.)\x48\x89\x45(.)\x88\x4d(.)\xe8.*\x48\x8d\x15(....)\x48\x89\xf0")?.captures(d).context("buttons over messages: another right click")?;
     let from = |i: usize| c[i][0].wrapping_sub(c[1][0]);
     if (from(4), from(5), from(6)) != (8, 0x10, 0x28) || int(&c[2]) as u64 != action || action_of(pe, to(a, &c, 7))? != first { bail!("buttons over messages: another right click") }
-    let menu = u64::from_le_bytes(c[3].try_into().unwrap());
-    if menu == press || first as u64 == action { bail!("buttons over messages: clicks look the same") }
-    Ok(Bar { button, id, add, reply, action, press, menu })
+    let place = u64::from_le_bytes(c[3].try_into().unwrap());
+    let (right, menu) = right(pe, first)?;
+    if place == press || first as u64 == action || [action, first as u64].contains(&menu) { bail!("buttons over messages: clicks look the same") }
+    Ok(Bar { button, id, add, reply, right, action, press, place, menu })
+}
+/// What a message has for its menu: the function that attaches a right click, given the message, and the action, which
+/// has the message and where the mouse is.
+fn right(pe: &Pe, first: usize) -> Result<(usize, u64)> {
+    let made = regex(r"\x48\x8b\x01\xb9\x01\x00\x00\x00\x48\x89\x4d.\x48\x89\x4d.\x48\xc7\x45(.)(....)\x48\x89\x45(.)\xf3\x0f\x11\x4d(.)\xf3\x0f\x11\x55(.)\xe8.*?\x48\x8d\x15(....)\x48\x89\xf0")?;
+    let attach = regex(concat!(r"^\x55\x56\x48\x83\xec\x58.{13}\x48\x89\xd6\x48\x89\x4d.\xe8....\xb9\x18\x00\x00\x00\xba\x08\x00\x00\x00\xe8....\x48\x85\xc0\x74.\xb9\x01\x00\x00\x00",
+        r"\x48\x89\x08\x48\x89\x48\x08\x48\x89\x70\x10.{8}\x48\x8d\x05(....).{8}\x48\x8d\x4d.\xe8....\x90"))?;
+    for m in pe.code_matches(&made)? {
+        let (a, d) = code(pe, m)?;
+        let Some(c) = made.captures(d) else { continue };
+        let from = |i: usize| c[i][0].wrapping_sub(c[1][0]);
+        if (from(3), from(4), from(5)) != (8, 0x10, 0x14) || action_of(pe, to(a, &c, 6)).ok() != Some(first) { continue }
+        // The first of the ways to call it is the fourth thing in its table.
+        for t in pe.find_rdata(&((pe.base + a) as u64).to_le_bytes().repeat(3))? {
+            for l in pe.lea_refs(t - 24)? {
+                let (f, d) = code(pe, l)?;
+                if attach.captures(d).is_some_and(|c| to(f, &c, 1) == t - 24) { return Ok((f, int(&c[2]) as u64)) }
+            }
+        }
+    }
+    bail!("buttons over messages: no right click")
 }
 /// Like `first_action`, for the function the buttons over a message use.
 fn attached(pe: &Pe, attach: usize) -> Result<usize> {
@@ -179,6 +214,12 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     }
     let ([(v1, copy, view), (v2, copy2, view2)], [(p1, f1), (p2, f2)]) = (&views[..], &passes[..]) else { bail!("clicks: {} and {} places take clicks", views.len(), passes.len()) };
     if copy != copy2 || view != view2 { bail!("clicks: taken differently") }
+    // A press in the bar comes by a jump to the same two functions instead, with the action in the same place.
+    let jumps = pe.code_matches(&regex(r"\x48\x89\xd0\x49\x89\xca\x4c\x89\xc1\x4c\x89\xca\x4d\x89\xd0\x49\x89\xc1\xe9")?)?;
+    let jump = |f: usize| match jumps.iter().map(|j| j + 18).filter(|j| pe.bytes(j + 1, 4).is_some_and(|b| (j + 5).wrapping_add(int(b)) == f)).collect::<Vec<_>>()[..] {
+        [j] => Ok(j), _ => bail!("clicks: no jump to where they are taken"),
+    };
+    let (j1, j2) = (jump(*f1)?, jump(*f2)?);
     // The first kind of action is four plain numbers: nothing to share when it's copied, nothing to drop.
     let (a, d) = code(pe, *copy)?;
     let c = regex(r"^.{15}\x48\x8b\x02\x48\x2d(....)\xba....\x48\x0f\x43\xd0\x48\x89\xcb\x48\x8d\x05(....)\x48\x63\x0c\x90\x48\x01\xc1\xff\xe1(\x0f\x10\x46\x08\x0f\x10\x4e\x18\x0f\x11\x4b\x18\x0f\x11\x43\x08\x48\xc7\x03(....))")?
@@ -190,8 +231,8 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let post = pe.import("PostThreadMessageW").context("clicks: no way to tell")?;
     let patch = |call: usize| Ok::<_, anyhow::Error>(Patch { what: "clicks".into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("clicks: no call")?.into(), new: vec![] });
     let [zero, one, two] = parts();
-    let calls = vec![(patch(*v1)?, zero), (patch(*v2)?, zero), (patch(*p1)?, one), (patch(*p2)?, two)];
-    Ok(Slots { functions: [*view, *f1, *f2, post], numbers: [int(&c[1]) as u64, bar.action, bar.press, bar.menu] }.fill(calls))
+    let calls = vec![(patch(*v1)?, zero), (patch(*v2)?, zero), (patch(*p1)?, one), (patch(*p2)?, two), (patch(j1)?, one), (patch(j2)?, two)];
+    Ok(Slots { functions: [*view, *f1, *f2, post], numbers: [int(&c[1]) as u64, bar.action, bar.press, bar.place, bar.menu] }.fill(calls))
 }
 
 #[cfg(test)]
@@ -220,12 +261,12 @@ mod tests {
         let thread = [42u64];
         let post = [cc_click_post as *const () as usize];
         let passed = cc_click_passed as *const () as usize;
-        let mut x = Slots { functions: [passed, passed, passed, post.as_ptr() as usize], numbers: [0x93, 0xab, 0x800000000000003e, 0x8000000000000047] }.fill(vec![]);
+        let mut x = Slots { functions: [passed, passed, passed, post.as_ptr() as usize], numbers: [0x93, 0xab, 0x800000000000003e, 0x8000000000000047, 0xb8] }.fill(vec![]);
         x.share(thread.as_ptr() as usize);
         let mark = u64::from_le_bytes(*b"cutecopy");
         let action = |l: &[(usize, u64)]| { let mut a = [0xaaaa_aaaa_aaaa_aaaau64; 17]; for (i, v) in l { a[*i] = *v } a };
         let kind = 0xaaaa_aaaa_aaaa_aa00 | KIND as u64;
-        let (press, menu) = (0x800000000000003e, 0x8000000000000047);
+        let (press, place) = (0x800000000000003e, 0x8000000000000047);
         let all = [
             (action(&[(0, 0x93), (1, 1234), (2, 5678), (3, mark), (4, mark)]), Some((COPY, 1234, 5678))),
             (action(&[(0, 0x93), (1, 1234), (2, 5678), (3, mark), (4, 1)]), None),
@@ -233,11 +274,14 @@ mod tests {
             (action(&[(0, 0xab), (1, press), (2, 99), (3, kind)]), Some((RAW, 99, 0))),
             (action(&[(0, 0xab), (1, press), (2, 99), (3, 2)]), None),
             (action(&[(0, 0xab), (1, press), (2, 99), (3, 2), (5, kind)]), None),
-            (action(&[(0, 0xab), (1, menu), (2, 99), (5, kind)]), Some((RAW, 99, 1))),
-            (action(&[(0, 0xab), (1, menu), (2, 99), (3, kind)]), None),
+            // Where the buttons are isn't told to anyone.
+            (action(&[(0, 0xab), (1, place), (2, 99), (5, kind)]), Some((0, 0, 0))),
+            (action(&[(0, 0xab), (1, place), (2, 99), (5, kind + 1)]), Some((0, 0, 0))),
+            (action(&[(0, 0xab), (1, place), (2, 99), (3, kind), (5, 2)]), None),
+            // A right click on ours, and on a message.
+            (action(&[(0, 0xb8), (1, 1 << 63 | 99), (2, 5)]), Some((RAW, 99, 1))),
+            (action(&[(0, 0xb8), (1, 99), (2, 5)]), None),
             (action(&[(0, 0xab), (1, press), (2, 99), (3, kind + 1)]), Some((CLEAR, 99, 0))),
-            // Nothing happens on a right click on that one.
-            (action(&[(0, 0xab), (1, menu), (2, 99), (5, kind + 1)]), Some((0, 0, 0))),
             (action(&[(0, 0xab), (1, 0x8000000000000001), (2, 99), (3, kind), (5, kind)]), None),
         ];
         unsafe {
