@@ -29,7 +29,6 @@ fn logged(m: &Value, s: &Settings, st: &State) -> bool {
 /// Every message that reaches the client, live or from history.
 pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
     let id = m.s("id").unwrap_or("").to_string();
-    if st.local.contains_key(&id) { return }
     // Without the code for it, the edit box opens with the shown text, so the account's own messages stay as they are.
     let ours = author(m) != st.me || st.texts.on();
     if s.log_edits && s.log_attachments && m["attachments"].is_array() && ours && !st.deleted.contains_key(&id) && logged(m, s, st) {
@@ -183,7 +182,7 @@ pub fn deleted(d: &Value, s: &Settings, st: &mut State) -> (Vec<Value>, Vec<Stri
     let ids: Vec<String> = d.s("id").map(|i| vec![i.to_string()]).unwrap_or_else(|| d.list("ids").iter().filter_map(|i| i.as_str().map(Into::into)).collect());
     let (mut keep, mut gone) = (vec![], vec![]);
     for id in ids {
-        let Some(m) = st.messages.get(&id).map(|c| c.msg.clone()).filter(|m| s.log_deletes && logged(m, s, st) && !st.local.contains_key(&id)) else { gone.push(id); continue };
+        let Some(m) = st.messages.get(&id).map(|c| c.msg.clone()).filter(|m| s.log_deletes && logged(m, s, st)) else { gone.push(id); continue };
         st.deleted.insert(id.clone(), now_secs());
         st.deleted_by_channel.entry(m.s("channel_id").unwrap_or("").into()).or_default().push(id);
         let mut m = m;
@@ -201,7 +200,7 @@ pub fn quoting(ids: &[String], st: &mut State) -> Vec<Value> {
     let mut l: Vec<(u64, String, Value)> = st.messages.iter().filter_map(|(i, c)| {
         let to = quotes(&c.msg).filter(|t| ids.iter().any(|x| x == t))?;
         let q = st.messages.get(to).map(|q| &q.msg).or(Some(&c.msg["referenced_message"]).filter(|q| q.is_object()))?;
-        (!st.local.contains_key(i)).then(|| (i.parse().unwrap_or(0), i.clone(), q.clone()))
+        Some((i.parse().unwrap_or(0), i.clone(), q.clone()))
     }).collect();
     l.sort_unstable_by_key(|x| std::cmp::Reverse(x.0));
     l.truncate(50);

@@ -1,9 +1,11 @@
 //! The servers as Discord sent them, without any plugin's changes.
 //!
 //! When Discord logs in it names the version it has of each server, and gets only what changed since. The plugins
-//! need whole servers, and what Discord has stored is what the plugins made of them. So cutecord keeps its own copy:
-//! Discord logs in the way it always does, and the differences become whole servers here. A server cutecord has no
-//! good copy of is left out of that list, and Discord sends it whole, as it does after a server was joined elsewhere.
+//! need whole servers, and what Discord has stored is what the plugins made of them. So cutecord keeps its own copy,
+//! and the differences become whole servers here. The login itself is only read, never changed: when cutecord has no
+//! good copy of a server, Discord gets what Discord's servers sent, and the plugins make do with what is known.
+//! The copies start with the first login after cutecord is installed: Discord's cache is emptied once before it, so
+//! the client itself logs in like a new one. It's emptied again when cutecord is removed, so nothing of it stays.
 
 use crate::state::Json;
 use serde_json::{json, Value};
@@ -12,33 +14,26 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// 1 had copies without the channels and roles that still exist.
-const FORMAT: u64 = 2;
-/// How old a copy may be.
-const DAYS: u64 = 7;
-/// How long whole servers are asked for after something arrived that isn't understood.
-const ODD_DAYS: u64 = 14;
-/// What's lost in a crash comes whole at the next login, so there's no hurry: this can be many megabytes.
-const EVERY: Duration = Duration::from_secs(1800);
+/// Up to 2 they were made with logins that cutecord changed, and Discord's cache wasn't emptied before.
+const FORMAT: u64 = 3;
+/// Copies of an account that isn't used any more are removed after this.
+const DAYS: u64 = 90;
+/// This can be many megabytes.
+const EVERY: Duration = Duration::from_secs(600);
 const LISTS: [(&str, &str); 4] = [("channels", "deleted_channel_ids"), ("roles", "deleted_role_ids"), ("emojis", "deleted_emoji_ids"), ("stickers", "deleted_sticker_ids")];
 /// What Discord sends anew with each login.
 const NOW: [&str; 8] = ["threads", "members", "presences", "voice_states", "stage_instances", "activity_instances", "guild_scheduled_events", "last_messages"];
 /// What's only said when it's so: without it, it isn't.
 const FLAGS: [&str; 4] = ["unavailable", "geo_restricted", "has_threads_subscription", "unable_to_sync_deletes"];
-/// A channel whose name Discord holds back.
-const OBFUSCATED: u64 = 1 << 17;
 /// How a whole server is marked. Always as in the last one Discord sent whole.
 const MARKS: [&str; 3] = ["data_mode", "partial_updates", "channel_updates"];
 
 #[derive(Clone)]
 struct Kept {
-    /// The server's own version, and those of its parts that came later. 0: not to be used.
+    /// The server's own version, and those of its parts that came later. 0: something is missing in it, so it's only for the plugins.
     version: u64,
     parts: HashSet<u64>,
     base: Arc<str>,
-    /// Has channels whose names Discord holds back. If the account may see them by the next login, only a client that
-    /// gets the differences itself asks for them, so such servers have to come whole.
-    withheld: bool,
     /// Events that aren't in `base` yet.
     later: Vec<(String, Value)>,
 }
@@ -49,9 +44,8 @@ pub struct Servers {
     all: HashMap<String, Kept>,
     /// A channel's last message and last pin.
     last: HashMap<String, (Option<String>, Option<String>)>,
-    /// The highest message id seen.
-    highest: u64,
-    odd: u64,
+    /// The versions Discord named in its login.
+    said: HashMap<String, u64>,
     dirty: bool,
     saved: Option<Instant>,
 }
@@ -149,7 +143,6 @@ fn whole(old: &Value, g: &Value) -> Option<Value> {
     for k in MARKS { match o.get(k) { Some(v) => { n.insert(k.into(), v.clone()); } None => { n.shift_remove(k); } } }
     good(&new).then_some(new)
 }
-fn withheld(g: &Value) -> bool { g.list("channels").iter().any(|c| num(&c["flags"]).unwrap_or(0) & OBFUSCATED != 0) }
 /// Whether this is a server with everything in it.
 fn good(g: &Value) -> bool {
     let Some(id) = g.s("id") else { return false };
@@ -164,67 +157,71 @@ impl Servers {
             if p.is_some() { c["last_pin_timestamp"] = json!(p) }
         }
     }
-    fn copy(&self, k: &Kept) -> Option<Value> {
+    /// The server as it is now, and whether every event was understood.
+    fn copy(&self, k: &Kept) -> Option<(Value, bool)> {
         let mut g: Value = serde_json::from_str(&k.base).ok()?;
-        for (t, d) in &k.later { apply(&mut g, t, d)? }
+        let mut all = true;
+        for (t, d) in &k.later { all &= apply(&mut g, t, d).is_some() }
         self.stamp(&mut g);
-        Some(g)
+        Some((g, all))
     }
     fn keep(&mut self, id: &str, g: &Value) {
         self.dirty = true;
         let version = num(&g["version"]).filter(|_| good(g));
         let Some(version) = version else { self.all.remove(id); return };
         for c in g.list("channels") { if let Some(i) = c.s("id") { self.last.remove(i); } }
-        let (mut g, withheld) = (g.clone(), withheld(g));
+        let mut g = g.clone();
         for k in NOW { if g[k].is_array() { g[k] = json!([]) } else if g[k].is_null() { if let Some(o) = g.as_object_mut() { o.shift_remove(k); } } }
-        self.all.insert(id.into(), Kept { version, parts: g.list("channels").iter().chain(g.list("roles")).filter_map(|x| num(&x["version"])).filter(|v| *v > version).collect(), base: g.to_string().into(), withheld, later: vec![] });
+        self.all.insert(id.into(), Kept { version, parts: g.list("channels").iter().chain(g.list("roles")).filter_map(|x| num(&x["version"])).filter(|v| *v > version).collect(), base: g.to_string().into(), later: vec![] });
     }
     /// Puts the events into the copies. Gives back what those were, and how many events went in.
     fn fold(&mut self) -> Vec<(String, Arc<str>, usize)> {
         let was: Vec<_> = self.all.iter().filter(|(_, k)| !k.later.is_empty()).map(|(id, k)| (id.clone(), k.base.clone(), k.later.len())).collect();
         for (id, ..) in &was {
-            let Some(g) = self.copy(&self.all[id]).filter(good) else { self.all.remove(id); continue };
-            if let Some(k) = self.all.get_mut(id) { (k.base, k.withheld) = (g.to_string().into(), withheld(&g)); k.later.clear() }
+            let Some((g, all)) = self.copy(&self.all[id]).filter(|g| good(&g.0)) else { self.all.remove(id); continue };
+            if let Some(k) = self.all.get_mut(id) { k.base = g.to_string().into(); k.later.clear(); if !all { k.version = 0 } }
         }
         was
     }
 
-    /// What the login says about the servers: only those with a copy here that is at least as new stay in the list.
-    pub fn login(&mut self, d: &mut Value, dir: Option<&Path>) {
+    /// Discord logs in: for which account, and with which versions of its servers.
+    pub fn login(&mut self, d: &Value, dir: Option<&Path>) {
         let me = d.s("token").and_then(account).unwrap_or_default();
-        if me != self.me { if let Some(d) = dir { self.fold(); self.write(d); tidy(d) } *self = me.is_empty().then(Self::default).or_else(|| Self::load(dir?, &me)).unwrap_or_default(); self.me = me }
-        self.fold();
-        let odd = self.odd + ODD_DAYS * 86400 > now();
-        let state = &mut d["client_state"];
-        let Some(l) = state.get_mut("guild_versions").and_then(Value::as_object_mut) else { return };
-        let had = l.len();
-        l.retain(|id, v| !odd && match (num(v), self.all.get(id)) { (Some(v), Some(k)) => k.version > 0 && !k.withheld && (v <= k.version || k.parts.contains(&v)), _ => false });
-        eprintln!("login: {} of {had} servers are up to date here", l.len());
-        // Discord may have seen messages after the copy was saved.
-        if !l.is_empty() {
-            let h = &mut state["highest_last_message_id"];
-            if num(h).is_some_and(|h| h > self.highest) { *h = if h.is_string() { self.highest.to_string().into() } else { self.highest.into() } }
+        if me != self.me {
+            if let Some(d) = dir { self.fold(); self.write(d); tidy(d) }
+            *self = me.is_empty().then(Self::default).or_else(|| Self::load(dir?, &me)).unwrap_or_default();
+            self.me = me;
+            // From now on this account's cache isn't emptied any more, whatever happens.
+            if let Some(d) = dir.filter(|d| !kept(d, &self.me)) { self.write(d) }
         }
+        self.fold();
+        self.said = d["client_state"]["guild_versions"].as_object().into_iter().flatten().filter_map(|(id, v)| Some((id.clone(), num(v)?))).collect();
     }
 
-    /// A server from Discord, made whole. If that fails it stays as it is, and the copy (for the plugins) comes back.
+    /// A server from Discord, made whole for the client if that's certain to be right. If not, it stays as it is, and what's
+    /// known about the server, for the plugins, comes back.
     pub fn arrived(&mut self, g: &mut Value) -> Option<Value> {
         let id = g.s("id")?.to_string();
         if g["unavailable"] == true { return None }
         if !partial(g) { self.keep(&id, g); return None }
-        let old = self.all.get(&id).and_then(|k| self.copy(k));
-        if let Some(mut new) = old.as_ref().and_then(|o| whole(o, g)) {
-            if num(&new["version"]).is_none() { new["version"] = self.all[&id].version.into() }
-            self.keep(&id, &new);
-            // Something may be in the copy that's gone. Discord finds out by itself; the next login gets it whole.
-            if g["unable_to_sync_deletes"] == true { if let Some(k) = self.all.get_mut(&id) { k.version = 0 } }
-            *g = new;
-            return None;
-        }
-        eprintln!("a server's changes weren't understood; whole servers from now on");
-        self.all.remove(&id);
-        (self.odd, self.dirty) = (now(), true);
-        old
+        let k = self.all.get(&id)?;
+        let ((old, all), version) = (self.copy(k)?, k.version);
+        // The differences start at the version Discord has.
+        let fits = all && version > 0 && self.said.get(&id).is_some_and(|v| *v <= version || k.parts.contains(v));
+        self.dirty = true;
+        let Some(mut new) = whole(&old, g) else {
+            eprintln!("a server's changes weren't understood");
+            if let Some(k) = self.all.get_mut(&id) { k.version = 0 }
+            return Some(old);
+        };
+        // Any number will do where there's none: the copy isn't for the client then.
+        if num(&new["version"]).is_none() { new["version"] = version.max(1).into() }
+        self.keep(&id, &new);
+        // Something may be in the copy that's gone, which Discord finds out by itself.
+        if !fits || g["unable_to_sync_deletes"] == true { if let Some(k) = self.all.get_mut(&id) { k.version = 0 } }
+        if !fits { return Some(new) }
+        *g = new;
+        None
     }
 
     /// Something else happened in a server.
@@ -245,17 +242,14 @@ impl Servers {
     }
     fn seen(&mut self, ch: Option<&str>, m: Option<&str>, pin: Option<&str>) {
         let (m, pin) = (m.map(str::to_string), pin.map(str::to_string));
-        self.highest = self.highest.max(m.as_ref().and_then(|m| m.parse().ok()).unwrap_or(0));
         self.dirty = true;
         let Some(ch) = ch else { return };
         let e = self.last.entry(ch.into()).or_default();
         if newer(&m, &e.0) { e.0 = m }
         if pin.is_some() { e.1 = pin }
     }
-    /// The highest message id Discord knows after a login.
+    /// After a login: only the servers this account is in.
     pub fn ready(&mut self, d: &Value) {
-        let all = d.list("guilds").iter().flat_map(|g| g.list("channels").iter().chain(g.list("threads"))).chain(d.list("private_channels"));
-        self.highest = all.filter_map(|c| num(&c["last_message_id"])).max().unwrap_or(0).max(self.highest);
         let here: HashSet<&str> = d.list("guilds").iter().filter_map(|g| g.s("id")).collect();
         self.all.retain(|id, _| here.contains(&**id));
         // With every server just renewed, what's left is about threads and servers left behind.
@@ -277,16 +271,16 @@ impl Servers {
         let mut s = lock(this);
         for (id, base, n) in was {
             let Some(k) = s.all.get_mut(&id).filter(|k| Arc::ptr_eq(&k.base, &base)) else { continue };
-            match copy.all.remove(&id) { Some(new) => { (k.base, k.withheld) = (new.base, new.withheld); k.later.drain(..n); } None => { s.all.remove(&id); } }
+            match copy.all.remove(&id) { Some(new) => { k.base = new.base; if new.version == 0 { k.version = 0 } k.later.drain(..n); } None => { s.all.remove(&id); } }
         }
     }
-    /// A line about all of them, then two for each server. Only those a login can use.
+    /// A line about all of them, then two for each server.
     fn write(&self, dir: &Path) {
         static ONE: Mutex<()> = Mutex::new(());
         if self.me.is_empty() { return }
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out = json!({ "format": FORMAT, "when": now(), "odd": self.odd, "highest": self.highest, "last": self.last }).to_string();
-        for (id, k) in self.all.iter().filter(|(_, k)| k.version > 0 && !k.withheld) { out += &format!("\n{}\n{}", json!({ "id": id, "version": k.version, "parts": k.parts, "size": k.base.len() }), k.base) }
+        let mut out = json!({ "format": FORMAT, "when": now(), "last": self.last }).to_string();
+        for (id, k) in self.all.iter() { out += &format!("\n{}\n{}", json!({ "id": id, "version": k.version, "parts": k.parts, "size": k.base.len() }), k.base) }
         let to = file(dir, &self.me);
         let r = std::fs::create_dir_all(dir).and_then(|_| { let tmp = to.with_extension("tmp"); std::fs::write(&tmp, out)?; std::fs::rename(tmp, &to) });
         if let Err(e) = r { eprintln!("couldn't save the servers: {e}") }
@@ -296,14 +290,12 @@ impl Servers {
         let mut l = t.split('\n');
         let h: Value = serde_json::from_str(l.next()?).ok()?;
         if h["format"] != FORMAT { return None }
-        let mut s = Self { odd: h["odd"].as_u64()?, ..Default::default() };
-        if h["when"].as_u64()? + DAYS * 86400 < now() { return Some(s) }
-        s.highest = h["highest"].as_u64()?;
+        let mut s = Self::default();
         s.last = serde_json::from_value(h["last"].clone()).ok()?;
         while let (Some(a), Some(b)) = (l.next(), l.next()) {
             let a: Value = serde_json::from_str(a).ok()?;
             if a["size"] != b.len() { return None }
-            s.all.insert(a.s("id")?.into(), Kept { version: a["version"].as_u64()?, parts: a.list("parts").iter().filter_map(Value::as_u64).collect(), base: b.into(), withheld: false, later: vec![] });
+            s.all.insert(a.s("id")?.into(), Kept { version: a["version"].as_u64()?, parts: a.list("parts").iter().filter_map(Value::as_u64).collect(), base: b.into(), later: vec![] });
         }
         Some(s)
     }
@@ -314,12 +306,40 @@ pub fn lock(s: &Mutex<Servers>) -> MutexGuard<'_, Servers> { s.lock().unwrap_or_
 /// Removes the copies nobody can use any more, such as those of an account that was logged out.
 fn tidy(dir: &Path) {
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = f.file_name().to_string_lossy().into_owned();
-        let ours = name.strip_prefix("servers-").and_then(|n| n.strip_suffix(".txt").or(n.strip_suffix(".tmp"))).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
         let old = || f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > DAYS * 86400);
-        if ours && old() { let _ = std::fs::remove_file(f.path()); }
+        if ours(&f.file_name().to_string_lossy()) && old() { let _ = std::fs::remove_file(f.path()); }
     }
 }
+/// Whether there are copies for an account that this version made, even if of no server yet.
+fn kept(dir: &Path, me: &str) -> bool {
+    let mut first = String::new();
+    std::fs::File::open(file(dir, me)).is_ok_and(|f| std::io::BufRead::read_line(&mut std::io::BufReader::new(f), &mut first).is_ok()) && serde_json::from_str::<Value>(&first).is_ok_and(|h| h["format"] == FORMAT)
+}
+/// Empties the cache Discord has for an account: the servers, channels and messages it stored, not the login. The next login
+/// is then like one on a new PC. Not while Discord runs.
+fn empty(cache: &Path) -> std::io::Result<()> {
+    for n in ["cache.sqlite", "cache.sqlite-wal", "cache.sqlite-shm"] { match std::fs::remove_file(cache.join(n)) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e), _ => {} } }
+    Ok(())
+}
+fn caches(store: &Path) -> Vec<(String, PathBuf)> {
+    std::fs::read_dir(store).into_iter().flatten().flatten().map(|f| (f.file_name().to_string_lossy().into_owned(), f.path())).filter(|(n, p)| n.bytes().all(|b| b.is_ascii_digit()) && p.is_dir()).collect()
+}
+/// Before Discord starts: empties the cache of every account that cutecord has no copies for. Once for each account, ever.
+pub fn fresh(store: &Path, dir: &Path) {
+    for (me, cache) in caches(store).into_iter().filter(|c| !kept(dir, &c.0)) {
+        // First the note that it was done. Without one it isn't.
+        (Servers { me: me.clone(), ..Default::default() }).write(dir);
+        if !kept(dir, &me) { continue }
+        match empty(&cache) { Ok(()) => eprintln!("Discord's cache starts anew"), Err(e) => eprintln!("Discord's cache stays as it is: {e}") }
+    }
+}
+/// When cutecord is removed: Discord's cache has what the plugins made of the servers, so it's emptied and the copies go. Whether that worked for all.
+pub fn forget(store: &Path, dir: &Path) -> bool {
+    let all = caches(store).iter().fold(true, |all, c| empty(&c.1).is_ok() && all);
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() { if ours(&f.file_name().to_string_lossy()) || f.file_name() == "hidden.txt" { let _ = std::fs::remove_file(f.path()); } }
+    all
+}
+fn ours(name: &str) -> bool { name.strip_prefix("servers-").and_then(|n| n.strip_suffix(".txt").or(n.strip_suffix(".tmp"))).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())) }
 fn file(dir: &Path, me: &str) -> PathBuf { dir.join(format!("servers-{me}.txt")) }
 /// The account's id. It's the first part of what Discord logs in with; the rest isn't looked at.
 fn account(t: &str) -> Option<String> {
@@ -343,30 +363,43 @@ mod tests {
             "partial_updates": { "channels": [chan("10", "chat", "50"), chan("12", "new", "60")], "deleted_channel_ids": ["11"], "roles": [], "deleted_role_ids": ["30"], "emojis": [{ "id": "41" }], "deleted_emoji_ids": [], "stickers": [], "deleted_sticker_ids": [] },
             "channel_updates": [{ "id": "10", "last_message_id": "70", "last_pin_timestamp": null }], "unable_to_sync_deletes": false })
     }
-    fn login(s: &mut Servers, versions: Value, dir: Option<&Path>) -> Value {
-        let mut d = json!({ "token": TOKEN, "client_state": { "guild_versions": versions, "highest_last_message_id": "999" } });
-        s.login(&mut d, dir);
-        d["client_state"].take()
-    }
+    fn login(s: &mut Servers, versions: Value, dir: Option<&Path>) { s.login(&json!({ "token": TOKEN, "client_state": { "guild_versions": versions, "highest_last_message_id": "999" } }), dir) }
+    /// Whether the client got a whole server, and what the plugins got if that's something else.
+    fn sent(s: &mut Servers, mut g: Value) -> (Option<Value>, Option<Value>) { let was = g.clone(); let old = s.arrived(&mut g); ((g != was).then_some(g), old) }
     fn ids(g: &Value, l: &str) -> Vec<String> { g.list(l).iter().map(|x| x.s("id").unwrap().into()).collect() }
     #[test]
     fn differences_become_a_whole_server() {
         let mut s = Servers::default();
-        assert_eq!(login(&mut s, json!({ "3": 100 }), None)["guild_versions"], json!({}));
+        login(&mut s, json!({ "3": 100 }), None);
         let mut g = full();
         assert!(s.arrived(&mut g).is_none() && g == full());
         s.ready(&json!({ "guilds": [g] }));
-        // Only a server that's as new here stays, and nothing newer than the copy is claimed.
-        assert_eq!(login(&mut s, json!({ "3": 100, "4": 7 }), None), json!({ "guild_versions": { "3": 100 }, "highest_last_message_id": "51" }));
-        assert_eq!(login(&mut s, json!({ "3": 101 }), None)["guild_versions"], json!({}));
-        assert_eq!(login(&mut s, json!({ "3": "x" }), None)["guild_versions"], json!({}));
+        login(&mut s, json!({ "3": 100, "4": 7 }), None);
         let mut g = some();
         assert!(s.arrived(&mut g).is_none());
         assert_eq!((ids(&g, "channels"), ids(&g, "roles"), ids(&g, "emojis")), (vec!["10".into(), "12".into()], vec!["3".into()], vec!["40".into(), "41".into()]));
         assert_eq!((&g["channels"][0]["name"], &g["channels"][0]["last_message_id"], &g["properties"]["name"], &g["member_count"], &g["version"]), (&json!("chat"), &json!("70"), &json!("S"), &json!(10), &json!(120)));
         // Marked the way Discord marks whole ones.
         assert!(g["data_mode"] == "full" && g.get("partial_updates") == Some(&Value::Null) && g.get("channel_updates").is_none() && g["threads"] == json!([]) && g["presences"] == json!([]));
-        assert_eq!(login(&mut s, json!({ "3": 120 }), None)["guild_versions"], json!({ "3": 120 }));
+        assert_eq!(s.all["3"].version, 120);
+    }
+    #[test]
+    fn a_copy_that_does_not_fit_is_only_for_the_plugins() {
+        // Discord has a newer version than the copy, or none that is known.
+        for said in [json!({ "3": 101 }), json!({ "3": "x" }), json!({})] {
+            let mut s = Servers::default();
+            login(&mut s, json!({}), None);
+            s.arrived(&mut full());
+            login(&mut s, said, None);
+            let (client, plugins) = sent(&mut s, some());
+            assert!(client.is_none() && ids(&plugins.unwrap(), "channels") == ["10", "12"]);
+            // Still so at the next login, until the server comes whole again.
+            login(&mut s, json!({ "3": 120 }), None);
+            assert!(sent(&mut s, some()).0.is_none());
+            s.arrived(&mut full());
+            login(&mut s, json!({ "3": 100 }), None);
+            assert!(sent(&mut s, some()).0.is_some());
+        }
     }
     #[test]
     fn events_are_kept_too() {
@@ -381,8 +414,12 @@ mod tests {
         s.event("MESSAGE_CREATE", &json!({ "guild_id": "3", "channel_id": "10", "id": "80" }));
         s.event("MESSAGE_CREATE", &json!({ "guild_id": "3", "channel_id": "10", "id": "79" }));
         s.event("PASSIVE_UPDATE_V2", &json!({ "guild_id": "3", "updated_channels": [{ "id": "13", "last_message_id": "85", "last_pin_timestamp": "p" }] }));
-        for v in [90, 100, 130, 133] { assert_eq!(login(&mut s, json!({ "3": v }), None), json!({ "guild_versions": { "3": v }, "highest_last_message_id": "85" }), "{v}") }
-        assert_eq!(login(&mut s, json!({ "3": 134 }), None)["guild_versions"], json!({}));
+        for (v, fits) in [(90, true), (100, true), (130, true), (133, true), (134, false)] {
+            let mut s = s.clone();
+            login(&mut s, json!({ "3": v }), None);
+            assert_eq!(sent(&mut s, json!({ "id": "3", "version": 134, "data_mode": "partial", "threads": [] })).0.is_some(), fits, "{v}");
+        }
+        login(&mut s, json!({ "3": 133 }), None);
         let mut g = json!({ "id": "3", "version": 133, "data_mode": "partial", "threads": [] });
         assert!(s.arrived(&mut g).is_none());
         assert_eq!((ids(&g, "channels"), &g["channels"][0]["name"], &g["channels"][0]["last_message_id"], &g["channels"][1]["last_pin_timestamp"]), (vec!["10".into(), "13".into()], &json!("renamed"), &json!("80"), &json!("p")));
@@ -397,6 +434,7 @@ mod tests {
         let mut s = Servers::default();
         login(&mut s, json!({}), None);
         s.arrived(&mut full());
+        login(&mut s, json!({ "3": 100 }), None);
         // Seen in Discord's own code: it keeps what's listed, and a list that is missing or null changes nothing.
         s.event("DELETED_ENTITY_IDS", &json!({ "guild_id": "3", "channels": ["10", "77"], "roles": ["3", "30"], "emojis": [], "stickers": null }));
         s.event("CHANNEL_SYNC", &json!({ "guild_id": "3", "channels": [{ "id": "10" }], "integrity_check": true }));
@@ -404,69 +442,84 @@ mod tests {
         assert!(s.arrived(&mut g).is_none());
         assert_eq!((ids(&g, "channels"), ids(&g, "roles"), ids(&g, "emojis"), &g["channels"][0]["name"]), (vec!["10".into()], vec!["3".into(), "30".into()], vec![], &json!("general")));
         s.event("CHANNEL_SYNC", &json!({ "guild_id": "3", "channels": [{ "id": "10", "name": "new" }], "integrity_check": false }));
-        assert_eq!(s.copy(&s.all["3"]).unwrap()["channels"][0]["name"], "new");
+        assert!(s.copy(&s.all["3"]).is_some_and(|(g, all)| all && g["channels"][0]["name"] == "new"));
         s.event("DELETED_ENTITY_IDS", &json!({ "guild_id": "3", "roles": [] }));
-        assert!(s.copy(&s.all["3"]).is_none());
+        assert!(s.copy(&s.all["3"]).is_some_and(|(g, all)| !all && !ids(&g, "roles").is_empty()));
     }
     #[test]
     fn what_is_not_understood_is_left_alone() {
         for (k, v) in [("threads", Value::Null), ("channel_updates", json!({ "a": 1 })), ("partial_updates", json!({ "soundboard": [1] })), ("channels", json!([chan("10", "a", "1")]))] {
             let mut s = Servers::default();
-            login(&mut s, json!({}), None);
+            login(&mut s, json!({ "3": 100 }), None);
             s.arrived(&mut full());
             let mut g = some();
             g[k] = v;
             let was = g.clone();
-            // The plugins get the copy, Discord its own message, and whole servers are asked for from then on.
+            // The plugins get the copy, Discord its own message.
             assert_eq!(s.arrived(&mut g).map(|o| o["properties"]["name"].clone()), Some(json!("S")), "{k}");
-            assert_eq!(g, was);
-            s.arrived(&mut full());
-            assert_eq!(login(&mut s, json!({ "3": 100 }), None)["guild_versions"], json!({}));
+            assert!(g == was && s.all["3"].version == 0);
         }
         let mut s = Servers::default();
         let mut g = some();
         assert!(s.arrived(&mut g).is_none() && g == some());
-        // An unknown part of a server makes only its copy useless.
+        // After an event with something unknown the copy is still good for the plugins.
         let mut s = Servers::default();
-        login(&mut s, json!({}), None);
+        login(&mut s, json!({ "3": 100 }), None);
         s.arrived(&mut full());
         s.event("GUILD_UPDATE", &json!({ "id": "3", "brand_new": 1 }));
         s.fold();
-        assert!(s.all.is_empty());
+        let (client, plugins) = sent(&mut s, some());
+        assert!(client.is_none() && plugins.is_some());
         let mut away = json!({ "id": "3", "unavailable": true });
         assert!(s.arrived(&mut away).is_none() && away == json!({ "id": "3", "unavailable": true }));
     }
     #[test]
-    fn servers_that_must_come_whole() {
-        let start = || { let mut s = Servers::default(); login(&mut s, json!({}), None); s.arrived(&mut full()); s };
-        // Discord couldn't say what's gone: it hears about it now, and the copy isn't used again.
-        let mut s = start();
+    fn what_is_gone_and_what_is_not_said_any_more() {
+        // Discord couldn't say what's gone: it hears about it now, and the copy isn't used for it again.
+        let mut s = Servers::default();
+        login(&mut s, json!({ "3": 100 }), None);
+        s.arrived(&mut full());
         let mut g = some();
         g["unable_to_sync_deletes"] = json!(true);
         assert!(s.arrived(&mut g).is_none() && g["unable_to_sync_deletes"] == true && g["data_mode"] == "full");
-        assert_eq!(login(&mut s, json!({ "3": 120 }), None)["guild_versions"], json!({}));
+        login(&mut s, json!({ "3": 120 }), None);
+        assert!(sent(&mut s, some()).0.is_none());
         // What isn't said any more isn't so any more.
         let mut s = Servers::default();
+        login(&mut s, json!({ "3": 100 }), None);
         let mut g = full();
         for k in FLAGS { if k != "unavailable" { g[k] = json!(true) } }
         s.arrived(&mut g);
         let mut g = some();
         g.as_object_mut().unwrap().shift_remove("unable_to_sync_deletes");
         assert!(s.arrived(&mut g).is_none() && FLAGS.iter().all(|k| g.get(k).is_none()));
-        // A channel without its name, from the start or since an event.
-        let mut s = start();
-        assert_eq!(login(&mut s, json!({ "3": 100 }), None)["guild_versions"], json!({ "3": 100 }));
-        s.event("CHANNEL_UPDATE", &json!({ "guild_id": "3", "id": "10", "version": 130, "flags": OBFUSCATED | 1 }));
-        assert_eq!(login(&mut s, json!({ "3": 130 }), None)["guild_versions"], json!({}));
-        let mut g = full();
-        g["channels"][1]["flags"] = json!(OBFUSCATED);
-        s.arrived(&mut g);
-        assert_eq!(login(&mut s, json!({ "3": 100 }), None)["guild_versions"], json!({}));
-        // Something that isn't understood, and another login before anything was saved.
-        let mut s = start();
-        s.event("GUILD_UPDATE", &json!({ "id": "3", "brand_new": 1 }));
-        assert_eq!(login(&mut s, json!({ "3": 100 }), None)["guild_versions"], json!({}));
-        assert_eq!(s.odd, 0);
+    }
+    #[test]
+    fn the_cache_is_emptied_once_and_when_cutecord_goes() {
+        let dir = std::env::temp_dir().join(format!("cutecord-servers-fresh-{}", std::process::id()));
+        let (store, me) = (dir.join("store"), "175928847299117063");
+        let cache = store.join(me);
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(store.join("other")).unwrap();
+        let fill = || for f in ["cache.sqlite", "cache.sqlite-wal", "keep"] { std::fs::write(cache.join(f), "x").unwrap() };
+        let there = || { let mut l: Vec<_> = std::fs::read_dir(&cache).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect(); l.sort(); l };
+        // Copies from before count as none.
+        std::fs::write(file(&dir, me), json!({ "format": 2 }).to_string()).unwrap();
+        fill();
+        fresh(&store, &dir);
+        assert_eq!(there(), ["keep"]);
+        fill();
+        for _ in 0..3 { fresh(&store, &dir) }
+        assert_eq!(there().len(), 3);
+        // A login alone is enough of a note.
+        std::fs::remove_file(file(&dir, me)).unwrap();
+        login(&mut Servers::default(), json!({}), Some(&dir));
+        fresh(&store, &dir);
+        assert_eq!(there().len(), 3);
+        std::fs::write(dir.join("hidden.txt"), "").unwrap();
+        std::fs::write(dir.join("settings.toml"), "").unwrap();
+        assert!(forget(&store, &dir) && there() == ["keep"] && !file(&dir, me).exists() && !dir.join("hidden.txt").exists() && dir.join("settings.toml").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn events_while_saving() {
@@ -480,7 +533,7 @@ mod tests {
             for _ in 0..40 { lock(&s).dirty = true; Servers::save(&s, &dir) }
         });
         let s = s.into_inner().unwrap();
-        let l = ids(&s.copy(&s.all["3"]).unwrap(), "channels");
+        let l = ids(&s.copy(&s.all["3"]).unwrap().0, "channels");
         assert!(l.len() == 402 && l[2..].iter().enumerate().all(|(i, x)| *x == format!("5{i}")));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -488,29 +541,25 @@ mod tests {
     fn little_is_left_on_the_disk() {
         let dir = std::env::temp_dir().join(format!("cutecord-servers-disk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (n, days) in [("servers-1.txt", 8), ("servers-2.tmp", 8), ("servers-3.txt", 1), ("servers-x.txt", 8), ("other.txt", 8)] {
+        for (n, days) in [("servers-1.txt", 91), ("servers-2.tmp", 91), ("servers-3.txt", 8), ("servers-x.txt", 91), ("other.txt", 91)] {
             std::fs::File::create(dir.join(n)).unwrap().set_modified(SystemTime::now() - Duration::from_secs(days * 86400)).unwrap();
         }
         let mut s = Servers::default();
         login(&mut s, json!({}), Some(&dir));
         let mut l: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
         l.sort();
-        assert_eq!(l, ["other.txt", "servers-3.txt", "servers-x.txt"]);
-        // Of direct messages only the highest number, and nothing about threads after a login.
+        assert_eq!(l, ["other.txt", "servers-175928847299117063.txt", "servers-3.txt", "servers-x.txt"]);
+        // Nothing of direct messages, and nothing about threads after a login.
         let mut g = full();
         s.arrived(&mut g);
         s.event("MESSAGE_CREATE", &json!({ "channel_id": "777", "id": "90" }));
         s.event("CHANNEL_PINS_UPDATE", &json!({ "channel_id": "777", "last_pin_timestamp": "p" }));
-        assert!(s.highest == 90 && s.last.is_empty());
+        assert!(s.last.is_empty());
         s.event("MESSAGE_CREATE", &json!({ "guild_id": "3", "channel_id": "888", "id": "91" }));
         s.ready(&json!({ "guilds": [g, { "id": "4", "unavailable": true }] }));
         assert_eq!(s.last.len(), 1);
         s.ready(&json!({ "guilds": [g] }));
-        assert!(s.last.is_empty() && s.highest == 91);
-        // A server the next login can't use isn't written down.
-        s.all.get_mut("3").unwrap().withheld = true;
-        s.write(&dir);
-        assert_eq!(std::fs::read_to_string(file(&dir, "175928847299117063")).unwrap().lines().count(), 1);
+        assert!(s.last.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
@@ -526,18 +575,18 @@ mod tests {
         Servers::save(&s, &dir);
         assert!(!lock(&s).due() && lock(&s).all["3"].later.is_empty());
         let mut s = Servers::default();
-        assert_eq!(login(&mut s, json!({ "3": 130 }), Some(&dir)), json!({ "guild_versions": { "3": 130 }, "highest_last_message_id": "80" }));
+        login(&mut s, json!({ "3": 130 }), Some(&dir));
         let mut g = some();
         assert!(s.arrived(&mut g).is_none() && ids(&g, "channels") == ["10", "12"]);
-        // Too old, broken, or another account's: as without copies.
+        // Broken, or of before: as without copies.
         let f = file(&dir, "175928847299117063");
         let t = std::fs::read_to_string(&f).unwrap();
-        for bad in [t.replacen("\"when\":", "\"when\":1,\"w\":", 1), t[..t.len() / 2].to_string(), "x".into()] {
+        for bad in [t.replacen("\"format\":3", "\"format\":2", 1), t[..t.len() / 2].to_string(), "x".into()] {
             std::fs::write(&f, bad).unwrap();
             let mut s = Servers::default();
-            let l = login(&mut s, json!({ "3": 130 }), Some(&dir));
+            login(&mut s, json!({ "3": 130 }), Some(&dir));
             let mut g = some();
-            assert!(l["guild_versions"] == json!({}) && s.arrived(&mut g).is_none() && g == some());
+            assert!(s.arrived(&mut g).is_none() && g == some());
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert!(account("mfa.abc").is_none() && account("t").is_none());

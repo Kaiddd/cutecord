@@ -244,9 +244,10 @@ pub fn refake(b: &mut Value, id: &str, s: &Settings, st: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn nitro() -> Settings { Settings { plugins: crate::settings::Plugins { fake_nitro: true, ..Default::default() }, ..Default::default() } }
     #[test]
     fn replies_do_not_ping_unless_allowed() {
-        let (mut s, mut st) = (Settings::default(), State::default());
+        let (mut s, mut st) = (nitro(), State::default());
         let reply = json!({ "content": "x", "message_reference": { "message_id": "1", "channel_id": "2" } });
         let mut b = reply.clone();
         message(&mut b, "2", false, &s, &st);
@@ -274,7 +275,7 @@ mod tests {
     }
     #[test]
     fn emoji_links_only_where_needed() {
-        let (s, mut st) = (Settings::default(), State::default());
+        let (s, mut st) = (nitro(), State::default());
         st.channel_guild.insert("2".into(), "g".into());
         let named = |id: &str| json!({ "id": id, "name": "x", "available": true });
         st.note_emojis(&[named("11111111111111111")], "g");
@@ -302,7 +303,7 @@ mod tests {
     }
     #[test]
     fn emojis_of_roles_are_usable_and_locked_ones_are_not() {
-        let (s, mut st) = (Settings::default(), State::default());
+        let (s, mut st) = (nitro(), State::default());
         st.channel_guild.insert("2".into(), "h".into());
         let e = |id: &str, more: Value| { let mut e = json!({ "id": id, "name": "ok", "available": true }); e.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); e };
         let (a, b, c) = ("11111111111111111", "11111111111111112", "11111111111111113");
@@ -317,7 +318,7 @@ mod tests {
     }
     #[test]
     fn asks_before_links_without_a_picture() {
-        let (s, mut st) = (Settings::default(), State::default());
+        let (s, mut st) = (nitro(), State::default());
         st.emojis.insert("22222222222222222".into(), "g".into());
         let sent = |c: &str| message(&mut json!({ "content": c }), "2", false, &s, &st);
         assert!(sent("<:no:22222222222222222>") && !sent(r"hi \<:no:22222222222222222>") && !sent("teh"));
@@ -340,7 +341,7 @@ mod tests {
     }
     #[test]
     fn fake_links_stand_apart_and_follow_the_options() {
-        let (mut s, mut st) = (Settings::default(), State::default());
+        let (mut s, mut st) = (nitro(), State::default());
         st.emojis.insert("22222222222222222".into(), "g".into());
         s.fake_nitro_link_text = "e: {{NAME}}".into();
         let sent = |s: &Settings| { let mut b = json!({ "content": "a<:no:22222222222222222>b" }); message(&mut b, "2", false, s, &st); b["content"].as_str().unwrap().to_string() };
@@ -350,7 +351,7 @@ mod tests {
     }
     #[test]
     fn what_a_server_lost_can_be_picked() {
-        let (mut s, mut st) = (Settings::default(), State::default());
+        let (mut s, mut st) = (nitro(), State::default());
         let g = json!({ "id": "5", "properties": {}, "emojis": [{ "id": "11111111111111111", "name": "ok", "animated": false, "require_colons": true, "available": false }], "stickers": [{ "id": "3", "name": "a cat", "format_type": 1, "available": false }], "soundboard_sounds": [{ "sound_id": "4", "name": "quack", "available": false }], "available": false });
         st.note_guild(&g);
         st.channel_guild.insert("2".into(), "5".into());
@@ -365,7 +366,7 @@ mod tests {
     }
     #[test]
     fn only_stickers_that_need_it_become_links() {
-        let (s, mut st) = (Settings::default(), State::default());
+        let (s, mut st) = (nitro(), State::default());
         st.channel_guild.insert("2".into(), "g".into());
         st.note_sticker(&json!({ "id": "1", "name": "mine", "format_type": 1 }), "g");
         st.note_sticker(&json!({ "id": "3", "name": "a cat", "format_type": 4 }), "other");
@@ -381,7 +382,7 @@ mod tests {
     }
     #[test]
     fn animated_stickers_become_files() {
-        let (s, mut st) = (Settings { fake_nitro_sticker_size: 320, ..Default::default() }, State::default());
+        let (s, mut st) = (Settings { fake_nitro_sticker_size: 320, ..nitro() }, State::default());
         for (i, f) in [("1", 1), ("2", 2), ("3", 2)] { st.note_sticker(&json!({ "id": i, "name": "x", "format_type": f }), "other") }
         let sent = |ids: Value| { let mut b = json!({ "content": "", "nonce": "1", "sticker_ids": ids }); let r = stickers(&mut b, "9", &s, &st); (r, b) };
         // No link, and the text stays as it was.
@@ -400,7 +401,7 @@ mod tests {
     }
     #[test]
     fn what_was_only_ever_a_link_is_known() {
-        let (s, mut st) = (Settings::default(), State::default());
+        let (s, mut st) = (nitro(), State::default());
         let mut see = |m: Value| { crate::plugins::messages::incoming(&mut m.clone(), &s, &mut st); let mut l: Vec<_> = std::mem::take(&mut st.new_fakes).into_iter().map(|i| (st.fakes[&i], i)).collect(); l.sort(); l };
         let link = |i: u32| format!("https://cdn.discordapp.com/emojis/{i}.webp?size=48&name=ok");
         let no = |i: &str| (false, i.to_string());
@@ -417,7 +418,7 @@ mod tests {
     }
     #[test]
     fn fake_links_look_real_again() {
-        let mut s = Settings::default();
+        let mut s = nitro();
         let e = "[ok](https://cdn.discordapp.com/emojis/11111111111111111.gif?size=48&name=ok&lossless=true)";
         let x = "[a cat](https://media.discordapp.net/stickers/3.png?size=160&name=a+cat&lossless=true)";
         let seen = |c: &str, s: &Settings| { let mut m = json!({ "content": c, "embeds": [{ "type": "image", "url": c.split_once("](").map_or("", |x| x.1.trim_end_matches(')')) }, { "type": "rich" }] }); unfake(&mut m, s, &State::default()); m };
@@ -439,7 +440,7 @@ mod tests {
     }
     #[test]
     fn animated_stickers_come_as_files() {
-        let mut s = Settings::default();
+        let mut s = nitro();
         let mut known = State::default();
         known.stickers.insert("3".into(), Sticker { name: "a cat".into(), ..Default::default() });
         known.emoji_names.insert("5".into(), "real".into());
@@ -463,7 +464,7 @@ mod tests {
     }
     #[test]
     fn editing_keeps_what_the_edit_box_does_not_show() {
-        let (mut s, mut st) = (Settings::default(), State::default());
+        let (mut s, mut st) = (nitro(), State::default());
         s.fake_nitro_transform_compound = true;
         st.stickers.insert("3".into(), Sticker { name: "a cat".into(), ..Default::default() });
         let (e, x) = ("[ok](https://cdn.discordapp.com/emojis/11111111111111111.gif?size=48&name=ok&lossless=true)", "[a cat](https://media.discordapp.net/stickers/4.png?size=160&name=a+cat&lossless=true)");

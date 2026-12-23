@@ -3,8 +3,6 @@ use crate::cave::Typing;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-/// The id cutecord's own commands, messages and the server-info channel author use.
-pub const APP_ID: &str = "1000000000000000001";
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const EMBED_LINKS: u64 = 1 << 14;
@@ -33,13 +31,6 @@ pub fn bits(v: Option<&Value>) -> u64 {
 }
 pub fn snowflake_secs(id: &str) -> u64 { (id.parse::<u64>().unwrap_or(0) >> 22) / 1000 + 1_420_070_400 }
 pub fn now_secs() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
-/// A fresh id newer than anything Discord has sent, for local messages.
-pub fn new_snowflake() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    (((ms - 1_420_070_400_000) << 22) | (N.fetch_add(1, Ordering::Relaxed) & 0xfff)).to_string()
-}
 pub fn secs_from_iso(t: &str) -> Option<u64> {
     let n = |a: usize, b: usize| t.get(a..b)?.parse::<i64>().ok();
     let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
@@ -161,6 +152,8 @@ pub struct State {
     pub voice: HashMap<String, String>,
     /// MemberCount: the servers with other numbers than before.
     pub recount: HashSet<String>,
+    /// Channels this account couldn't see or join the last time, until the login says what's so now.
+    pub early: HashSet<String>,
     /// The voice channels where somebody came or went.
     pub rooms: HashSet<String>,
     /// Who in voice is deafened (true) or only muted (false).
@@ -250,13 +243,13 @@ pub struct State {
     pub unknown_users: HashSet<String>,
     /// ValidReply: the messages that turned out to be gone.
     pub gone: HashSet<String>,
-    /// Local (ephemeral) messages cutecord made: id -> channel
-    pub local: HashMap<String, String>,
 }
 
 const MAX_MESSAGES: usize = 20_000;
 
 impl State {
+    /// Whether any of these is a channel this account can't see.
+    pub fn unseen(&self, ids: &[&str]) -> bool { ids.iter().any(|i| self.hidden.contains(*i) || self.early.contains(*i)) }
     /// Whether the account has a permission in a channel. Yes where that isn't known, like in DMs and threads.
     pub fn can(&self, ch: &str, bit: u64) -> bool {
         let known = || { let id = self.channel_guild.get(ch)?; let g = self.guilds.get(id).filter(|g| g.roles.contains_key(id))?; Some(g.permissions(id, &self.me, g.channels.get(ch)?)) };
@@ -468,21 +461,6 @@ impl State {
 pub fn same_emoji(a: &Value, b: &Value) -> bool { a.s("id") == b.s("id") && (a.s("id").is_some() || a.s("name") == b.s("name")) }
 
 pub fn role_ids(m: &Value) -> Vec<String> { m.list("roles").iter().filter_map(|r| r.as_str().map(Into::into)).collect() }
-
-/// A message that exists only in this client.
-pub fn local_message(channel: &str, content: &str, extra: Value) -> Value {
-    let mut m = json!({
-        "id": new_snowflake(), "type": 0, "channel_id": channel, "content": content, "attachments": [], "embeds": [], "mentions": [],
-        "mention_roles": [], "mention_everyone": false, "pinned": false, "tts": false, "timestamp": iso_from_secs(now_secs()),
-        "edited_timestamp": null, "flags": 64, "components": [], "application_id": APP_ID,
-        "author": app_user(),
-    });
-    if let (Some(m), Value::Object(e)) = (m.as_object_mut(), extra) { m.extend(e) }
-    m
-}
-pub fn app_user() -> Value {
-    json!({ "id": APP_ID, "username": "cutecord", "global_name": null, "discriminator": "0000", "avatar": null, "bot": true, "public_flags": 0, "flags": 0 })
-}
 
 #[cfg(test)]
 mod tests {

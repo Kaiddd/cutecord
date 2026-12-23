@@ -82,6 +82,8 @@ pub struct App {
     pub fonts: RwLock<Vec<Vec<u8>>>,
     /// The icons next to names, in Discord's memory.
     pub icons: Mutex<Option<crate::cave::Table>>,
+    /// What the file with hidden channels says.
+    pub hidden: Mutex<String>,
     /// Where Discord's pictures are.
     pub cdn: String,
     /// Where FakeNitro's animated stickers come from, as in Vencord.
@@ -135,7 +137,7 @@ impl App {
         Ok(Arc::new(Self {
             pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            history: Default::default(), authors: Default::default(), servers: Default::default(), report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), embeds: Default::default(), fakes: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
+            history: Default::default(), authors: Default::default(), servers: Default::default(), report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), embeds: Default::default(), fakes: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(), hidden: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
@@ -168,6 +170,25 @@ impl App {
         self.fill_icons(s, &mut events);
         // Only now, when what the client draws again is up to date.
         self.emit_all(events);
+    }
+    /// Hidden channels' icons from the last time, before Discord draws anything.
+    pub fn first_icons(&self, s: &Settings) {
+        let known = std::fs::read_to_string(crate::settings::dir().join("hidden.txt")).unwrap_or_default();
+        if let Some(t) = self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            let mut st = self.st();
+            for (id, icons) in channels::first(&known, s) { t.set(id.parse().unwrap_or(0), &icons, None, 0); st.early.insert(id); }
+        } else { self.st().early.extend(channels::first(&known, s).into_iter().map(|c| c.0)) }
+        *self.hidden.lock().unwrap() = known;
+    }
+    /// Writes those down for the next start, if they're others now.
+    pub fn keep_icons(&self) {
+        let (s, st) = (self.s(), self.st());
+        // Not before the login.
+        if st.me.is_empty() || !s.plugins.show_hidden_channels { return }
+        let rows = channels::rows(&s, &st);
+        drop(st);
+        let mut was = self.hidden.lock().unwrap();
+        if *was != rows && std::fs::write(crate::settings::dir().join("hidden.txt"), &rows).is_ok() { *was = rows }
     }
     fn fill_icons(&self, s: &Settings, events: &mut Vec<Value>) {
         let mut t = self.icons.lock().unwrap_or_else(|e| e.into_inner());
@@ -209,7 +230,7 @@ impl App {
             // Voice messages can't be edited.
             if m.msg["author"].s("id") == Some(&st.me) { editable(kind) && flags & (64 | 1 << 13) == 0 } else { replyable(kind) && flags & 64 == 0 }
         });
-        plain && st.can(ch, SEND_MESSAGES) && st.can(ch, READ_MESSAGE_HISTORY) && !st.local.contains_key(id) && !st.deleted.contains_key(id)
+        plain && st.can(ch, SEND_MESSAGES) && st.can(ch, READ_MESSAGE_HISTORY) && !st.deleted.contains_key(id)
     }
 
     /// MessageClickActions: only messages you may delete, exactly like Discord's own button.
@@ -217,10 +238,6 @@ impl App {
         {
             let mut st = self.st();
             let g = st.channel_guild.get(ch).cloned();
-            if st.local.remove(id).is_some() {
-                drop(st);
-                return self.emit(json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": id, "channel_id": ch, "guild_id": g } }));
-            }
             if let Some(e) = self.dismiss(ch, id, &mut st) { drop(st); return self.emit_all(e) }
             // Also what an app of yours said when you used it.
             let mine = st.messages.get(id).is_some_and(|m| [&m.msg["author"]["id"], &m.msg["interaction_metadata"]["authorizing_integration_owners"]["1"]].iter().any(|i| i.as_str() == Some(&st.me)));
@@ -228,7 +245,7 @@ impl App {
             if !mine && !manage { return }
         }
         let (app, path) = (self.clone(), format!("/channels/{ch}/messages/{id}"));
-        self.rt.spawn(async move { if !app.ask("DELETE", &path).await.is_some_and(|r| ok(r.0)) { eprintln!("deleting a message failed") } });
+        self.rt.spawn(async move { if !app.clicked("DELETE", &path, "").await.is_some_and(|r| ok(r.0)) { eprintln!("deleting a message failed") } });
     }
 
     /// RoleColorEverywhere: mentions have the colours of this server.
@@ -435,8 +452,8 @@ impl App {
                 if new {
                     let known = |st: &State| id.and_then(|i| st.users.get(&i.to_string()).map(|u| Person::new(Some(u.username.clone()), i, u.avatar.as_deref())));
                     let mut p = known(&app.st());
-                    if let (None, Some(i)) = (&p, id) {
-                        match app.ask("GET", &format!("/users/{i}")).await {
+                    if let (None, Some(i), true) = (&p, id, app.may_ask()) {
+                        match app.ask(&format!("/users/{i}")).await {
                             Some((c, v)) if ok(c) => { app.st().note_user(&v); p = known(&app.st()) }
                             Some(_) => {}
                             // It didn't go out. The next time the window opens is soon enough.
@@ -450,12 +467,12 @@ impl App {
                     if !there { if let Some(f) = crate::tools::picture(&app, &url, 64).await { app.faces.lock().unwrap().insert(url, Some(f)); } }
                     done();
                 }
-                let (true, Some(i)) = (all, id) else { continue };
+                let (true, Some(i), true) = (all, id, app.may_ask()) else { continue };
                 // Without a name there's no such account.
                 if !app.authors.lock().unwrap().get(a).is_some_and(|p| p.as_ref().is_some_and(|p| p.name.is_some() && p.links.is_none())) { continue }
                 let links = |l| if let Some(Some(p)) = app.authors.lock().unwrap().get_mut(a) { p.links = Some(l) };
                 links(Default::default());
-                match app.ask("GET", &format!("/users/{i}/profile?with_mutual_guilds=false&with_mutual_friends_count=false")).await {
+                match app.ask(&format!("/users/{i}/profile?with_mutual_guilds=false&with_mutual_friends_count=false")).await {
                     Some((c, v)) => if ok(c) { links(crate::authors::links(&v)); done() },
                     None => if let Some(Some(p)) = app.authors.lock().unwrap().get_mut(a) { p.links = None },
                 }
@@ -484,19 +501,21 @@ impl App {
         m.1 += 1;
     }
 
-    /// A request of cutecord's: the client makes it like its own, with its account and its connection, one at a time.
-    async fn ask(&self, method: &str, path: &str) -> Option<(u16, Value)> { self.ask_with(method, path, "").await }
-    /// The same with a body.
-    async fn ask_with(&self, method: &str, path: &str, body: &str) -> Option<(u16, Value)> {
+    /// Something a plugin wants to know, which nobody clicked on. Only if that's switched on.
+    async fn ask(&self, path: &str) -> Option<(u16, Value)> { if self.may_ask() { self.clicked("GET", path, "").await } else { None } }
+    pub fn may_ask(&self) -> bool { self.settings.read().unwrap_or_else(|e| e.into_inner()).plugins_may_ask }
+    /// What the user just did: the client makes the request like its own, with its account and its connection, one at a time.
+    async fn clicked(&self, method: &str, path: &str, body: &str) -> Option<(u16, Value)> {
         let who = self.st().me.clone();
-        self.pace.send(&who, || self.fetch(method, path, body)).await
+        // By the time it's its turn it may be another account.
+        self.pace.send(&who, || async { if self.st().me != who { return None } self.fetch(method, path, body).await }).await
     }
     async fn fetch(&self, method: &str, path: &str, body: &str) -> Option<(u16, Value)> {
         #[cfg(test)]
         if let Some(d) = &*self.discord.lock().unwrap() { return Some(d(method, format!("{path} {body}").trim_end())) }
         self.link()?.fetch(method, path, body).await
     }
-    pub async fn lookup_json(&self, path: &str) -> Option<Value> { self.ask("GET", path).await.filter(|r| ok(r.0)).map(|r| r.1) }
+    pub async fn lookup_json(&self, path: &str) -> Option<Value> { self.ask(path).await.filter(|r| ok(r.0)).map(|r| r.1) }
 
     /// MemberCount: a server's tooltip is on the screen. Like Vencord's, it has the client open the member list of the server's
     /// first channel when Discord hasn't said yet how many are online: once, and never two servers at the same time.
@@ -504,7 +523,7 @@ impl App {
         self.check_open();
         let Some(g) = self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.pointed()).map(|g| g.to_string()) else { return };
         let s = self.s();
-        if !s.plugins.member_count || !s.count_in_tooltip { return }
+        if !s.plugins.member_count || !s.count_in_tooltip || !s.plugins_may_ask { return }
         let ch = {
             let mut st = self.st();
             if st.guilds.get(&g).is_none_or(|x| x.online().is_some()) || st.counted.contains(&g) { return }
@@ -524,6 +543,7 @@ impl App {
 
     /// Which of these people are members of a server, asked like the client asks.
     pub async fn members(&self, guild: &str, mut ids: Vec<String>) -> Vec<Value> {
+        if !self.may_ask() { return vec![] }
         ids.truncate(1000);
         let Some(link) = self.link() else { return vec![] };
         let nonce = rand::random::<u64>().to_string();
@@ -549,9 +569,10 @@ impl App {
     /// missing in one is looked up, never by itself when a channel opens or a message arrives.
     pub fn rest_on(self: &Arc<Self>, ch: &str, id: &str) {
         let s = self.s();
+        if !s.plugins_may_ask { return }
         let (users, reply) = {
             let st = self.st();
-            let Some(m) = st.messages.get(id).map(|c| &c.msg).filter(|_| !st.local.contains_key(id) && !st.deleted.contains_key(id)) else { return };
+            let Some(m) = st.messages.get(id).map(|c| &c.msg).filter(|_| !st.deleted.contains_key(id)) else { return };
             (if s.plugins.valid_user { messages::unknown_mentions(m, &st) } else { vec![] }, messages::unloaded(m, &st).filter(|_| s.plugins.valid_reply))
         };
         if users.is_empty() && reply.is_none() { return }
@@ -563,7 +584,7 @@ impl App {
         let mut new = false;
         if let Some((ch, to)) = reply {
             if self.st().unknown_users.insert(to.clone()) {
-                let r = self.ask("GET", &format!("/channels/{ch}/messages?limit=1&around={to}")).await;
+                let r = self.ask(&format!("/channels/{ch}/messages?limit=1&around={to}")).await;
                 let mut st = self.st();
                 match r {
                     Some((c, l)) if ok(c) => { match l.get(0).filter(|m| m.s("id") == Some(&to)) { Some(m) => st.cache_message(m), None => { st.gone.insert(to); } } new = true }
@@ -577,7 +598,7 @@ impl App {
         let mut found = vec![];
         for u in users.into_iter().take(5) {
             { let mut st = self.st(); if st.users.contains_key(&u) || !st.unknown_users.insert(u.clone()) { continue } }
-            let Some((_, v)) = self.ask("GET", &format!("/users/{u}")).await else { self.st().unknown_users.remove(&u); break };
+            let Some((_, v)) = self.ask(&format!("/users/{u}")).await else { self.st().unknown_users.remove(&u); break };
             if v.s("username").is_some() { self.st().note_user(&v); found.push(v) }
         }
         if !found.is_empty() { if let Some(c) = self.st().messages.get_mut(id) { messages::add_mentions(&mut c.msg, &found); new = true } }
@@ -649,13 +670,14 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
         return badge_events(&r.body).map_or(NOTHING, |b| Reply::Change(b, false));
     }
 
-    // Channels and messages that only exist here, or that Discord would refuse.
+    // Discord's client doesn't know about channels this account can't see, so nothing about one goes out, whatever it is. Before the
+    // login that goes by what was so the last time.
+    if app.st().unseen(&segs) { return if method == "GET" { said(&json!([])) } else { NOTHING } }
     if let ["channels", ch, tail @ ..] = segs {
         let mut st = app.st();
-        if let Some(mut v) = (method == "GET" && tail == ["messages"]).then(|| channels::local_history(ch, &s, &mut st)).flatten() { rewrite(&mut v, &s, &mut st, None); return said(&v) }
-        if s.plugins.show_hidden_channels && st.hidden.contains(*ch) { return if method == "GET" { said(&json!([])) } else { NOTHING } }
+        // There's a page over these.
+        if method == "GET" && tail == ["messages"] && channels::page(ch, &s, &st, |_| String::new()).is_some() { return said(&json!([])) }
         if let ["messages", id, more @ ..] = tail {
-            if st.local.contains_key(*id) { return NOTHING }
             // FakeNitro makes these look usable, but there are no links in reactions. Discord only takes them where one is already.
             if let ("PUT", ["reactions", e, ..], true) = (method, more, s.plugins.fake_nitro) {
                 let e = e.rsplit(|c: char| !c.is_ascii_digit()).next().unwrap_or("");
@@ -693,6 +715,8 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
                 match send_animation(app, ch, &id, what, &s).await { Ok(name) => outgoing::attach(&mut b, &format!("{id}.gif"), &name), Err(r) => return refused(r) }
             }
         }
+        // Marking a server as read.
+        ("POST", ["read-states", ..]) => { let st = app.st(); if let Some(l) = b.get_mut("read_states").and_then(Value::as_array_mut) { l.retain(|r| !r.s("channel_id").is_some_and(|c| st.unseen(&[c]))) } }
         ("POST", ["channels", ch, "attachments"]) if too_big(&b, ch, &s, &app.st()) => return refused(TOO_LARGE),
         ("PATCH", ["users", "@me", "settings-proto", n]) => {
             if *n == "2" { app.note_favorites(&b["settings"], false) }
@@ -749,7 +773,7 @@ async fn send_animation(app: &App, ch: &str, id: &str, what: Option<String>, s: 
     let file = tokio::task::spawn_blocking(move || gif::from_sticker(&got, size)).await.ok().flatten().ok_or_else(|| failed("it couldn't be converted"))?;
     let ask = json!({ "files": [{ "id": "0", "filename": format!("{id}.gif"), "file_size": file.len() }] });
     if too_big(&ask, ch, s, &app.st()) { return Err(TOO_LARGE) }
-    let slot = match app.ask_with("POST", &format!("/channels/{ch}/attachments"), &ask.to_string()).await { Some((c, v)) if ok(c) => v, Some((403, _)) => return Err(MISSING), Some((413, _)) => return Err(TOO_LARGE), r => return Err(failed(&format!("no place for it ({:?})", r.map(|r| r.0)))) };
+    let slot = match app.clicked("POST", &format!("/channels/{ch}/attachments"), &ask.to_string()).await { Some((c, v)) if ok(c) => v, Some((403, _)) => return Err(MISSING), Some((413, _)) => return Err(TOO_LARGE), r => return Err(failed(&format!("no place for it ({:?})", r.map(|r| r.0)))) };
     let slot = &slot["attachments"][0];
     let (Some(to), Some(name)) = (slot.s("upload_url").filter(|u| u.starts_with("https://") || cfg!(test)), slot.s("upload_filename")) else { return Err(failed("no place for it")) };
     // Only the address says whose it is.
@@ -802,12 +826,11 @@ fn api_response(app: &App, s: &Settings, method: &str, segs: &[&str], query: &st
 fn client_frame(app: &App, text: &str) -> Option<String> {
     let mut v: Value = serde_json::from_str(text).ok()?;
     match v["op"].as_u64()? {
-        // The client offers its cached servers so Discord can send only differences. See `servers`.
+        // The login goes out as it is. See `servers`.
         2 => {
             if let Some(l) = app.link() { l.logs_in() }
-            let before = v.clone();
-            crate::servers::lock(&app.servers).login(v.get_mut("d").filter(|d| d["client_state"].is_object())?, Some(&crate::settings::dir()));
-            (v != before).then(|| v.to_string())
+            crate::servers::lock(&app.servers).login(&v["d"], Some(&crate::settings::dir()));
+            None
         }
         14 | 36 | 37 => {
             let mut st = app.st();
@@ -829,11 +852,13 @@ fn pretend(app: &App, s: &Settings, st: &State, user: &mut Value) {
     app.stream.lock().unwrap().set(app.pid.load(Ordering::Relaxed), on);
 }
 
-fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
+/// Gives back the servers that Discord gets as they came, while the plugins know more about them.
+fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> {
+    let mut through = vec![];
     let users = std::mem::take(&mut st.users);
     // A new session replaces everything Discord sends again; the logger's messages stay.
     let old = std::mem::take(st);
-    *st = State { users, raw_users: old.raw_users, banners: old.banners, profiles: old.profiles, shown: old.shown, open: old.open, favorite: old.favorite, red: old.red, dimmed: old.dimmed, greyed: old.greyed, texts: old.texts, fakes: old.fakes, new_fakes: old.new_fakes, lost: old.lost, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, local: old.local, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
+    *st = State { users, raw_users: old.raw_users, banners: old.banners, profiles: old.profiles, shown: old.shown, open: old.open, favorite: old.favorite, red: old.red, dimmed: old.dimmed, greyed: old.greyed, texts: old.texts, fakes: old.fakes, new_fakes: old.new_fakes, lost: old.lost, names_everywhere: old.names_everywhere, reply_default: old.reply_default, renamed: old.renamed, nicknames: old.nicknames, messages: old.messages, order: old.order, deleted: old.deleted, plain: old.plain, deleted_by_channel: old.deleted_by_channel, edits: old.edits, faked: old.faked, unknown_users: old.unknown_users, gone: old.gone, ..Default::default() };
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") { st.note_user(u) }
@@ -854,6 +879,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     if let Some(gs) = d.get_mut("guilds").and_then(Value::as_array_mut) {
         for (i, g) in gs.iter_mut().enumerate() {
             let mut old = crate::servers::lock(&app.servers).arrived(g);
+            if old.is_some() { through.extend(g.s("id").map(Into::into)) }
             let g = old.as_mut().unwrap_or(g);
             st.partly |= g["data_mode"] == "partial";
             st.note_guild(g);
@@ -871,6 +897,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
     people::sessions(d.list("sessions"), st);
     pretend(app, s, st, &mut d["user"]);
     if s.plugins.experiments { for k in ["flags", "public_flags"] { d["user"][k] = (d["user"][k].as_u64().unwrap_or(0) | 1).into() } }
+    through
 }
 
 /// One event from Discord to the events the client gets.
@@ -896,7 +923,13 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
         match t.as_str() {
             "READY" => {
                 let was = st.me.clone();
-                ready(app, s, d, st);
+                let early = std::mem::take(&mut st.early);
+                let through = ready(app, s, d, st);
+                st.changed.extend(early.iter().cloned());
+                // Discord has some servers as the plugins left them the last time, not as they are now.
+                for g in through { after.extend(channels::again(&g, &early, s, st)) }
+                // Nothing is known about these, except that this account couldn't see them.
+                st.early = early.into_iter().filter(|c| !st.channel_guild.contains_key(c)).collect();
                 // Discord goes home after it switched.
                 if s.plugins.keep_current_channel { if let Some((g, ch)) = kept(&was, d, st) { app.go_to(&g, &ch, Duration::from_millis(1500)) } }
                 if s.plugins.role_color_everywhere || s.plugins.show_hidden_channels { colors::merged(d, st) }
@@ -906,7 +939,15 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 if s.plugins.volume_booster { volume::incoming(&mut d["settings"]["proto"], &s.boosted_volumes) }
                 if s.plugins.fake_nitro && st.premium != 2 && d["settings"]["type"] == 1 { let all = d["partial"] != true; gradient::incoming(&mut d["settings"]["proto"], s.gradient, all) }
             }
-            "GUILD_CREATE" => { let mut old = crate::servers::lock(&app.servers).arrived(d); let d = old.as_mut().unwrap_or(d); st.partly |= d["data_mode"] == "partial"; st.note_guild(d); channels::guild(d, s, st) }
+            "GUILD_CREATE" => {
+                let mut old = crate::servers::lock(&app.servers).arrived(d);
+                let through = old.is_some();
+                let d = old.as_mut().unwrap_or(d);
+                st.partly |= d["data_mode"] == "partial";
+                st.note_guild(d);
+                channels::guild(d, s, st);
+                if let (true, Some(g)) = (through, d.s("id")) { after = { let early = std::mem::take(&mut st.early); let l = channels::again(g, &early, s, st); st.early = early; l } }
+            }
             "GUILD_UPDATE" => st.note_guild(d),
             "GUILD_DELETE" => { if d["unavailable"] != true { if let Some(id) = d.s("id") { st.guilds.remove(id); st.forget_emojis(id) } } }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" if gid.is_none() => if let Some(id) = d.s("id") { st.dms.insert(id.into()); st.with.extend(other(&d)); if d["type"] == 3 { st.groups.insert(id.into(), d.clone()); } },
@@ -1096,7 +1137,8 @@ mod tests {
         app.note_home();
         assert_eq!((now(), app.st().favorite), (is("", "", false), false));
     }
-    fn quiet() -> Settings { Settings { plugins: crate::settings::Plugins { keep_current_channel: false, ..Default::default() }, ..Default::default() } }
+    /// With what's off by default on, so that it's tested.
+    fn quiet() -> Settings { Settings { plugins_may_ask: true, plugins: crate::settings::Plugins { keep_current_channel: false, fake_nitro: true, ..Default::default() }, ..Default::default() } }
     /// The client loads messages, then the mouse rests on one. Notes what's asked in Discord's name.
     #[tokio::test]
     async fn nothing_is_looked_up_before_the_mouse_rests_on_it() {
@@ -1198,6 +1240,25 @@ mod tests {
         assert!(app.clicked_voice(3, double) == Some("You cannot join the user's Voice Channel") && joining().is_none());
     }
     #[tokio::test]
+    async fn plugins_ask_nothing_unless_they_may() {
+        let app = App::new(Settings { plugins: crate::settings::Plugins { who_reacted: true, valid_user: true, valid_reply: true, member_count: true, keep_current_channel: false, ..Default::default() }, ..Default::default() }).unwrap();
+        assert!(!app.may_ask());
+        app.st().me = "1".into();
+        let seen: Arc<Mutex<Vec<String>>> = Default::default();
+        let log = seen.clone();
+        *app.discord.lock().unwrap() = Some(Box::new(move |how, at| { log.lock().unwrap().push(format!("{how} {at}")); (200, json!([])) }));
+        let mut m = json!({ "id": "5", "channel_id": "9", "type": 19, "content": "<@77>", "author": { "id": "2", "username": "bob" }, "mentions": [], "message_reference": { "message_id": "4", "channel_id": "9" } });
+        dispatch(&app, &app.s(), json!({ "op": 0, "t": "MESSAGE_CREATE", "d": m.take() }));
+        app.rest_on("9", "5");
+        app.meet(&["Nuckyz", "Cynosphere"], true, || {});
+        assert!(app.ask("/users/5").await.is_none() && app.members("3", vec!["5".into()]).await.is_empty());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(seen.lock().unwrap().is_empty(), "{:?}", seen.lock().unwrap());
+        // What's clicked still works.
+        app.clicked("DELETE", "/channels/9/messages/5", "").await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["DELETE /channels/9/messages/5"]);
+    }
+    #[tokio::test]
     async fn requests_stay_the_clients_own() {
         use link::Side;
         let app = App::new(quiet()).unwrap();
@@ -1229,6 +1290,20 @@ mod tests {
         app.st().hidden.insert("7".into());
         assert!(matches!(ask("GET", "/channels/7/messages?limit=50", Value::Null).await, Reply::Local(200, b) if b.starts_with(b"[")));
         assert!(matches!(ask("POST", "/channels/7/typing", Value::Null).await, Reply::Local(204, _)));
+        // Nor does anything about a channel this account can't see, with the plugin or without. Before the login it goes by the last time.
+        app.st().early.insert("8".into());
+        for on in [false, true] {
+            app.settings.write().unwrap().plugins.show_hidden_channels = on;
+            for c in ["7", "8"] {
+                for p in ["messages?limit=50", "messages/pins", "threads/archived/public", "users/7/x"] { assert!(matches!(ask("GET", &format!("/channels/{c}/{p}"), Value::Null).await, Reply::Local(200, b) if b == b"[]"), "{c} {p}") }
+                for (m, p) in [("POST", "typing"), ("POST", "messages/5/ack"), ("PUT", "messages/5/reactions/a/@me")] { assert!(matches!(ask(m, &format!("/channels/{c}/{p}"), json!({})).await, Reply::Local(204, _)), "{c} {p}") }
+                let l = app.outgoing(json!({ "op": 37, "d": { "subscriptions": { "3": { "typing": true, "channels": { c: [[0, 99]] } } } } }).to_string().as_bytes()).unwrap();
+                assert_eq!(serde_json::from_str::<Value>(&l).unwrap()["d"]["subscriptions"], json!({ "3": { "typing": true } }));
+            }
+            let read = |l: &[&str]| json!({ "read_states": l.iter().map(|c| json!({ "channel_id": c, "message_id": "1", "read_state_type": 0 })).collect::<Vec<_>>() });
+            assert!(matches!(ask("POST", "/read-states/ack-bulk", read(&["6", "7", "8"])).await, Reply::Change(b, _) if serde_json::from_slice::<Value>(&b).unwrap() == read(&["6"])));
+            assert!(same(ask("POST", "/read-states/ack-bulk", read(&["6"])).await));
+        }
         app.st().cache_message(&json!({ "id": "5", "channel_id": "9", "content": "hey", "author": { "id": "2", "username": "bob" } }));
         dispatch(&app, &app.s(), json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": "5", "channel_id": "9" } }));
         assert!(matches!(ask("DELETE", "/channels/9/messages/5", Value::Null).await, Reply::Local(204, _)));
@@ -1350,9 +1425,8 @@ mod tests {
         let chunk = json!({ "op": 0, "s": 6, "t": "GUILD_MEMBERS_CHUNK", "d": { "guild_id": "3", "members": [], "nonce": "77", "chunk_index": 0, "chunk_count": 1 } });
         assert_eq!(app.incoming(chunk.to_string().as_bytes()), None);
         assert_eq!(rx.try_recv().unwrap(), chunk["d"]);
-        // The first login asks for everything, as without a cache.
-        let l = app.outgoing(json!({ "op": 2, "d": { "token": "t", "properties": { "a": 1 }, "client_state": { "guild_versions": { "3": 1 } } } }).to_string().as_bytes()).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&l).unwrap(), json!({ "op": 2, "d": { "token": "t", "properties": { "a": 1 }, "client_state": { "guild_versions": {} } } }));
+        // The login goes out the way Discord wrote it.
+        assert!(app.outgoing(json!({ "op": 2, "d": { "token": "t", "properties": { "a": 1 }, "client_state": { "guild_versions": { "3": 1 } } } }).to_string().as_bytes()).is_none());
     }
     #[tokio::test]
     async fn an_account_without_nitro_looks_like_it_has_it() {
@@ -1381,7 +1455,8 @@ mod tests {
     }
     #[tokio::test]
     async fn ready_and_delete_flow() {
-        let app = App::new(Settings { plugins: crate::settings::Plugins { experiments: true, keep_current_channel: false, ..Default::default() }, ..Default::default() }).unwrap();
+        use link::Side;
+        let app = App::new(Settings { plugins: crate::settings::Plugins { fake_nitro: true, experiments: true, keep_current_channel: false, ..Default::default() }, ..Default::default() }).unwrap();
         let s = app.s();
         let r = dispatch(&app, &s, json!({ "op": 0, "s": 1, "t": "READY", "d": { "user": { "id": "1", "username": "me", "premium_type": 0, "flags": 0 }, "users": [{ "id": "2", "username": "bob" }], "resume_gateway_url": "wss://x.discord.gg", "guilds": [{ "id": "175928847299117063", "roles": [], "channels": [], "properties": { "owner_id": "2" }, "member_count": 3 }], "merged_members": [[{ "user_id": "1", "roles": ["8"] }, { "user_id": "2", "nick": "B" }]] } }));
         let d = &r[0]["d"];
@@ -1415,9 +1490,18 @@ mod tests {
             assert_eq!([10u64, 26].map(|i| too_big(&json!({ "files": [{ "id": "0", "file_size": i << 20 }] }), "3", &s, &st)), [false, true]);
         }
         // A server Discord sends only the changes of is whole again for the plugins and the client.
-        crate::servers::lock(&app.servers).arrived(&mut json!({ "id": "50", "version": 1, "data_mode": "full", "properties": { "name": "S" }, "roles": [{ "id": "50" }], "channels": [{ "id": "51", "name": "a", "type": 0 }], "threads": [] }));
+        crate::servers::lock(&app.servers).arrived(&mut json!({ "id": "50", "version": 1, "data_mode": "full", "properties": { "name": "S" }, "roles": [{ "id": "50", "permissions": "1024" }], "channels": [{ "id": "51", "name": "a", "type": 0 }], "threads": [] }));
+        let login = |v: Value| assert!(app.outgoing(json!({ "op": 2, "d": { "token": "t", "client_state": { "guild_versions": v } } }).to_string().as_bytes()).is_none());
+        login(json!({ "50": 1 }));
         let r = dispatch(&app, &s, json!({ "op": 0, "t": "GUILD_CREATE", "d": { "id": "50", "version": 2, "data_mode": "partial", "threads": [], "partial_updates": { "channels": [{ "id": "52", "name": "b", "type": 0 }] } } }));
         assert_eq!((&r[0]["d"]["data_mode"], r[0]["d"]["channels"].as_array().unwrap().len(), app.st().guilds["50"].channels.len()), (&json!("full"), 2, 2));
+        // One the client has a newer version of stays as it came, and it's told what the plugins do with its hidden channels.
+        login(json!({ "50": 9 }));
+        let secret = json!({ "id": "53", "name": "c", "type": 0, "permission_overwrites": [{ "id": "50", "type": 0, "allow": "0", "deny": "1024" }] });
+        let part = json!({ "id": "50", "version": 10, "data_mode": "partial", "threads": [], "partial_updates": { "channels": [secret] } });
+        let r = dispatch(&app, &s, json!({ "op": 0, "t": "GUILD_CREATE", "d": part }));
+        assert_eq!((&r[0]["d"], r[1..].iter().map(|e| format!("{} {}", e["t"].as_str().unwrap(), e["d"]["id"].as_str().unwrap())).collect::<Vec<_>>()), (&part, vec!["CHANNEL_UPDATE 53".to_string()]));
+        assert!(app.st().hidden.contains("53") && app.st().guilds["50"].channels.len() == 3);
         // Discord names what still exists in a server.
         dispatch(&app, &s, json!({ "op": 0, "t": "DELETED_ENTITY_IDS", "d": { "guild_id": "50", "channels": ["52"], "roles": null } }));
         assert!(app.st().guilds["50"].channels.keys().eq(["52"]) && app.st().guilds["50"].roles.contains_key("50"));

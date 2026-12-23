@@ -515,7 +515,8 @@ unsafe fn own_requests(r: &'static Room, cx: usize) {
         let mut n = r.wants_taken.load(Relaxed);
         // Those cutecord gave up on.
         while r.wants.load(Acquire) != n && r.want[n % FEW][0].load(Relaxed) == 0 { n += 1; r.wants_taken.store(n, Release) }
-        if s.stage.load(Relaxed) == 0 && r.wants.load(Acquire) != n && !r.off() && r.epoch.load(Relaxed) != 0 && r.patterns[(r.want[n % FEW][5].load(Relaxed) != 0) as usize].of.load(Acquire) == r.epoch.load(Acquire) && s.take() {
+        // Not before the session runs: until then it may still be about another account.
+        if s.stage.load(Relaxed) == 0 && r.hold.load(SeqCst) == 0 && r.wants.load(Acquire) != n && !r.off() && r.epoch.load(Relaxed) != 0 && r.patterns[(r.want[n % FEW][5].load(Relaxed) != 0) as usize].of.load(Acquire) == r.epoch.load(Acquire) && s.take() {
             let [id, method, at, len, body, size] = &r.want[n % FEW];
             let x = &r.patterns[(size.load(Relaxed) != 0) as usize];
             lock(&x.lock);

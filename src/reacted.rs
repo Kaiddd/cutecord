@@ -302,6 +302,7 @@ fn ask(app: &Arc<App>, k: u64, slot: usize) {
 
 /// Puts a reaction in front of those to look up, unless it's not to be shown.
 fn want(app: &Arc<App>, k: u64) {
+    if !app.may_ask() { return }
     let mut s = app.reacted.lock().unwrap();
     let Some(r) = s.reactions.get(&k).filter(|r| !r.asked) else { return };
     if !allowed(app, r) { return }
@@ -523,7 +524,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_reaction_is_looked_up_once() {
-        let app = App::new(crate::settings::Settings { plugins: crate::settings::Plugins { who_reacted: true, ..Default::default() }, ..Default::default() }).unwrap();
+        let app = App::new(crate::settings::Settings { plugins_may_ask: true, plugins: crate::settings::Plugins { who_reacted: true, ..Default::default() }, ..Default::default() }).unwrap();
         app.st().me = "1".into();
         let asked: Arc<Mutex<Vec<String>>> = Default::default();
         let log = asked.clone();

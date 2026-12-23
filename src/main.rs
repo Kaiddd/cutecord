@@ -265,6 +265,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
     last(&mut args);
     loop {
         let before = win::processes_under(&root);
+        if before.is_empty() { servers::fresh(&root.join("phoenix").join("store"), &settings::dir()) }
         let (p, exe) = match launch::via_launcher(&root, &install::launcher(&root)?, &args) {
             Ok(launch::Launched::Client(p, exe)) => (p, exe),
             Ok(launch::Launched::Other) => return Ok(()),
@@ -331,6 +332,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             *app.phones.lock().unwrap() = launch::Live::new(std::mem::take(&mut f.phones), s.colored_phones());
             let room = f.room.as_ref().map(|r| (r, pop::room(tools::most(&s))));
             *app.icons.lock().unwrap() = launch::begin(&p, &f.patches, f.section.as_ref(), room, f.cave.as_ref())?;
+            app.first_icons(&s);
             app.raw_button(&s, p.pid);
             *app.cards.lock().unwrap() = launch::Live::new(f.cave.as_ref().filter(|_| app.icons.lock().unwrap().is_some()).map(|c| c.cards()).unwrap_or_default(), false);
             Ok(f)
@@ -345,15 +347,17 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         if let Some((dll, x)) = f.media { launch::patch_module(p.pid, dll, x) }
         if let Some(l) = app.link() { let a = Arc::clone(&app); std::thread::spawn(move || l.serve(&a, &a.rt)); }
         ui::start(app.clone(), p.pid);
-        let mut again = false;
+        let (mut again, mut looked) = (false, std::time::Instant::now());
         let code = loop {
             if let Some(c) = p.ended() { break c }
             if servers::lock(&app.servers).due() { servers::Servers::save(&app.servers, &settings::dir()) }
+            if looked.elapsed() > Duration::from_secs(5) { looked = std::time::Instant::now(); app.keep_icons() }
             if app.restart.swap(false, Ordering::Relaxed) { p.kill(); again = true; break 0 }
             std::thread::sleep(Duration::from_millis(200));
         };
         app.pid.store(0, Ordering::Relaxed);
         app.connect(None);
+        app.keep_icons();
         servers::Servers::save(&app.servers, &settings::dir());
         *app.icons.lock().unwrap() = None;
         install::settle(&root);

@@ -150,5 +150,10 @@ pub fn uninstall(root: &Path) -> Result<()> {
     clean(root);
     if exe.exists() { let old = exe.with_extension("old0000000000"); let _ = std::fs::remove_file(&old); std::fs::rename(&exe, &old)?; let _ = std::fs::remove_file(old); }
     println!("Uninstalled. Discord has its own launcher back.");
+    // Its cache still has what the plugins made of the servers.
+    let store = root.join("phoenix").join("store");
+    if !crate::win::processes_under(root).is_empty() || !crate::servers::forget(&store, &crate::settings::dir()) {
+        println!("Discord is open. Quit it from the tray, then run this again or delete {}, so that nothing of cutecord's stays in Discord's cache.", store.display())
+    }
     Ok(())
 }

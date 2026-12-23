@@ -1,7 +1,7 @@
 //! ShowHiddenChannels, MemberCount, TypingIndicator, ShowHiddenThings.
 use crate::{cave::{self, Icon, Typing}, settings::Settings, state::*};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 const HISTORY: u64 = 1 << 16;
 /// Discord withholds the name of a channel with this flag, and may make up the rest.
@@ -41,10 +41,25 @@ pub fn recheck_hidden(s: &Settings, st: &mut State) -> Vec<Value> {
 pub fn icons(id: &str, s: &Settings, st: &State) -> Vec<Icon> {
     let forum = || st.listed.contains(id) && matches!(st.channel_guild.get(id).and_then(|g| st.guilds.get(g)?.channels.get(id)?["type"].as_u64()), Some(14..=16));
     let closed = (s.plugins.show_hidden_channels && (closed(id, st) || forum())).then_some(cave::OPENS_PAGE);
-    if !st.listed.contains(id) { return closed.into_iter().collect() }
+    look(st.listed.contains(id), closed, s)
+}
+fn look(listed: bool, closed: Option<Icon>, s: &Settings) -> Vec<Icon> {
+    if !listed { return closed.into_iter().collect() }
     let icon = if s.show_mode == "eye" { Icon { name: "EyeSlash", places: cave::END | cave::MUTED, size: 20, color: cave::PLAIN } }
         else { Icon { name: "Lock", places: cave::CHANNEL, size: 20, color: cave::PLAIN } };
     [icon, closed.unwrap_or(cave::BARE_PAGE)].into()
+}
+
+/// Discord draws the last server before it logs in, from what it has stored. So this is for the next start: every channel that looks
+/// different or opens a page, with whether it's a hidden one in the list and whether its row opens the page.
+pub fn rows(s: &Settings, st: &State) -> String {
+    let all: std::collections::BTreeSet<&String> = st.listed.iter().chain(&st.closed).collect();
+    all.into_iter().map(|id| format!("{id} {} {}\n", st.listed.contains(id) as u8, icons(id, s, st).contains(&cave::OPENS_PAGE) as u8)).collect()
+}
+/// The icons of those until the login says what's so now.
+pub fn first(rows: &str, s: &Settings) -> Vec<(String, Vec<Icon>)> {
+    let on = s.plugins.show_hidden_channels;
+    rows.lines().filter_map(|l| { let mut l = l.split(' '); let (id, listed, opens) = (l.next()?, l.next()? == "1", l.next()? == "1"); id.parse::<u64>().ok()?; Some((id.into(), if on { look(listed, opens.then_some(cave::OPENS_PAGE), s) } else { vec![] })) }).collect()
 }
 
 /// Whether it's a voice channel that shows a page instead of being joined: a hidden one, or one that can be seen but not joined, unless this account is in it.
@@ -148,6 +163,12 @@ pub fn typing_start(d: &Value, st: &mut State) {
 }
 
 pub fn typing_stop(channel: &str, user: &str, st: &mut State) { if let Some(t) = st.typing.get_mut(channel) { t.retain(|t| t.id != user) } }
+
+/// Events for a server that Discord gets the way it came: its hidden channels, and those that `were`, as they should look now.
+pub fn again(guild_id: &str, were: &HashSet<String>, s: &Settings, st: &mut State) -> Vec<Value> {
+    let l: Vec<String> = st.guilds.get(guild_id).into_iter().flat_map(|g| &g.channels).filter(|(i, c)| c["type"] == 4 || st.hidden.contains(*i) || were.contains(*i)).map(|(i, _)| i.clone()).collect();
+    l.iter().filter_map(|c| channel_event(c, s, st)).collect()
+}
 
 /// Which channels a server's notification settings mute.
 pub fn note_muted(e: &Value, st: &mut State) {
@@ -283,49 +304,19 @@ pub fn member(id: &str, channel: &str, st: &State, cdn: &str) -> (String, String
     (name.unwrap_or_else(|| "Unknown user".into()), crate::server::face(cdn, g, id, st.member_avatars.get(&k).map(String::as_str), u.and_then(|u| u.avatar.as_deref())))
 }
 
-/// The messages of a channel with a lock screen: one with everything on the lock screen, and what else Discord told about it.
-/// `ui.rs` puts the lock screen itself over it.
-pub fn local_history(channel: &str, s: &Settings, st: &mut State) -> Option<Value> {
-    let p = page(channel, s, st, |secs| format!("<t:{secs}:D>"))?;
-    let c = st.guilds.get(st.channel_guild.get(channel)?)?.channels.get(channel)?;
-    let whole = |name: &str, value: String| json!({ "name": name, "value": value, "inline": false });
-    let mut f = vec![];
-    if let Some(u) = &p.connected {
-        f.push(if u.is_empty() { whole("Connected", "Nobody is connected right now.".into()) } else { whole(&format!("Connected - {}", u.len()), u.iter().take(40).map(|u| format!("<@{u}>")).collect::<Vec<_>>().join(" ")) });
-    }
-    f.extend(p.details.into_iter().map(|(name, value)| field(name, value)));
-    if !obfuscated(c) {
-        if let Some(l) = c.s("last_message_id") { f.push(field(if matches!(c["type"].as_u64(), Some(15 | 16)) { "Last post" } else { "Last message" }, format!("<t:{}:R>", snowflake_secs(l)))) }
-        if let Some(p) = c.s("last_pin_timestamp") { f.push(field("Last pin", p.get(..10).unwrap_or(p).into())) }
-        let allowed: Vec<String> = c.list("permission_overwrites").iter().filter(|o| bits(o.get("allow")) & VIEW_CHANNEL != 0)
-            .filter_map(|o| Some(if bits(o.get("type")) == 1 { format!("<@{}>", o.s("id")?) } else { format!("<@&{}>", o.s("id")?) })).take(40).collect();
-        f.push(whole("Who can see it", if allowed.is_empty() { "Only admins".into() } else { allowed.join(" ") }));
-    }
-    let mut about = vec![p.topic.unwrap_or_default(), p.about, p.tags.iter().map(|t| format!("`{t}`")).collect::<Vec<_>>().join(" ")];
-    about.retain(|t| !t.is_empty());
-    let m = local_message(channel, "", json!({ "flags": 0, "embeds": [{ "type": "rich", "title": format!("\u{1f512} {}", p.title), "description": about.join("\n\n"), "color": 0xf5a9b8, "fields": f }] }));
-    let m = backdate(m, channel);
-    st.local.insert(m.s("id")?.into(), channel.into());
-    Some(json!([m]))
-}
-
-/// As old as its channel, so it never makes the channel look unread.
-fn backdate(mut m: Value, channel: &str) -> Value {
-    m["id"] = (channel.parse::<u64>().unwrap_or(0) + 1).to_string().into();
-    m["timestamp"] = iso_from_secs(snowflake_secs(channel)).into();
-    m
-}
-
-fn field(name: &str, value: String) -> Value { json!({ "name": name, "value": value, "inline": true }) }
-
 /// Lazy-load requests must not name channels Discord knows the account can't open.
 pub fn strip_hidden(d: &mut Value, st: &State) {
-    let drop = |id: &str| st.hidden.contains(id);
+    let drop = |id: &str| st.unseen(&[id]);
     match d {
-        Value::Object(o) => for (k, v) in o.iter_mut() {
-            if k == "channels" { if let Some(c) = v.as_object_mut() { c.retain(|id, _| !drop(id)); continue } }
+        Value::Object(o) => {
+            let mut none = false;
+            for (k, v) in o.iter_mut() {
+            if k == "channels" { if let Some(c) = v.as_object_mut() { let had = c.len(); c.retain(|id, _| !drop(id)); none = had > 0 && c.is_empty(); continue } }
             strip_hidden(v, st);
-        },
+            }
+            // Discord's client doesn't ask about no channels at all.
+            if none { o.remove("channels"); }
+        }
         Value::Array(a) => { a.retain(|v| !v.as_str().is_some_and(drop)); a.iter_mut().for_each(|v| strip_hidden(v, st)) }
         _ => {}
     }
@@ -384,9 +375,7 @@ mod tests {
         // What the client computes from the result: visible, but read-only.
         let p = st.guilds[G].permissions(G, "5", &c[1]);
         assert!(p & VIEW_CHANNEL != 0 && p & (1 << 11) == 0 && c[1]["last_message_id"].is_null());
-        let m = local_history("175928847299117200", &s, &mut st).unwrap();
-        assert!(m[0]["embeds"][0]["fields"].to_string().contains("<@&2>"));
-        assert!(local_history("175928847299117100", &s, &mut st).is_none());
+        assert!(page("175928847299117200", &s, &st, |_| String::new()).is_some() && page("175928847299117100", &s, &st, |_| String::new()).is_none());
     }
     #[test]
     fn a_hidden_channel_asks_for_no_age_and_has_no_mentions() {
@@ -408,22 +397,21 @@ mod tests {
         let mut show = |c: Value| {
             st.guilds.get_mut(G).unwrap().channels.insert("175928847299117200".into(), c);
             st.hidden.insert("175928847299117200".into());
-            let e = local_history("175928847299117200", &s, &mut st).unwrap()[0]["embeds"][0].take();
-            let f = e["fields"].as_array().unwrap().iter().map(|f| format!("{}: {}", f["name"].as_str().unwrap(), f["value"].as_str().unwrap())).collect::<Vec<_>>().join("\n");
-            (e["title"].as_str().unwrap().to_string(), e["description"].as_str().unwrap().to_string(), f)
+            let p = page("175928847299117200", &s, &st, |_| String::new()).unwrap();
+            (p.title, [p.topic.unwrap_or_default(), p.about, p.tags.join(" ")].join("|"), p.details.iter().map(|(n, v)| format!("{n}: {v}")).collect::<Vec<_>>().join("\n"))
         };
         let (t, d, f) = show(json!({ "type": 0, "name": "staff", "topic": "t", "nsfw": true, "parent_id": "175928847299117400", "rate_limit_per_user": 5400, "permission_overwrites": [] }));
-        assert_eq!((&*t, &*d), ("\u{1f512} staff", "t\n\nYou don't have access to this text channel.\n\n`Age-restricted`"));
-        for l in ["Category: cat", "Slowmode: 1 hour and 30 minutes", "Hides inactive threads after: 3 days", "Who can see it: Only admins"] { assert!(f.contains(l), "{f}") }
+        assert_eq!((&*t, &*d), ("staff", "t|You don't have access to this text channel.|Age-restricted"));
+        for l in ["Category: cat", "Slowmode: 1 hour and 30 minutes", "Hides inactive threads after: 3 days"] { assert!(f.contains(l), "{f}") }
         let (_, d, f) = show(json!({ "type": 2, "name": "v", "bitrate": 64000, "user_limit": 5, "rtc_region": null }));
-        assert_eq!(d, "You don't have access to this voice channel.");
-        for l in ["Connected: Nobody is connected right now.", "Category: None", "Slowmode: Off", "Bitrate: 64 kbps", "User limit: 5 users", "Video quality: Auto", "Region: Automatic"] { assert!(f.contains(l), "{f}") }
+        assert_eq!(d, "|You don't have access to this voice channel.|");
+        for l in ["Category: None", "Slowmode: Off", "Bitrate: 64 kbps", "User limit: 5 users", "Video quality: Auto", "Region: Automatic"] { assert!(f.contains(l), "{f}") }
         let (_, d, f) = show(json!({ "type": 15, "name": "f", "flags": 16, "default_forum_layout": 2, "default_sort_order": 1, "default_auto_archive_duration": 10080 }));
-        assert!(d.ends_with("`Posts require a tag`"));
+        assert!(d.ends_with("|Posts require a tag"));
         for l in ["Post slowmode: Off", "Slowmode in posts: Off", "Hides inactive posts after: 1 week", "Default layout: Gallery", "Default sort order: Creation date"] { assert!(f.contains(l), "{f}") }
         // Discord keeps this one's name to itself.
         let (t, d, f) = show(json!({ "type": 0, "name": "___", "flags": 1 << 17, "topic": "x" }));
-        assert!(t.ends_with("Hidden text channel") && d.starts_with("You don't have access, so") && f.lines().count() == 2);
+        assert!(t == "Hidden text channel" && d.starts_with("|You don't have access, so") && f.lines().count() == 2);
         assert_eq!(lasting(8 * 86400 + 61), "1 week, 1 day, 1 minute and 1 second");
     }
     #[test]
@@ -438,8 +426,6 @@ mod tests {
         with(&mut st, 2, 1 << 20);
         assert_eq!(about(&s, &st).unwrap(), "You don't have permission to connect to this voice channel.");
         assert_eq!(icons(v, &s, &st), [cave::OPENS_PAGE]);
-        // Discord isn't asked for messages it wouldn't give.
-        assert!(local_history(v, &s, &mut st).unwrap()[0]["embeds"][0]["description"].as_str().unwrap().starts_with("You don't have permission to connect"));
         with(&mut st, 13, 1 << 20);
         assert_eq!(about(&s, &st).unwrap(), "You don't have permission to connect to this stage channel.");
         // Somebody moved this account into it.
@@ -508,7 +494,7 @@ mod tests {
         for c in &g["channels"].as_array().unwrap()[..3] { assert!(sees(c, &st) && c["name"] == "No Access" && c["flags"] == 16, "{c}") }
         // A category without any channel stays away, and none of them has a channel's lock.
         assert!(!sees(&g["channels"][3], &st) && st.listed.len() == 2 && !st.hidden.contains(cat));
-        assert!(local_history(text, &s, &mut st).unwrap()[0]["embeds"][0]["title"].as_str().unwrap().ends_with("Hidden text channel"));
+        assert_eq!(page(text, &s, &st, |_| String::new()).unwrap().title, "Hidden text channel");
         // With the last channel the category goes, and it comes back with the first.
         s.channel_filter = "voice_with_users".into();
         let e = recheck_hidden(&s, &mut st);

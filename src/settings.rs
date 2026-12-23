@@ -28,7 +28,7 @@ plugins! {
     disable_hardware_acceleration "DisableHardwareAcceleration" ["Client"] false restart "Decode videos and screenshares on the CPU. Discord removed this setting in its native client.";
     edit_messages "EditMessages" ["Chat", "Fun"] true "Edit what other people's messages say, only on your screen. Right-click a message to do it. Gone when Discord restarts.";
     experiments "Experiments" ["Developers", "Utility"] true restart "Enable Access to Experiments & other dev-only features in Discord!";
-    fake_nitro "FakeNitro" ["Emotes", "Appearance", "Customisation", "Chat"] true "Allows you to send fake emojis/stickers, use nitro themes, and stream in nitro quality";
+    fake_nitro "FakeNitro" ["Emotes", "Appearance", "Customisation", "Chat"] false "Allows you to send fake emojis/stickers, use nitro themes, and stream in nitro quality";
     favorite_emoji_first "FavoriteEmojiFirst" ["Emotes", "Customisation"] true restart "Puts your favorite emoji first in the emoji autocomplete.";
     fix_images_quality "FixImagesQuality" ["Media", "Appearance"] true "Improves quality of images by loading them at their original resolution";
     force_owner_crown "ForceOwnerCrown" ["Roles", "Appearance", "Servers"] true restart "Force the owner crown next to usernames even if the server is large.";
@@ -284,6 +284,8 @@ pub struct Settings {
     pub disable_analytics: bool,
     /// On in Vencord. Off here until somebody asks for it, since it sends something again.
     pub allow_badge_tracking: bool,
+    /// Whether plugins may ask Discord for something by themselves. Vencord's do. Off here: all that comes from this account is what Discord does itself.
+    pub plugins_may_ask: bool,
     pub free_will_lockout: bool,
     pub free_will_onboarding: bool,
     pub volume_multiplier: f32,
@@ -307,7 +309,7 @@ impl Default for Settings {
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
             fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_stream_quality: true, fake_nitro_no_embed_check: false, request_dates: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
-            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, inverse_shift_reply: false, fake_nitro_emoji_size: 48, text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }], raw_click: "Left".into(), raw_message_menu: false, raw_button: true, history_button: true, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, who_reacted_clickable: true, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_event_quotes: true, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], loading_delimiter: "|".into(), disable_analytics: true, allow_badge_tracking: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., gradient: None, boosted_volumes: Default::default(),
+            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, inverse_shift_reply: false, fake_nitro_emoji_size: 48, text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }], raw_click: "Left".into(), raw_message_menu: false, raw_button: true, history_button: true, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, who_reacted_clickable: true, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_event_quotes: true, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], loading_delimiter: "|".into(), disable_analytics: true, allow_badge_tracking: false, plugins_may_ask: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., gradient: None, boosted_volumes: Default::default(),
         }
     }
 }

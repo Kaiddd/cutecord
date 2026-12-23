@@ -213,7 +213,7 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
         Target::Message { id, .. } => {
             let Some(m) = st.messages.get(id).map(|c| &c.msg) else { return vec![] };
             vec![(p.copy_file_contents && text_file(m).is_some(), Do::CopyFile), (p.voice_download && app.voice.load(Ordering::Relaxed) == 0 && voice_file(m).is_some(), Do::SaveVoice),
-                (p.view_raw && (s.raw_message_menu || !crate::rawbar::shown(app)), Do::Raw), (p.edit_messages && m["author"].s("id") != Some(&st.me) && !st.local.contains_key(id), Do::Edit),
+                (p.view_raw && (s.raw_message_menu || !crate::rawbar::shown(app)), Do::Raw), (p.edit_messages && m["author"].s("id") != Some(&st.me), Do::Edit),
                 (st.red && s.red_deletes() && st.deleted.contains_key(id), Do::Highlight), (st.edits.contains_key(id), Do::History), (st.has_history(id), Do::Forget)]
         }
         Target::User(id) | Target::Member(_, id) => {
