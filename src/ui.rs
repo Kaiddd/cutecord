@@ -124,22 +124,31 @@ impl Tree {
         }
     }
     fn menu(&self) -> Option<RECT> { unsafe { self.root.FindFirst(TreeScope_Descendants, &self.of(UIA_MenuControlTypeId)?).ok()?.CurrentBoundingRectangle().ok() } }
-    /// The channel on screen, one of its messages, and the largest thing around that which starts right under the channel's header.
-    fn chat(&self) -> Option<(String, IUIAutomationElement, IUIAutomationElement)> {
+    /// The text field of the chat on screen or one of its messages, the largest thing around that which starts right under the channel's
+    /// header, and the channel, if a message says which.
+    fn chat(&self) -> Option<(Option<String>, IUIAutomationElement, IUIAutomationElement)> {
         unsafe {
             let c = self.uia.CreateCacheRequest().ok()?;
             c.AddProperty(UIA_AutomationIdPropertyId).ok()?;
             let all = self.root.FindAllBuildCache(TreeScope_Descendants, &self.uia.CreateTrueCondition().ok()?, &c).ok()?;
-            let (ch, msg) = (0..all.Length().ok()?).find_map(|i| { let e = all.GetElement(i).ok()?; let (c, m) = { let id = e.CachedAutomationId().ok()?.to_string(); let (c, m) = id.strip_prefix("chat-messages-")?.split_once('-')?; (c.to_string(), m.to_string()) }; (c.parse::<u64>().is_ok() && m.parse::<u64>().is_ok()).then_some((c, e)) })?;
+            let (mut ch, mut at) = (None, None);
+            for e in (0..all.Length().ok()?).filter_map(|i| all.GetElement(i).ok()) {
+                let id = e.CachedAutomationId().ok()?.to_string();
+                let of = id.strip_prefix("chat-messages-").and_then(|x| x.split_once('-')).filter(|(c, m)| c.parse::<u64>().is_ok() && m.parse::<u64>().is_ok()).map(|x| x.0.to_string());
+                // Lists of posts have no messages, and announcements no text field.
+                if at.is_none() && (of.is_some() || id == "chat-composer") { at = Some(e) }
+                if of.is_some() { ch = of; break }
+            }
+            let at = at?;
             let walk = self.uia.ControlViewWalker().ok()?;
             let (area, k) = (pop::area(self.hwnd), GetDpiForWindow(self.hwnd) as i32);
-            let (mut e, mut best) = (msg.clone(), None);
+            let (mut e, mut best) = (at.clone(), None);
             for _ in 0..24 {
                 let Ok(up) = walk.GetParentElement(&e) else { break };
                 if under_header(up.CurrentBoundingRectangle().ok()?, area, k) { best = Some(up.clone()) }
                 e = up;
             }
-            Some((ch, msg, best?))
+            Some((ch, at, best?))
         }
     }
     /// Where Discord shows something on top. None if it covers everything.
@@ -153,6 +162,11 @@ impl Tree {
             let a = pop::area(self.hwnd);
             (!r.iter().any(|r| (r.right - r.left) * 10 > (a.right - a.left) * 9 && (r.bottom - r.top) * 10 > (a.bottom - a.top) * 9)).then_some(r)
         }
+    }
+    /// Something of Discord's is open on top that hides everything else from the tree. A tooltip doesn't.
+    fn hides(&self) -> bool {
+        self.by_id("search-popout").is_some() || [UIA_WindowControlTypeId, UIA_MenuControlTypeId].into_iter()
+            .any(|t| self.of(t).is_some_and(|c| unsafe { self.root.FindFirst(TreeScope_Descendants, &c).is_ok() }))
     }
     /// Which of our pages is open, and where its content goes.
     fn page(&self, title: IUIAutomationElement) -> Option<(usize, RECT)> {
@@ -318,7 +332,10 @@ impl Timer {
 /// ShowHiddenChannels: Vencord's lock screen, over the chat of a channel this account can't open or join, its message box and the member list.
 /// Whatever isn't found where it should be leaves the message with the same text that's underneath.
 #[derive(Default)]
-struct Locked { channel: String, found: Option<(IUIAutomationElement, IUIAutomationElement)>, sent: Option<pop::Lock>, ground: u32, next: Option<Instant>, look: Option<Instant> }
+struct Locked { channel: String, /// What's in Discord's header, if that's known.
+    header: Option<u64>, /// When that last changed.
+    since: Option<Instant>, found: Option<(IUIAutomationElement, IUIAutomationElement)>, sent: Option<pop::Lock>, /// The chat's colour, and that of the header above it.
+    ground: [u32; 2], next: Option<Instant>, look: Option<Instant> }
 impl Locked {
     fn check(&mut self, app: &Arc<App>, hwnd: HWND, tree: impl Fn() -> Option<Tree>, covered: bool, clicked: bool) {
         let on = !covered && app.s().plugins.show_hidden_channels && { let st = app.st(); !st.listed.is_empty() || !st.closed.is_empty() };
@@ -329,24 +346,52 @@ impl Locked {
         pop::send(app, match &want { Some(l) => Show::Lock(l.clone()), None => Show::NoLock });
         self.sent = want;
     }
-    fn want(&mut self, app: &Arc<App>, hwnd: HWND, tree: impl Fn() -> Option<Tree>, clicked: bool) -> Option<pop::Lock> {
+    /// Where the page goes, and what's on top of it. With a menu open that's all that is known (`Err`).
+    fn find(&mut self, tree: impl Fn() -> Option<Tree>, clicked: bool) -> Option<std::result::Result<(RECT, Vec<RECT>), Vec<RECT>>> {
         let rect = |e: &IUIAutomationElement| unsafe { e.CurrentBoundingRectangle() }.ok().filter(|r| r.right > r.left && r.bottom > r.top);
         let open = |f: &(IUIAutomationElement, IUIAutomationElement)| { rect(&f.0)?; rect(&f.1) };
         let mut at = self.found.as_ref().and_then(open);
-        // Looking around costs more, so without a click it only happens now and then.
-        if self.sent.is_none() && !clicked && self.look.is_some_and(|l| Instant::now() < l) { return None }
+        // Looking around costs more, so without a click or another channel it only happens now and then.
+        let new = self.since.is_some_and(|s| s.elapsed() < Duration::from_millis(2500));
+        if self.sent.is_none() && !clicked && !new && self.look.is_some_and(|l| Instant::now() < l) { return None }
         self.look = Some(Instant::now() + Duration::from_millis(1500));
         let t = tree()?;
         let holes = t.on_top()?;
         if at.is_none() {
             match t.chat() {
-                Some((c, msg, around)) => { self.channel = c; self.found = Some((msg, around)); at = self.found.as_ref().and_then(open) }
+                Some((c, msg, around)) => { if self.header.is_none() { self.channel = c? } self.found = Some((msg, around)); at = self.found.as_ref().and_then(open) }
                 // A menu hides everything else from the tree, but not from the screen.
-                None if !holes.is_empty() => return self.sent.clone().map(|l| pop::Lock { holes, ..l }),
+                None if !holes.is_empty() && t.hides() => return Some(Err(holes)),
+                // The next channel's chat isn't there right away.
+                None if self.sent.is_some() && self.since.is_some_and(|s| s.elapsed() < Duration::from_millis(700)) => return Some(Err(holes)),
                 None => return None,
             }
         }
-        let (at, area) = (at?, pop::area(hwnd));
+        Some(Ok((at?, holes)))
+    }
+    /// How much darker Discord's header is than it was, if that can be told: behind its own windows everything is.
+    fn dim(&self, hwnd: HWND, at: &RECT, holes: &[RECT]) -> Option<f32> {
+        if holes.is_empty() || self.sent.is_none() { return Some(0.) }
+        let p = (at.left + 4, at.top - 6);
+        if holes.iter().any(|h| h.left <= p.0 && h.right > p.0 && h.top <= p.1 && h.bottom > p.1) { return None }
+        let light = |c: u32| (0..3).map(|i| c >> (i * 8) & 255).sum::<u32>() as f32;
+        let d = 1. - light(pop::pixels(hwnd, [p])?[0]) / light(self.ground[1]).max(1.);
+        Some(if d > 0.1 { (d * 50.).round() / 50. } else { 0. })
+    }
+    fn want(&mut self, app: &Arc<App>, hwnd: HWND, tree: impl Fn() -> Option<Tree>, clicked: bool) -> Option<pop::Lock> {
+        let header = app.header();
+        let other = header != self.header;
+        if other { (self.header, self.look, self.since) = (header, None, Some(Instant::now())) }
+        if let Some(h) = header {
+            self.channel = h.to_string();
+            crate::plugins::channels::page(&self.channel, &app.s(), &app.st(), |_| String::new())?;
+        }
+        let area = pop::area(hwnd);
+        let (at, holes) = match &self.sent {
+            // From one of these pages to the next only what it says is different.
+            Some(l) if other && header.is_some() => (l.at, l.holes.clone()),
+            _ => match self.find(tree, clicked)? { Ok(f) => f, Err(holes) => return self.sent.clone().map(|l| pop::Lock { dim: self.dim(hwnd, &l.at, &holes).unwrap_or(l.dim), holes, ..l }) },
+        };
         let (page, people, topic, emojis) = {
             let (s, st) = (app.s(), app.st());
             let page = crate::plugins::channels::page(&self.channel, &s, &st, crate::server::long_day)?;
@@ -361,12 +406,13 @@ impl Locked {
         };
         if !under_header(at, area, unsafe { GetDpiForWindow(hwnd) } as i32) { return None }
         if self.sent.is_none() {
-            if !holes.is_empty() { return None }
-            self.ground = pop::pixels(hwnd, [(at.left + 4, at.top + 4)])?[0];
+            // Something on top elsewhere, like the tooltip of the server that was clicked, doesn't matter.
+            if holes.iter().any(|h| h.left <= at.left + 4 && h.right > at.left + 4 && h.top <= at.top + 4 && h.bottom > at.top + 4) { return None }
+            self.ground = pop::pixels(hwnd, [(at.left + 4, at.top + 4), (at.left + 4, at.top - 6)])?;
         }
         // Enough to fill a few screens; the rest go without a picture.
         let faces = people.iter().take(100).filter(|p| app.face(&p.1)).count();
-        Some(pop::Lock { faces, at: RECT { right: area.right, bottom: area.bottom, ..at }, page, people, topic, emojis, seen: vec![], holes, bg: self.ground })
+        Some(pop::Lock { faces, at: RECT { right: area.right, bottom: area.bottom, ..at }, page, people, topic, emojis, seen: vec![], dim: self.dim(hwnd, &at, &holes).unwrap_or(self.sent.as_ref().map_or(0., |l| l.dim)), holes, bg: self.ground[0] })
     }
 }
 

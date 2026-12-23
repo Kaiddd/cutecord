@@ -124,6 +124,7 @@ pub const BARE_PAGE: Icon = Icon { name: "Lock", places: 0, size: 0, color: 1 };
 // For the list of friends, in a style: +e28 whether it grows or shrinks, +e30 its size before that, +e38 round corners, +e40 the background, +e70 width and height;
 // in a theme: +e48 a button's background, +e50 the one when its row is pointed at; from rbp in the row's function: +e58 the user's id, +e60 the app.
 // +e68 makes room for one more in a list(list).
+// For the rows of text channels, too: +1100 whether there's a button to invite somebody, and right after that one to edit it (0: not known).
 // For dates of friend requests: +1000 the text's colour in a theme, +1008 its style.
 // For clicks on voice channels that can't be joined: +e78 where a channel's kind is, +e80 a channel that looks like one for text;
 // +dd8 where the row says from rbp that there's no button to open the chat.
@@ -2970,9 +2971,18 @@ cute_cave_text_row:
     mov rax, [rip + D + 0xe0]
     mov [rcx + rax], dx
 2:  test byte ptr [r10 + 2], 8
-    jz 1b
+    jz 5f
     mov rax, [rip + D + 0xe8]
     mov byte ptr [rcx + rax], 1
+    // Hidden ones have a page of their own (8 or 9), and no buttons to invite somebody or to edit them.
+5:  mov al, [r10 + 4]
+    sub al, 8
+    cmp al, 1
+    ja 1b
+    mov rax, [rip + D + 0x1100]
+    test rax, rax
+    jz 1b
+    mov word ptr [rcx + rax], 0
     jmp 1b
 3:  pop rdx
 4:  forward
@@ -3522,6 +3532,11 @@ impl Cave {
         for at in pe.callers(row)? { c.push(call(pe, at, row, With::TextRow, 0)?) }
         for at in inside.iter().filter(|c| c.1 == line) { c.push(call(pe, at.0, line, With::TextLine, 0)?) }
         self.values.extend([(0xd8, id), (0xe0, number), (0xe8, muted)]);
+        // mov al, [rbx + invite]; mov dl, [rbx + edit]; mov [..], al; mov [..], dl; or al, dl. Without it hidden channels only keep their buttons.
+        let buttons = Regex::new(r"(?s-u)\x8a\x83(..\x00\x00)\x8a\x93(..\x00\x00)\x88\x85....\x88\x95....\x08\xd0")?;
+        let (a, b) = pe.function_range(row)?;
+        let v: Vec<[u32; 2]> = buttons.captures_iter(pe.bytes(a, b - a).context("code")?).map(|m| [1, 2].map(|i| u32::from_le_bytes(m[i].try_into().unwrap()))).collect();
+        if let [[invite, edit]] = v[..] { if edit == invite + 1 { self.values.push((0x1100, invite as u64)) } }
         self.calls.extend(c);
         Ok(())
     }
@@ -5137,7 +5152,7 @@ mod tests {
         let (id, other) = (600_000_000_000_000_002, 77);
         let mut channel = [0u64; 0x24];
         channel[0xd8 / 8] = id;
-        let mut h = Here::new(&[(0, cave_test_3), (SPACING, cave_test_4), (DOTS, cave_test_5), (0x918, cave_test_6)], &[(0xd8, 0xd8), (0xe0, 0xfe), (0xe8, 0x104)], &[(With::TextRow, cave_test_row, 0), (With::TextLine, cave_test_2, 0)]);
+        let mut h = Here::new(&[(0, cave_test_3), (SPACING, cave_test_4), (DOTS, cave_test_5), (0x918, cave_test_6)], &[(0xd8, 0xd8), (0xe0, 0xfe), (0xe8, 0x104), (0x1100, 0x100)], &[(With::TextRow, cave_test_row, 0), (With::TextLine, cave_test_2, 0)]);
         unsafe { cave_test_line = h.entries[1] }
         let a = [channel.as_ptr() as u64, 2, 3, 4, 5, 6, 7, 8];
         let who = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).collect::<Vec<_>>();
@@ -5158,6 +5173,14 @@ mod tests {
         let (_, l) = h.run(0, a);
         assert_eq!(who(&l), [100, 2, 4, 3, 5, 6, 100]);
         assert!(l[3][1] == (2 << 12) + 0x10 && channel_look(&channel) == (391, 1));
+        // The buttons of a hidden one go away, those of others don't.
+        for (page, left) in [(0, 0x0101), (CLOSED, 0), (BARE, 0)] {
+            channel[0x100 / 8] = 0x0101;
+            h.icons(id, &[(391, CHANNEL, 20, 0), (391, 0, 0, page)]);
+            h.run(0, a);
+            assert_eq!(unsafe { (&raw const channel[0x100 / 8]).read_volatile() } & 0xffff, left);
+        }
+        h.icons(id, &[(290, END | MUTED, 20, 0), (391, CHANNEL, 20, 0)]);
         // Dots that weren't found aren't called.
         h.put(DOTS, &[0]);
         assert_eq!(who(&h.run(0, a).1), [100, 2, 4, 3, 100]);
@@ -6194,6 +6217,7 @@ mod tests {
         c.names(&pe).unwrap();
         c.own_icons(&pe).unwrap();
         c.text_rows(&pe).unwrap();
+        assert!(c.values.iter().any(|v| v.0 == 0x1100));
         c.dots(&pe).unwrap();
         c.text_dots(&pe).unwrap();
         c.looks(&pe).unwrap();
