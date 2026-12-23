@@ -558,6 +558,8 @@ impl Marks {
     pub fn new(at: usize, pid: u32) -> Self { Self { at, pid, ..Default::default() } }
     /// Without the hook, deleted messages get a note instead.
     pub fn on(&self) -> bool { self.at != 0 }
+    /// Where the text's colour is, for dimmed.rs.
+    pub fn red(&self) -> usize { self.at }
     /// Where a new id goes: close to where its hash points, so that the code finds it.
     fn slot(&mut self, id: u64) -> Option<usize> {
         if id == 0 || self.ids.contains_key(&id) { return None }
