@@ -2,7 +2,7 @@
 //!
 //! Clicks come from Windows' accessibility events for Discord's window (no input hook, nothing global),
 //! and Discord's own accessibility tree says what was clicked. Its ids don't depend on the language.
-use crate::{cave, clicks, copyfile, rawbar, launch, page, pop::{self, Show}, app::App, tools::{self, Node, Role}, voice, wholefile};
+use crate::{cave, clicks, copyfile, rawbar::{self, Main}, launch, page, pop::{self, Show}, app::App, tools::{self, Node, Role}, voice, wholefile};
 use std::{cell::RefCell, sync::{atomic::Ordering, mpsc::{channel, Receiver, RecvTimeoutError, Sender}, Arc}, time::{Duration, Instant}};
 use windows::{core::*, Win32::{Foundation::*, System::{Com::*, Threading::GetCurrentThreadId, Variant::VARIANT}, UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
 
@@ -240,8 +240,8 @@ impl Tree {
             None
         }
     }
-    /// Presses Edit (on your own message) or Reply (on others'): always the third button from the end.
-    fn press_main_action(&self, msg: &IUIAutomationElement) -> Option<()> {
+    /// Presses Edit (on your own message) or Reply (on others'), which has that many buttons after it.
+    fn press_main_action(&self, msg: &IUIAutomationElement, after: usize) -> Option<()> {
         unsafe {
             let (groups, buttons) = (self.of(UIA_GroupControlTypeId)?, self.of(UIA_ButtonControlTypeId)?);
             let scope = self.uia.ControlViewWalker().ok()?.GetParentElement(msg).ok()?;
@@ -250,10 +250,10 @@ impl Tree {
                 for i in (0..g.Length().ok()?).rev() {
                     let b = g.GetElement(i).ok()?.FindAll(TreeScope_Children, &buttons).ok()?;
                     let n = b.Length().ok()?;
-                    if n < 3 { continue }
+                    if n < after as i32 + 1 { continue }
                     let last = b.GetElement(n - 1).ok()?.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
                     if last.is_err() { continue }
-                    return b.GetElement(n - 3).ok()?.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok()?.Invoke().ok();
+                    return b.GetElement(n - 1 - after as i32).ok()?.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok()?.Invoke().ok();
                 }
             }
             None
@@ -497,10 +497,13 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                         let double = last.as_ref().is_some_and(|l| c.when - l.when < Duration::from_millis(GetDoubleClickTime() as u64) && (c.at.x - l.at.x).abs() < 5 && (c.at.y - l.at.y).abs() < 5);
                         if double || c.backspace {
                             if let Some((e, ch, id)) = t.message(c.at) { let s = app.s(); if c.backspace { if s.click_to_delete { app.delete_message(&ch, &id) } } else if (c.modifier || !s.click_needs_modifier) && app.can_answer(&ch, &id) && if app.is_mine(&id) { s.click_to_edit } else { s.click_to_reply } {
+                                // Usually there's Forward (or a button for threads) and the menu after it. What has no such button has nothing to press.
+                                let (main, after) = rawbar::main_button(app, &id).unwrap_or((if app.is_mine(&id) { Main::Edit } else { Main::Reply }, 2));
+                                if (main == Main::Edit) != app.is_mine(&id) || main == Main::None { last = None; continue }
                                 // Vencord's reply doesn't look at Shift when it's what a double click needs.
                                 let plain = |m| app.reply.lock().unwrap_or_else(|e| e.into_inner()).plain(m);
                                 if s.click_needs_modifier { plain(id.parse().unwrap_or(0)) }
-                                if t.press_main_action(&e).is_none() && s.click_needs_modifier { plain(0) }
+                                if t.press_main_action(&e, after).is_none() && s.click_needs_modifier { plain(0) }
                             } }
                         }
                         last = (!double).then_some(c);

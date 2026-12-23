@@ -101,7 +101,7 @@ pub const BARE_PAGE: Icon = Icon { name: "Lock", places: 0, size: 0, color: 1 };
 // draws itself can do, +a68 new box of the other kind(), +a70 drops the rest of what tooltip makes.
 // For avatars: +a80 new avatar(result, Arc of its address), +a88 where its size is in there, +a90 avatar to child(result, avatar),
 // +a98 drop an Arc(where it is), +aa0 text with a style(result, start, length), +aa8 add text(result, box, text), +ab0 style of
-// text(result, box, which), +ab8 colour of text(result, box, colour).
+// text(result, box, which), +ab8 colour of text(result, box, colour), +8b8 digits of the same width(result, box) (0: not known).
 // For tooltips with more than a text: +8c0 which text says what's in the next one (0: only a text), +8c8 where a tooltip has that (0: can't be),
 // +8d0 what that can do.
 // For servers' tooltips: +ac0 column(result, box), +ac8 what a server's has below the name (its first bytes, then on to the rest),
@@ -1622,7 +1622,8 @@ cute_cave_column:
     pop rsi
     pop rbx
     ret
-// Makes a box at rcx with the text at rdx, r8 long, in Discord's text style r9 and the colour eax (0: that around it).
+// Makes a box at rcx with the text at rdx, r8 long, in Discord's text style r9 and the colour eax (0: that around it). With the
+// highest bit of r9 all digits are as wide as each other.
 cute_cave_text:
     push rbx
     push rsi
@@ -1642,7 +1643,7 @@ cute_cave_text:
     call [rip + D + 0x50]
     mov rcx, rbx
     lea rdx, [rsp + 0x20]
-    mov r8d, r12d
+    movzx r8d, r12w
     call [rip + D + 0xab0]
     lea rcx, [rsp + 0x20]
     mov rdx, rbx
@@ -1656,6 +1657,17 @@ cute_cave_text:
     mov [rcx + rax - 8], r8
     sub eax, 8
     jnz 2b
+3:  test r12d, r12d
+    jns 3f
+    btr r12d, 31
+    cmp qword ptr [rip + D + 0x8b8], 0
+    je 3f
+    mov rcx, rbx
+    lea rdx, [rsp + 0x20]
+    call [rip + D + 0x8b8]
+    lea rcx, [rsp + 0x20]
+    mov rdx, rbx
+    jmp 1b
 3:  lea rcx, [rsp + 0xb0]
     mov rdx, rsi
     mov r8d, edi
@@ -1957,7 +1969,7 @@ cute_cave_elapsed:
     lea rdx, [rsp + 0x30]
     mov r8d, edi
     sub r8d, edx
-    mov r9d, 12
+    mov r9d, 0x8000000c
     mov eax, 0x45a366ff
     call cute_cave_text
     mov rcx, rbx
@@ -2046,7 +2058,7 @@ cute_cave_timer:
     lea rdx, [rsp + 0x20]
     mov r8d, edi
     sub r8d, edx
-    mov r9d, 15
+    mov r9d, 0x8000000f
     mov eax, 0x45a366ff
     call cute_cave_text
     lea rcx, [rsp + 0x50]
@@ -2961,6 +2973,26 @@ cute_cave_end:
 extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_open_picture: u8; static cute_cave_reactors: u8; static cute_cave_inside: u8; static cute_cave_who: u8; static cute_cave_panel: u8; static cute_cave_friend: u8; static cute_cave_kind: u8; static cute_cave_chat: u8; static cute_cave_no: u8; static cute_cave_header: u8; static cute_cave_home: u8; static cute_cave_favorites: u8; static cute_cave_go: u8; static cute_cave_end: u8;
     static cute_cave_click: u8; static cute_cave_view: u8; static cute_cave_draw: u8; static cute_cave_tree: u8; static cute_cave_nothing: u8; static cute_cave_gone: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
+/// What gives a box's text the font's digits of the same width: digits(result, box). `says`: what gives a box's text style.
+fn digits(pe: &Pe, says: usize) -> Result<usize> {
+    let body = |f: usize| -> Result<&[u8]> { let (a, b) = pe.function_range(f)?; pe.bytes(a, b - a).context("code") };
+    // mov rsi, rcx; lea rcx, [copy]; mov r8d, 88h; call to copy; ..; mov dword [rax], "tnum"; ..; mov [rdx + 10h], 4; mov dword [rdx + 18h], 1; ..; lea rdx, [copy]; mov rcx, rsi; mov r8, rax; call
+    let makes = Regex::new(r"(?s-u)^.{10,40}\x48\x89\xce\x48\x8d\x4d(.)\x41\xb8\x88\x00\x00\x00\xe8.*\xc7\x00tnum.*\x48\xc7\x42\x10\x04\x00\x00\x00\xc7\x42\x18\x01\x00\x00\x00.*\x48\x8d\x55(.)\x48\x89\xf1\x49\x89\xc0(\xe8)")?;
+    // That one: mov rsi, rcx; ..; mov rcx, rdx; call the text's style; nop; mov rcx, rax; add rax, ..; and in the end, mov [rcx], rax; mov r8d, 88h; mov rcx, rsi
+    let sets = Regex::new(r"(?s-u)\x48\x89\xd1(\xe8)....\x90\x48\x89\xc1\x48\x83\xc0.\x48\x89\x45.*\x48\x89\x01\x41\xb8\x88\x00\x00\x00\x48\x89\xf1")?;
+    let mut found = vec![];
+    for at in pe.code_matches(&Regex::new(r"(?-u)\xc7\x00tnum")?)? {
+        let f = pe.function_start(at)?;
+        let b = body(f)?;
+        let Some(c) = (b.len() < 0x180).then(|| makes.captures(b)).flatten().filter(|c| c[1] == c[2]) else { continue };
+        let last = f + c.get(3).unwrap().start();
+        let Some(&(_, set)) = calls(pe, last, last + 5).first() else { continue };
+        let Some(at) = sets.captures(body(set)?).map(|c| set + c.get(1).unwrap().start()) else { continue };
+        if calls(pe, at, at + 5).first().is_some_and(|c| c.1 == says) { found.push((pe.callers(f)?.len(), f)) }
+    }
+    // The same code for different things; any of them would do.
+    Ok(found.into_iter().max().context("not found")?.1)
+}
 fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
 
 /// What makes the right of the header, and where that's called.
@@ -3969,6 +4001,8 @@ impl Cave {
         let color = colors.pop().filter(|c| c.0 > 100 && colors.last().is_none_or(|d| d.0 * 5 < c.0)).context("icons next to names: colours of texts not found")?.1;
         self.functions.extend([(0xa80, new), (0xa90, add), (0xa98, free), (0xaa0, made), (0xaa8, put), (0xab0, style), (0xab8, color)]);
         self.values.extend([(0xa88, size), (0x1008, mono as u64)]);
+        // Without this, times move a bit as they count.
+        match digits(pe, says) { Ok(f) => self.functions.push((0x8b8, f)), Err(e) => eprintln!("{WHAT}: digits of the same width: {e:#}") }
         Ok(())
     }
     /// Avatars that overlap, each cut out where the next one is, like Discord has them next to each other.
@@ -5232,6 +5266,12 @@ mod tests {
         assert_eq!(who(&l), [10, 5, 6, 7, 9]);
         assert!(r == out.as_ptr() as u64 && l[0][1..3] == [0x77, 0x88] && l[1][3..5] == [1_700_000_000_000, 0] && unsafe { std::ptr::read_volatile(&raw const cave_test_kept) }[..2] == [0x77, 0x88]);
         assert_eq!(l.iter().find(|c| c[0] == 6).unwrap()[3], "01:05".len() as u64);
+        // Its digits are as wide as each other, once the style and the colour are there, if Discord can do that.
+        let (_, l) = h.run(1, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 5, 0x77, 0x88, 0, 0, 0]);
+        let plain = l.len();
+        h.put(0x8b8, &[cave_test_8 as *const () as u64]);
+        let (_, l) = h.run(1, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 5, 0x77, 0x88, 0, 0, 0]);
+        assert_eq!((who(&l), l.len()), (vec![10, 5, 8, 6, 7, 9], plain + 1));
         t.joined(None);
         assert_eq!(who(&h.run(0, a).1), [3]);
     }
@@ -5637,6 +5677,7 @@ mod tests {
         c.embeds(&pe).unwrap();
         c.tips(&pe).unwrap();
         c.avatars(&pe).unwrap();
+        println!("digits {:x?}", c.functions.iter().find(|f| f.0 == 0x8b8).unwrap());
         c.stacks(&pe).unwrap();
         c.servers(&pe).unwrap();
         c.rich(&pe).unwrap();
@@ -5679,6 +5720,10 @@ mod tests {
         println!("{:x?}", c.values.iter().chain(&c.functions.iter().map(|f| (f.0, f.1 as u64)).collect::<Vec<_>>()).filter(|v| (0xde0..0xe80).contains(&v.0)).collect::<Vec<_>>());
         println!("{:x?} {:x?}", c.functions, c.values);
         let (b, p) = c.place(pe.base, pe.base + 0x3000_0000).unwrap();
+        // Two things in one place would be one of them called instead of the other.
+        let mut slots: Vec<_> = c.functions.iter().map(|f| f.0).chain(c.values.iter().map(|v| v.0)).collect();
+        slots.sort();
+        for w in slots.windows(2) { assert!(w[0] + 8 <= w[1], "{:x} and {:x}", w[0], w[1]) }
         if let Some(o) = std::env::var_os("CUTECORD_TEST_OUT") { let o = o.into_string().unwrap(); std::fs::write(&o, &b[..TABLE]).unwrap(); std::fs::write(o + ".txt", p.iter().map(|x| format!("{:x} {}\n", x.rva, x.new.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect::<String>()).unwrap(); }
     }
 }
