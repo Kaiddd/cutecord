@@ -24,7 +24,7 @@ const NEAR: usize = 64;
 /// An id no message has.
 const NOBODY: u64 = 1;
 const HASH: u64 = 0x9E37_79B9_7F4A_7C15;
-/// Vencord's `--status-danger` and `hsl(0 85% 61% / 15%)`.
+/// Vencord's `var(--status-danger, #f04747)`, where the first is taken from the theme if that's found, and `hsl(0 85% 61% / 15%)`.
 const TEXT: u32 = 0xf047_47ff;
 const OVERLAY: u32 = 0xf047_4726;
 
@@ -32,7 +32,7 @@ const OVERLAY: u32 = 0xf047_4726;
 // caller's frame, where the id is in the row, where it is in a message, and which highlight a mention has. Then where the
 // message is in the row (0: not known), its author in that, and their id in that. For "(edited)": where its message is in
 // the caller's frame, Discord's two functions that draw it, and the one that gives it a colour. Last, where the time's colour is in
-// what has the colours.
+// what has the colours, and where the theme's red is in there (0: not known).
 core::arch::global_asm!(r#"
 .globl cc_logged_colors
 .globl cc_logged_kind
@@ -52,7 +52,20 @@ cc_logged_colors:
     mov rsi, [rbp+rax]
     mov r10, [rip+cc_logged_slots+32]
     mov rbx, [rsi+r10]
-    call [rip+cc_logged_slots+8]
+// Red is what the theme on screen means by that. Its colours are what the function gets second.
+    mov r10, [rip+cc_logged_slots+120]
+    test r10, r10
+    je 1f
+    mov r11, [rip+cc_logged_slots]
+    mov eax, [r11]
+    test eax, eax
+    je 1f
+    mov r10d, [rdx+r10]
+    test r10d, r10d
+    je 1f
+// Not if the look was changed just now.
+    lock cmpxchg [r11], r10d
+1:  call [rip+cc_logged_slots+8]
     call 6f
     mov rcx, rbx
     call 7f
@@ -305,7 +318,7 @@ cc_logged_small:
     cmovne edx, eax
     jmp [rip+cc_logged_slots+104]
 .p2align 3
-cc_logged_slots: .fill 15, 8, 0
+cc_logged_slots: .fill 16, 8, 0
 cc_logged_end:
 "#);
 extern "C" { fn cc_logged_colors(); fn cc_logged_kind(); fn cc_logged_edited(); fn cc_logged_edited_too(); fn cc_logged_small(); fn cc_logged_time(); fn cc_logged_time_too(); static cc_logged_slots: u8; static cc_logged_end: u8; }
@@ -417,6 +430,11 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let author = author(d, row).unwrap_or_else(|e| { eprintln!("RoleColorEverywhere in messages: {e:#}"); [0; 3] });
     let (mut code, second, slots) = code();
     for (i, n) in [row, id, message, mention].into_iter().chain(author).enumerate() { code[slots + 24 + i * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes()) }
+    // Without this, it's the same red with every theme.
+    match danger(pe, colors) {
+        Ok(at) => code[slots + 120..][..8].copy_from_slice(&(at as u64).to_le_bytes()),
+        Err(e) => eprintln!("red of the theme: {e:#}"),
+    }
     let (mut functions, mut calls) = (vec![(slots + 8, colors), (slots + 16, kind)], vec![(patch(site + 1)?, 0), (patch(highlight)?, second)]);
     // Without this, only "(edited)" stays grey.
     match edited(pe, pe.function_start(highlight)?, message) {
@@ -438,6 +456,15 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         Err(e) => eprintln!("times of deleted messages in the other layout: {e:#}"),
     }
     Ok(x)
+}
+
+/// Where the theme's red is in the colours that `colors` gets.
+fn danger(pe: &Pe, colors: usize) -> Result<usize> {
+    let p = crate::embeds::places(pe, &["status-danger", "text-default"])?;
+    // The first it takes is the text's: mov eax, [rdx + colour]
+    let first = Regex::new(r"(?s-u)\x8b\x82(....)")?.captures(pe.bytes(colors, 0x60).context("code")?).map(|c| number(&c[1]));
+    if first != Some(p[1] * 4) { bail!("the colours are somewhere else") }
+    Ok(p[0] * 4)
 }
 
 /// Where the colour of a message's time is picked.
@@ -816,19 +843,22 @@ pub mod tests {
     }
 
     /// Runs the real instructions with a shared memory of ours.
-    fn run(room: &[u64], id: u64) -> ([u32; 4], u8) {
+    fn run(room: &[u64], id: u64) -> ([u32; 4], u8) { themed(room, id, &[]) }
+    /// With a theme, its red is the third colour.
+    fn themed(room: &[u64], id: u64, theme: &[u32]) -> ([u32; 4], u8) {
         use windows_sys::Win32::System::Memory::*;
         let (mut c, second, slots) = code();
         let row = [0u64, id];
         let frame = [0u64, row.as_ptr() as u64];
         for (i, v) in [room.as_ptr() as u64, cc_test_colors as *const () as u64, cc_test_kind as *const () as u64, 8, 8, 8, 3].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
+        if !theme.is_empty() { c[slots + 120..][..8].copy_from_slice(&8u64.to_le_bytes()) }
         let (mut out, mut kind) = ([0u32; 4], 0u64);
         unsafe {
             let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
             std::ptr::copy_nonoverlapping(c.as_ptr(), at, c.len());
             let (kept, back): (u64, u64);
             asm!("push rbp", "push rbx", "mov rbp, r13", "mov rbx, 77", "mov r12, rsp", "and rsp, -16", "sub rsp, 32", "call r14", "mov rsp, r12", "mov r15, rbx", "pop rbx", "pop rbp",
-                in("r13") frame.as_ptr(), in("r14") at, lateout("r15") kept, in("rcx") out.as_mut_ptr(), in("rdx") 0u64, lateout("rax") back, out("r12") _, clobber_abi("win64"));
+                in("r13") frame.as_ptr(), in("r14") at, lateout("r15") kept, in("rcx") out.as_mut_ptr(), in("rdx") theme.as_ptr(), lateout("rax") back, out("r12") _, clobber_abi("win64"));
             assert_eq!((kept, back), (77, out.as_ptr() as u64));
             asm!("mov r12, rsp", "and rsp, -16", "sub rsp, 32", "call r14", "mov rsp, r12",
                 in("r14") at.add(second), in("rcx") row.as_ptr(), in("rdx") 1u64, lateout("rax") kind, out("r12") _, clobber_abi("win64"));
@@ -859,6 +889,15 @@ pub mod tests {
             assert_eq!(run(&off, id), ([1, 2, 3, 4], 1));
         }
         for id in [0, 5, ids[0] + 1] { assert_eq!((run(&text, id), run(&overlay, id)), (([1, 2, 3, 4], 1), ([1, 2, 3, 4], 1))) }
+        // The theme's red, unless it has none. Only where text is red, and it stays for what's drawn next.
+        const RED: u32 = 0xda3e_44ff;
+        for (theme, want) in [([1, 2, RED], RED), ([1, 2, 0], TEXT)] {
+            let room = text.clone();
+            assert_eq!(themed(&room, ids[0], &theme), ([want, 2, 3, 4], 1));
+            assert_eq!(themed(&room, 5, &theme).0, [1, 2, 3, 4]);
+            assert_eq!(unsafe { room.as_ptr().read_volatile() } as u32, want);
+        }
+        assert_eq!((themed(&overlay, ids[0], &[1, 2, RED]), themed(&off, ids[0], &[1, 2, RED])), (([1, OVERLAY, OVERLAY, 0], 3), ([1, 2, 3, 4], 1)));
         // Without its highlight, and with it again. The others stay as they are.
         let mut some = text.clone();
         for id in &ids[1000..2000] { let (o, n) = m.change(*id, false).unwrap(); some[o / 8] = n }

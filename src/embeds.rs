@@ -103,7 +103,7 @@ fn code() -> (Vec<u8>, usize, usize) {
 }
 
 /// Which place these colours have among all of them. The program has its themes as text, with the names in the order the colours have in memory.
-fn places(pe: &Pe, names: &[&str]) -> Result<Vec<usize>> {
+pub fn places(pe: &Pe, names: &[&str]) -> Result<Vec<usize>> {
     let all = Regex::new(r##""colors": ?\{((?:\s*"[a-z0-9-]+": ?"#[0-9a-f]{8}",?)+)\s*\}"##)?;
     let one = Regex::new(r##""([a-z0-9-]+)": ?"##)?;
     let mut lists = vec![];
