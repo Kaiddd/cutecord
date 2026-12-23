@@ -151,22 +151,31 @@ impl Tree {
             (0..all.Length().ok()?).find_map(|i| Some(all.GetElement(i).ok()?.CachedAutomationId().ok()?.to_string().strip_prefix("chat-messages-")?.split_once('-')?.0.to_string()))
         }
     }
-    /// The channel on screen, one of its messages, and the largest thing around that which starts right under the channel's header.
-    fn chat(&self) -> Option<(String, IUIAutomationElement, IUIAutomationElement)> {
+    /// The text field of the chat on screen or one of its messages, the largest thing around that which starts right under the channel's
+    /// header, and the channel, if a message says which.
+    fn chat(&self) -> Option<(Option<String>, IUIAutomationElement, IUIAutomationElement)> {
         unsafe {
             let c = self.uia.CreateCacheRequest().ok()?;
             c.AddProperty(UIA_AutomationIdPropertyId).ok()?;
             let all = self.root.FindAllBuildCache(TreeScope_Descendants, &self.uia.CreateTrueCondition().ok()?, &c).ok()?;
-            let (ch, msg) = (0..all.Length().ok()?).find_map(|i| { let e = all.GetElement(i).ok()?; let (c, m) = { let id = e.CachedAutomationId().ok()?.to_string(); let (c, m) = id.strip_prefix("chat-messages-")?.split_once('-')?; (c.to_string(), m.to_string()) }; (c.parse::<u64>().is_ok() && m.parse::<u64>().is_ok()).then_some((c, e)) })?;
+            let (mut ch, mut at) = (None, None);
+            for e in (0..all.Length().ok()?).filter_map(|i| all.GetElement(i).ok()) {
+                let id = e.CachedAutomationId().ok()?.to_string();
+                let of = id.strip_prefix("chat-messages-").and_then(|x| x.split_once('-')).filter(|(c, m)| c.parse::<u64>().is_ok() && m.parse::<u64>().is_ok()).map(|x| x.0.to_string());
+                // Lists of posts have no messages, and announcements no text field.
+                if at.is_none() && (of.is_some() || id == "chat-composer") { at = Some(e) }
+                if of.is_some() { ch = of; break }
+            }
+            let at = at?;
             let walk = self.uia.ControlViewWalker().ok()?;
             let (area, k) = (pop::area(self.hwnd), GetDpiForWindow(self.hwnd) as i32);
-            let (mut e, mut best) = (msg.clone(), None);
+            let (mut e, mut best) = (at.clone(), None);
             for _ in 0..24 {
                 let Ok(up) = walk.GetParentElement(&e) else { break };
                 if under_header(up.CurrentBoundingRectangle().ok()?, area, k) { best = Some(up.clone()) }
                 e = up;
             }
-            Some((ch, msg, best?))
+            Some((ch, at, best?))
         }
     }
     /// Where Discord shows something on top. None if it covers everything.
@@ -351,7 +360,9 @@ impl Timer {
 /// ShowHiddenChannels: Vencord's lock screen, over the chat of a channel this account can't open or join, its message box and the member list.
 /// Whatever isn't found where it should be leaves the message with the same text that's underneath.
 #[derive(Default)]
-struct Locked { channel: String, found: Option<(IUIAutomationElement, IUIAutomationElement)>, sent: Option<pop::Lock>, ground: u32, next: Option<Instant>, look: Option<Instant> }
+struct Locked { channel: String, /// What's in Discord's header, if that's known.
+    header: Option<u64>, /// When that last changed.
+    since: Option<Instant>, found: Option<(IUIAutomationElement, IUIAutomationElement)>, sent: Option<pop::Lock>, ground: u32, next: Option<Instant>, look: Option<Instant> }
 impl Locked {
     fn check(&mut self, app: &Arc<App>, hwnd: HWND, tree: impl Fn() -> Option<Tree>, covered: bool, clicked: bool) {
         let on = !covered && app.s().plugins.show_hidden_channels && { let st = app.st(); !st.listed.is_empty() || !st.closed.is_empty() };
@@ -362,7 +373,8 @@ impl Locked {
         pop::send(app, match &want { Some(l) => Show::Lock(l.clone()), None => Show::NoLock });
         self.sent = want;
     }
-    fn want(&mut self, app: &Arc<App>, hwnd: HWND, tree: impl Fn() -> Option<Tree>, clicked: bool) -> Option<pop::Lock> {
+    /// Where the page goes, and what's on top of it. With a menu open that's all that is known (`Err`).
+    fn find(&mut self, tree: impl Fn() -> Option<Tree>, clicked: bool) -> Option<std::result::Result<(RECT, Vec<RECT>), Vec<RECT>>> {
         let rect = |e: &IUIAutomationElement| unsafe { e.CurrentBoundingRectangle() }.ok().filter(|r| r.right > r.left && r.bottom > r.top);
         let open = |f: &(IUIAutomationElement, IUIAutomationElement)| { rect(&f.0)?; rect(&f.1) };
         let mut at = self.found.as_ref().and_then(open);
@@ -373,13 +385,30 @@ impl Locked {
         let holes = t.on_top()?;
         if at.is_none() {
             match t.chat() {
-                Some((c, msg, around)) => { self.channel = c; self.found = Some((msg, around)); at = self.found.as_ref().and_then(open) }
+                Some((c, msg, around)) => { if self.header.is_none() { self.channel = c? } self.found = Some((msg, around)); at = self.found.as_ref().and_then(open) }
                 // A menu hides everything else from the tree, but not from the screen.
-                None if !holes.is_empty() => return self.sent.clone().map(|l| pop::Lock { holes, ..l }),
+                None if !holes.is_empty() => return Some(Err(holes)),
+                // The next channel's chat isn't there right away.
+                None if self.sent.is_some() && self.since.is_some_and(|s| s.elapsed() < Duration::from_millis(700)) => return Some(Err(holes)),
                 None => return None,
             }
         }
-        let (at, area) = (at?, pop::area(hwnd));
+        Some(Ok((at?, holes)))
+    }
+    fn want(&mut self, app: &Arc<App>, hwnd: HWND, tree: impl Fn() -> Option<Tree>, clicked: bool) -> Option<pop::Lock> {
+        let header = app.header();
+        let other = header != self.header;
+        if other { (self.header, self.look, self.since) = (header, None, Some(Instant::now())) }
+        if let Some(h) = header {
+            self.channel = h.to_string();
+            crate::plugins::channels::page(&self.channel, &app.s(), &app.st(), |_| String::new())?;
+        }
+        let area = pop::area(hwnd);
+        let (at, holes) = match &self.sent {
+            // From one of these pages to the next only what it says is different.
+            Some(l) if other && header.is_some() => (l.at, l.holes.clone()),
+            _ => match self.find(tree, clicked)? { Ok(f) => f, Err(holes) => return self.sent.clone().map(|l| pop::Lock { holes, ..l }) },
+        };
         let (page, people, topic, emojis) = {
             let (s, st) = (app.s(), app.st());
             let page = crate::plugins::channels::page(&self.channel, &s, &st, crate::server::long_day)?;
@@ -416,8 +445,11 @@ impl Count {
         if self.next.is_some_and(|n| Instant::now() < n) && (on || self.sent.is_none()) { return }
         self.next = Some(Instant::now() + Duration::from_millis(100));
         let want = if on { self.place(app, hwnd, tree, clicked) } else { None }.and_then(|r| {
+            // A group has a list of members too, but isn't a server. In one without messages only the header says what's open.
+            let open = app.header().map(|c| c.to_string());
             let (s, st) = (app.s(), app.st());
-            let mut n = crate::plugins::channels::counts(self.guild.as_ref()?, &st)?;
+            if open.as_ref().is_some_and(|c| c == "1" || st.dms.contains(c)) { return None }
+            let mut n = crate::plugins::channels::counts(open.and_then(|c| st.channel_guild.get(&c)).or(self.guild.as_ref())?, &st)?;
             if !s.voice_activity { n[2].clear() }
             Some((r, n))
         });
@@ -445,8 +477,6 @@ impl Count {
                 }
             }
             let strip = |r: RECT| RECT { bottom: r.top + 20 * k / 96, ..r };
-            // A group has a list of members too, but isn't a server. In one without messages only the header says what's open.
-            let open = app.header().map(|c| c.to_string());
             let ground = |r: RECT| pop::pixels(hwnd, [(r.left + 3, r.top + 4), (r.right - 14 * k / 96, r.top + 4)]);
             match r {
                 Some((l, h)) if (l.top - h.top).abs() <= 1 => {

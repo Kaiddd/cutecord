@@ -245,9 +245,11 @@ impl App {
         if *was != now && pid != 0 { rawbar::tell_history(pid, at, &now); *was = now }
     }
 
+    /// The channel, thread or conversation in Discord's header, 1 for the list of friends, or none if that isn't known.
+    pub fn header(&self) -> Option<u64> { self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.open()) }
     /// Notes what's open as Discord says it. Threads next to a channel have a header too, so those don't count.
     pub fn check_open(&self) {
-        let Some(id) = self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.open()) else { return };
+        let Some(id) = self.header() else { return };
         if id == 1 { return self.note_home() }
         let id = id.to_string();
         let known = { let st = self.st(); st.dms.contains(&id) || st.channel_guild.get(&id).and_then(|g| st.guilds.get(g)).is_some_and(|g| g.channels.contains_key(&id)) };
