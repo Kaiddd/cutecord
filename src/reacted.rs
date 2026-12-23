@@ -302,7 +302,6 @@ fn ask(app: &Arc<App>, k: u64, slot: usize) {
 
 /// Puts a reaction in front of those to look up, unless it's not to be shown.
 fn want(app: &Arc<App>, k: u64) {
-    if !app.may_ask() { return }
     let mut s = app.reacted.lock().unwrap();
     let Some(r) = s.reactions.get(&k).filter(|r| !r.asked) else { return };
     if !allowed(app, r) { return }
@@ -332,11 +331,12 @@ async fn look_up(app: &Arc<App>, k: u64) {
     let path = match (e.s("name").unwrap_or("_"), e.s("id")) { (n, Some(i)) => format!("{n}:{i}"), (n, None) => n.into() };
     let path: String = path.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
     let mut users = vec![];
-    let found = app.lookup_json(&format!("/channels/{ch}/messages/{id}/reactions/{path}?limit=100&type={}", burst as u8)).await;
-    let Some(l) = found else {
-        // Again when something about the message changes, not right away.
-        if let Some(r) = app.reacted.lock().unwrap().reactions.get_mut(&k) { r.asked = false }
-        return;
+    let l = match app.ask(&format!("/channels/{ch}/messages/{id}/reactions/{path}?limit=100&type={}", burst as u8)).await {
+        Some((200..=299, l)) => l,
+        // Discord said no. As in Vencord it isn't asked again.
+        Some(_) => return,
+        // It didn't go out. Again when something about the message changes, not right away.
+        None => { if let Some(r) = app.reacted.lock().unwrap().reactions.get_mut(&k) { r.asked = false } return }
     };
     { let mut st = app.st(); for u in l.as_array().into_iter().flatten() { st.note_user(u); if let Some(i) = u.s("id") { users.push(i.to_string()) } } }
     { let mut s = app.reacted.lock().unwrap(); let Some(r) = s.reactions.get_mut(&k) else { return }; for u in std::mem::take(&mut r.users) { if !users.contains(&u) { users.push(u) } } r.users = users; }
@@ -524,7 +524,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_reaction_is_looked_up_once() {
-        let app = App::new(crate::settings::Settings { plugins_may_ask: true, plugins: crate::settings::Plugins { who_reacted: true, ..Default::default() }, ..Default::default() }).unwrap();
+        let app = App::new(crate::settings::Settings { plugins: crate::settings::Plugins { who_reacted: true, ..Default::default() }, ..Default::default() }).unwrap();
         app.st().me = "1".into();
         let asked: Arc<Mutex<Vec<String>>> = Default::default();
         let log = asked.clone();
@@ -535,6 +535,21 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         assert_eq!(*asked.lock().unwrap(), ["/channels/9/messages/5/reactions/x%3A7?limit=100&type=0"]);
         assert_eq!(app.reacted.lock().unwrap().reactions[&1].users, ["2"]);
+    }
+    #[tokio::test]
+    async fn a_no_is_not_asked_again() {
+        let app = App::new(crate::settings::Settings { plugins: crate::settings::Plugins { who_reacted: true, ..Default::default() }, ..Default::default() }).unwrap();
+        app.st().me = "1".into();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let log = asked.clone();
+        *app.discord.lock().unwrap() = Some(Box::new(move |_, _| { log.fetch_add(1, Ordering::Relaxed); (403, json!({ "message": "Missing Access", "code": 50001 })) }));
+        let r = Reaction { slot: 0, message: "5".into(), channel: "9".into(), emoji: json!({ "id": "7", "name": "x" }), burst: false, users: vec![], asked: false };
+        *app.reacted.lock().unwrap() = Shown { reactions: [(1, r)].into(), ..Shown::new(8) };
+        refresh(&app);
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        // Others react.
+        for u in ["3", "4"] { changed(&app, &json!({ "message_id": "5", "user_id": u, "emoji": { "id": "7", "name": "x" } }), 1); tokio::time::sleep(std::time::Duration::from_millis(400)).await }
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
     }
     #[test]
     fn avatars_are_asked_for_once_and_then_drawn() {

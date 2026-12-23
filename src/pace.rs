@@ -1,14 +1,11 @@
-//! What cutecord asks Discord itself: one request at a time with a pause after each, only so many a minute, and not
-//! before Discord says so when that was too fast.
+//! What cutecord asks Discord itself: one request at a time with a pause after each, and not before
+//! Discord says so when that was too fast.
 use serde_json::Value;
 use std::{future::Future, time::Duration};
 use tokio::time::Instant;
 
-/// Longer than the pause in Vencord's queues.
-const GAP: Duration = Duration::from_millis(1000);
-/// At most this many in a minute. Whoever asks for more goes without.
-const MOST: usize = 20;
-const MINUTE: Duration = Duration::from_secs(60);
+/// Like the pause in Vencord's queues, but there each plugin has a queue of its own.
+const GAP: Duration = Duration::from_millis(300);
 /// Longer than this isn't worth waiting for: whoever asked goes without.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -16,8 +13,6 @@ const PATIENCE: Duration = Duration::from_secs(10);
 pub struct Pace {
     /// When the next request may go out. Held during one, so there's only ever one.
     next: tokio::sync::Mutex<Option<Instant>>,
-    /// When the last ones went out.
-    sent: std::sync::Mutex<std::collections::VecDeque<Instant>>,
 }
 
 /// How long to wait after an answer.
@@ -39,7 +34,6 @@ impl Pace {
                 if t.saturating_duration_since(Instant::now()) > PATIENCE { return None }
                 tokio::time::sleep_until(t).await;
             }
-            if !self.room() { return None }
             // Also if this is given up on halfway.
             *next = Some(Instant::now() + GAP);
             let r = make().await;
@@ -51,14 +45,6 @@ impl Pace {
             if !again { break }
         }
         None
-    }
-    /// Whether another one fits into this minute, which it then does.
-    fn room(&self) -> bool {
-        let (mut l, now) = (self.sent.lock().unwrap_or_else(|e| e.into_inner()), Instant::now());
-        l.retain(|t| now.saturating_duration_since(*t) < MINUTE);
-        let fits = l.len() < MOST;
-        if fits { l.push_back(now) }
-        fits
     }
 }
 
@@ -92,27 +78,17 @@ mod tests {
     }
     #[tokio::test]
     async fn too_fast_is_tried_once_more_and_later() {
-        let (s, p, t) = (Server::new(|n| if n == 0 { (429, json!({ "retry_after": 1.6 })) } else { (200, json!({ "id": "1" })) }), Pace::default(), Instant::now());
+        let (s, p, t) = (Server::new(|n| if n == 0 { (429, json!({ "retry_after": 0.6 })) } else { (200, json!({ "id": "1" })) }), Pace::default(), Instant::now());
         assert_eq!(p.send("a", || s.ask()).await.unwrap().1["id"], "1");
-        assert!(t.elapsed() >= Duration::from_millis(1600) && s.seen.get() == 2);
+        assert!(t.elapsed() >= Duration::from_millis(600) && s.seen.get() == 2);
         // Too long to wait for, also for those after it.
         let (s, p) = (Server::new(|_| (429, json!({ "retry_after": 60 }))), Pace::default());
         for _ in 0..3 { assert!(p.send("a", || s.ask()).await.is_none()) }
         assert_eq!(s.seen.get(), 1);
     }
-    #[tokio::test]
-    async fn only_so_many_a_minute() {
-        let p = Pace::default();
-        assert_eq!((0..100).filter(|_| p.room()).count(), MOST);
-        let s = Server::new(|_| (200, json!({})));
-        assert!(p.send("a", || s.ask()).await.is_none() && s.seen.get() == 0);
-        // A minute later.
-        p.sent.lock().unwrap().iter_mut().for_each(|t| if let Some(old) = t.checked_sub(MINUTE) { *t = old });
-        assert!(p.room());
-    }
     #[test]
     fn waits_as_long_as_discord_says() {
         assert_eq!(wait(200, &json!({ "retry_after": 9 })), GAP);
-        assert_eq!([json!({ "retry_after": 1.5 }), Value::Null, json!({ "retry_after": 1e300 }), json!({ "retry_after": -1 })].map(|b| wait(429, &b).as_secs_f64()), [1.5, 5., 3600., 1.]);
+        assert_eq!([json!({ "retry_after": 1.5 }), Value::Null, json!({ "retry_after": 1e300 }), json!({ "retry_after": -1 })].map(|b| wait(429, &b).as_secs_f64()), [1.5, 5., 3600., 0.3]);
     }
 }

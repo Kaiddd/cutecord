@@ -474,7 +474,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                         let p = crate::win::cursor();
                         if (p.0, p.1) != mouse { (mouse, moved) = ((p.0, p.1), true) }
                         else if std::mem::take(&mut moved) {
-                            if let Some(t) = tree() { menus.remember(app, &t); if let Some((_, (ch, id))) = tools::message(&menus.before, mouse) { app.rest_on(ch, id) } }
+                            if let Some(t) = tree() { menus.remember(app, &t); if let Some((ch, id, on)) = tools::pointed(&menus.before, mouse) { app.rest_on(ch, id, on) } }
                         }
                     }
                 }

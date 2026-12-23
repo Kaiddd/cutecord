@@ -29,7 +29,7 @@ It's early: some plugins don't look like Vencord's yet, and a Discord update can
 
 Client mods are against Discord's Terms of Service and can get your account banned. Accounts have been locked while using cutecord, so use it at your own risk.
 
-Plugins send nothing to Discord by themselves. With **Let Plugins Ask Discord** on, WhoReacted, ValidUser, ValidReply, MemberCount and ServerInfo can look up what your client doesn't know, like Vencord's do. That's more traffic from your account.
+WhoReacted, ValidUser, ValidReply, MemberCount and ServerInfo look up what your client doesn't know when you need it, like Vencord's. Discord's login isn't changed.
 
 ## License
 

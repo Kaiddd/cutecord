@@ -1,10 +1,10 @@
 //! What the plugins share, and what they do with what passes through Discord: its messages (`dispatch`), what the
 //! client says (`client_frame`), and its requests (`request`, `api_response`). Discord's own code connects and asks;
 //! `link.rs` only shows cutecord what's in it. If anything here can't handle something, it stays as it is.
-use crate::{author, authors::Person, colors, copyfile, favorites, gif, gradient, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
+use crate::{author, authors::Person, colors, copyfile, favorites, gif, gradient, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, tools::On, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
 use anyhow::Result;
 use serde_json::{json, Value};
-use std::{collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::{Duration, Instant}};
+use std::{collections::{HashMap, HashSet}, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::{Duration, Instant}};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 pub struct App {
@@ -92,8 +92,10 @@ pub struct App {
     uploaded: tokio::sync::Mutex<Option<(String, String)>>,
     /// MemberCount: one server after the other.
     counting: tokio::sync::Mutex<()>,
-    /// Who waits for members, by number.
-    asked: Mutex<HashMap<String, UnboundedSender<Value>>>,
+    /// ServerInfo: who waits to hear which people are members of a server.
+    asked: Mutex<Vec<(String, HashSet<String>, UnboundedSender<Value>)>>,
+    /// ValidUser: who to look up next, with the channel and message, and whether that's going on.
+    hovered: Mutex<(Vec<(String, String, String)>, bool)>,
     /// In tests: what the client would have got, and what Discord says to requests.
     #[cfg(test)]
     pub told: Mutex<Vec<Value>>,
@@ -135,7 +137,7 @@ impl App {
     }
     pub fn new(settings: Settings) -> Result<Shared> {
         Ok(Arc::new(Self {
-            pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
+            pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), hovered: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
             history: Default::default(), authors: Default::default(), servers: Default::default(), report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), embeds: Default::default(), fakes: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(), hidden: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
@@ -245,7 +247,7 @@ impl App {
             if !mine && !manage { return }
         }
         let (app, path) = (self.clone(), format!("/channels/{ch}/messages/{id}"));
-        self.rt.spawn(async move { if !app.clicked("DELETE", &path, "").await.is_some_and(|r| ok(r.0)) { eprintln!("deleting a message failed") } });
+        self.rt.spawn(async move { if !app.ask_with("DELETE", &path, "").await.is_some_and(|r| ok(r.0)) { eprintln!("deleting a message failed") } });
     }
 
     /// RoleColorEverywhere: mentions have the colours of this server.
@@ -452,7 +454,7 @@ impl App {
                 if new {
                     let known = |st: &State| id.and_then(|i| st.users.get(&i.to_string()).map(|u| Person::new(Some(u.username.clone()), i, u.avatar.as_deref())));
                     let mut p = known(&app.st());
-                    if let (None, Some(i), true) = (&p, id, app.may_ask()) {
+                    if let (None, Some(i)) = (&p, id) {
                         match app.ask(&format!("/users/{i}")).await {
                             Some((c, v)) if ok(c) => { app.st().note_user(&v); p = known(&app.st()) }
                             Some(_) => {}
@@ -467,7 +469,7 @@ impl App {
                     if !there { if let Some(f) = crate::tools::picture(&app, &url, 64).await { app.faces.lock().unwrap().insert(url, Some(f)); } }
                     done();
                 }
-                let (true, Some(i), true) = (all, id, app.may_ask()) else { continue };
+                let (true, Some(i)) = (all, id) else { continue };
                 // Without a name there's no such account.
                 if !app.authors.lock().unwrap().get(a).is_some_and(|p| p.as_ref().is_some_and(|p| p.name.is_some() && p.links.is_none())) { continue }
                 let links = |l| if let Some(Some(p)) = app.authors.lock().unwrap().get_mut(a) { p.links = Some(l) };
@@ -501,11 +503,10 @@ impl App {
         m.1 += 1;
     }
 
-    /// Something a plugin wants to know, which nobody clicked on. Only if that's switched on.
-    async fn ask(&self, path: &str) -> Option<(u16, Value)> { if self.may_ask() { self.clicked("GET", path, "").await } else { None } }
-    pub fn may_ask(&self) -> bool { self.settings.read().unwrap_or_else(|e| e.into_inner()).plugins_may_ask }
-    /// What the user just did: the client makes the request like its own, with its account and its connection, one at a time.
-    async fn clicked(&self, method: &str, path: &str, body: &str) -> Option<(u16, Value)> {
+    /// Something a plugin wants to know.
+    pub async fn ask(&self, path: &str) -> Option<(u16, Value)> { self.ask_with("GET", path, "").await }
+    /// The client makes the request like its own, with its account and its connection, one at a time.
+    async fn ask_with(&self, method: &str, path: &str, body: &str) -> Option<(u16, Value)> {
         let who = self.st().me.clone();
         // By the time it's its turn it may be another account.
         self.pace.send(&who, || async { if self.st().me != who { return None } self.fetch(method, path, body).await }).await
@@ -523,7 +524,7 @@ impl App {
         self.check_open();
         let Some(g) = self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.pointed()).map(|g| g.to_string()) else { return };
         let s = self.s();
-        if !s.plugins.member_count || !s.count_in_tooltip || !s.plugins_may_ask { return }
+        if !s.plugins.member_count || !s.count_in_tooltip { return }
         let ch = {
             let mut st = self.st();
             if st.guilds.get(&g).is_none_or(|x| x.online().is_some()) || st.counted.contains(&g) { return }
@@ -543,17 +544,16 @@ impl App {
 
     /// Which of these people are members of a server, asked like the client asks.
     pub async fn members(&self, guild: &str, mut ids: Vec<String>) -> Vec<Value> {
-        if !self.may_ask() { return vec![] }
         ids.truncate(1000);
         let Some(link) = self.link() else { return vec![] };
-        let nonce = rand::random::<u64>().to_string();
+        // Without a number of its own, since the client's and Vencord's requests have none: the answer names the same people.
         let (tx, mut rx) = unbounded_channel();
-        self.asked.lock().unwrap().insert(nonce.clone(), tx);
+        self.asked.lock().unwrap().push((guild.into(), ids.iter().cloned().collect(), tx));
         let mut left = 0;
         for c in ids.chunks(100) {
             if left > 0 { tokio::time::sleep(Duration::from_millis(500)).await }
             let c: Vec<u64> = c.iter().filter_map(|i| i.parse().ok()).collect();
-            if guild.parse().ok().and_then(|g| link.members(g, &c, &nonce)).is_some() { left += 1 }
+            if guild.parse().ok().and_then(|g| link.members(g, &c)).is_some() { left += 1 }
         }
         let mut out = vec![];
         while left > 0 {
@@ -561,48 +561,57 @@ impl App {
             out.extend(d.list("members").iter().cloned());
             if d["chunk_index"].as_u64().unwrap_or(0) + 1 >= d["chunk_count"].as_u64().unwrap_or(1) { left -= 1 }
         }
-        self.asked.lock().unwrap().remove(&nonce);
+        drop(rx);
+        self.asked.lock().unwrap().retain(|a| !a.2.is_closed());
         out
     }
 
-    /// ValidUser and ValidReply: the mouse came to rest on a message. Like in Vencord, that's the only time what's
-    /// missing in one is looked up, never by itself when a channel opens or a message arrives.
-    pub fn rest_on(self: &Arc<Self>, ch: &str, id: &str) {
+    /// ValidUser and ValidReply: the mouse came to rest on a mention or on what a message replies to. Like in Vencord, that's the
+    /// only time that is looked up, never by itself when a channel opens, a message arrives or the mouse is elsewhere on a message.
+    pub fn rest_on(self: &Arc<Self>, ch: &str, id: &str, on: On) {
         let s = self.s();
-        if !s.plugins_may_ask { return }
-        let (users, reply) = {
-            let st = self.st();
-            let Some(m) = st.messages.get(id).map(|c| &c.msg).filter(|_| !st.deleted.contains_key(id)) else { return };
-            (if s.plugins.valid_user { messages::unknown_mentions(m, &st) } else { vec![] }, messages::unloaded(m, &st).filter(|_| s.plugins.valid_reply))
-        };
-        if users.is_empty() && reply.is_none() { return }
+        let st = self.st();
+        let Some(m) = st.messages.get(id).map(|c| &c.msg).filter(|_| !st.deleted.contains_key(id)) else { return };
         let (app, ch, id) = (self.clone(), ch.to_string(), id.to_string());
-        self.rt.spawn(async move { if app.fill_in(&id, users, reply).await { app.show_message(&ch, &id) } });
+        match on {
+            On::Quote => if let Some((of, to)) = messages::unloaded(m, &st).filter(|_| s.plugins.valid_reply) {
+                drop(st);
+                self.rt.spawn(async move { if app.load_reply(&of, to).await { app.show_message(&ch, &id) } });
+            },
+            On::Mention(k, n) => if let Some(u) = messages::unknown_mention(m, (k, n), &st).filter(|_| s.plugins.valid_user) {
+                drop(st);
+                // Like Vencord's queue: the latest is the next, and only five wait.
+                let mut q = self.hovered.lock().unwrap();
+                q.0.retain(|x| x.0 != u);
+                q.0.insert(0, (u, ch, id));
+                q.0.truncate(5);
+                if std::mem::replace(&mut q.1, true) { return }
+                self.rt.spawn(async move { loop {
+                    let next = { let mut q = app.hovered.lock().unwrap(); if q.0.is_empty() { q.1 = false; return } q.0.remove(0) };
+                    app.meet_mentioned(next).await
+                } });
+            },
+        }
     }
-    /// Whether anything was found out.
-    async fn fill_in(&self, id: &str, users: Vec<String>, reply: Option<(String, String)>) -> bool {
-        let mut new = false;
-        if let Some((ch, to)) = reply {
-            if self.st().unknown_users.insert(to.clone()) {
-                let r = self.ask(&format!("/channels/{ch}/messages?limit=1&around={to}")).await;
-                let mut st = self.st();
-                match r {
-                    Some((c, l)) if ok(c) => { match l.get(0).filter(|m| m.s("id") == Some(&to)) { Some(m) => st.cache_message(m), None => { st.gone.insert(to); } } new = true }
-                    // Not for this account.
-                    Some(_) => {}
-                    None => { st.unknown_users.remove(&to); }
-                }
-            }
+    /// Gets what a message replies to. Whether that changed how it looks.
+    async fn load_reply(&self, ch: &str, to: String) -> bool {
+        if !self.st().unknown_users.insert(to.clone()) { return false }
+        let r = self.ask(&format!("/channels/{ch}/messages?limit=1&around={to}")).await;
+        let mut st = self.st();
+        match r {
+            Some((c, l)) if ok(c) => { match l.get(0).filter(|m| m.s("id") == Some(&to)) { Some(m) => st.cache_message(m), None => { st.gone.insert(to); } } true }
+            // Not for this account.
+            Some(_) => false,
+            None => { st.unknown_users.remove(&to); false }
         }
-        // At most a few at once, and never the same one twice.
-        let mut found = vec![];
-        for u in users.into_iter().take(5) {
-            { let mut st = self.st(); if st.users.contains_key(&u) || !st.unknown_users.insert(u.clone()) { continue } }
-            let Some((_, v)) = self.ask(&format!("/users/{u}")).await else { self.st().unknown_users.remove(&u); break };
-            if v.s("username").is_some() { self.st().note_user(&v); found.push(v) }
-        }
-        if !found.is_empty() { if let Some(c) = self.st().messages.get_mut(id) { messages::add_mentions(&mut c.msg, &found); new = true } }
-        new
+    }
+    /// Gets who a message mentions, never the same one twice.
+    async fn meet_mentioned(&self, (u, ch, id): (String, String, String)) {
+        { let mut st = self.st(); if st.users.contains_key(&u) || !st.unknown_users.insert(u.clone()) { return } }
+        let Some((_, v)) = self.ask(&format!("/users/{u}")).await else { self.st().unknown_users.remove(&u); return };
+        if v.s("username").is_none() { return }
+        { let mut st = self.st(); st.note_user(&v); if let Some(c) = st.messages.get_mut(&id) { messages::add_mentions(&mut c.msg, &[v]) } }
+        self.show_message(&ch, &id);
     }
 }
 
@@ -773,7 +782,7 @@ async fn send_animation(app: &App, ch: &str, id: &str, what: Option<String>, s: 
     let file = tokio::task::spawn_blocking(move || gif::from_sticker(&got, size)).await.ok().flatten().ok_or_else(|| failed("it couldn't be converted"))?;
     let ask = json!({ "files": [{ "id": "0", "filename": format!("{id}.gif"), "file_size": file.len() }] });
     if too_big(&ask, ch, s, &app.st()) { return Err(TOO_LARGE) }
-    let slot = match app.clicked("POST", &format!("/channels/{ch}/attachments"), &ask.to_string()).await { Some((c, v)) if ok(c) => v, Some((403, _)) => return Err(MISSING), Some((413, _)) => return Err(TOO_LARGE), r => return Err(failed(&format!("no place for it ({:?})", r.map(|r| r.0)))) };
+    let slot = match app.ask_with("POST", &format!("/channels/{ch}/attachments"), &ask.to_string()).await { Some((c, v)) if ok(c) => v, Some((403, _)) => return Err(MISSING), Some((413, _)) => return Err(TOO_LARGE), r => return Err(failed(&format!("no place for it ({:?})", r.map(|r| r.0)))) };
     let slot = &slot["attachments"][0];
     let (Some(to), Some(name)) = (slot.s("upload_url").filter(|u| u.starts_with("https://") || cfg!(test)), slot.s("upload_filename")) else { return Err(failed("no place for it")) };
     // Only the address says whose it is.
@@ -905,7 +914,12 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
     if v["op"] != 0 { return vec![v] }
     let t = v.s("t").unwrap_or("").to_string();
     // An answer to a question of cutecord's. The client can use it too.
-    if t == "GUILD_MEMBERS_CHUNK" { if let Some(tx) = v["d"].s("nonce").and_then(|n| app.asked.lock().unwrap().get(n).cloned()) { let _ = tx.send(v["d"].clone()); } }
+    if t == "GUILD_MEMBERS_CHUNK" {
+        let d = &v["d"];
+        for (g, ids, tx) in app.asked.lock().unwrap().iter() {
+            if d.s("guild_id") == Some(g) && d.list("members").iter().map(|m| &m["user"]["id"]).chain(d.list("not_found")).all(|i| i.as_str().is_some_and(|i| ids.contains(i))) { let _ = tx.send(d.clone()); }
+        }
+    }
     if let Some(by) = match t.as_str() { "MESSAGE_REACTION_ADD" => Some(1), "MESSAGE_REACTION_REMOVE" => Some(-1), "MESSAGE_REACTION_REMOVE_ALL" | "MESSAGE_REACTION_REMOVE_EMOJI" => Some(0), _ => None } {
         { let mut st = app.st(); st.note_user(&v["d"]["member"]["user"]); st.react(&v["d"], by); }
         reacted::changed(app, &v["d"], by);
@@ -1137,8 +1151,7 @@ mod tests {
         app.note_home();
         assert_eq!((now(), app.st().favorite), (is("", "", false), false));
     }
-    /// With what's off by default on, so that it's tested.
-    fn quiet() -> Settings { Settings { plugins_may_ask: true, plugins: crate::settings::Plugins { keep_current_channel: false, fake_nitro: true, ..Default::default() }, ..Default::default() } }
+    fn quiet() -> Settings { Settings { plugins: crate::settings::Plugins { keep_current_channel: false, fake_nitro: true, ..Default::default() }, ..Default::default() } }
     /// The client loads messages, then the mouse rests on one. Notes what's asked in Discord's name.
     #[tokio::test]
     async fn nothing_is_looked_up_before_the_mouse_rests_on_it() {
@@ -1166,16 +1179,48 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(seen.lock().unwrap().is_empty());
         // Twice, as when the mouse comes back before there's an answer.
-        for _ in 0..2 { app.rest_on("9", "5") }
+        for _ in 0..2 { for on in [On::Quote, On::Mention(0, 1)] { app.rest_on("9", "5", on) } }
         // One may be told before the other is done.
         let told = tokio::time::timeout(Duration::from_secs(5), async { loop {
             if let Some(m) = app.told.lock().unwrap().iter().find(|m| !m["d"].list("mentions").is_empty()) { break m.clone() }
             tokio::time::sleep(Duration::from_millis(20)).await;
         } }).await.unwrap();
         assert_eq!((&told["t"], &told["s"], &told["d"]["mentions"][0]["username"], &told["d"]["referenced_message"]["id"]), (&json!("MESSAGE_UPDATE"), &Value::Null, &json!("ann"), &json!(MISSING)));
-        for i in ["5", "6", "7"] { app.rest_on("9", i) }
+        for i in ["5", "6", "7"] { for on in [On::Quote, On::Mention(0, 1)] { app.rest_on("9", i, on) } }
         tokio::time::sleep(Duration::from_millis(700)).await;
         assert_eq!(*seen.lock().unwrap(), [format!("GET /channels/9/messages?limit=1&around={MISSING}"), format!("GET /users/{WHO}")]);
+    }
+    /// The mouse goes over many mentions quickly: like in Vencord only the last few are looked up, the latest first.
+    #[tokio::test]
+    async fn only_the_last_few_mentions_wait() {
+        let app = App::new(quiet()).unwrap();
+        app.st().me = "1".into();
+        let who = |i: usize| format!("12345678901234567{i}");
+        for i in 0..9 { app.st().cache_message(&json!({ "id": i.to_string(), "type": 0, "channel_id": "9", "content": format!("<@{}>", who(i)), "author": { "id": "2", "username": "bob" }, "mentions": [] })) }
+        let seen: Arc<Mutex<Vec<String>>> = Default::default();
+        let log = seen.clone();
+        *app.discord.lock().unwrap() = Some(Box::new(move |_, at| { log.lock().unwrap().push(at.to_string()); (404, Value::Null) }));
+        for _ in 0..2 { for i in 0..9 { app.rest_on("9", &i.to_string(), On::Mention(0, 1)) } }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let seen = seen.lock().unwrap();
+        // The first may have gone out before the others came.
+        let l = &seen[seen.len() - 5..];
+        assert!(seen.len() <= 6 && l == [8, 7, 6, 5, 4].map(|i| format!("/users/{}", who(i))), "{seen:?}");
+    }
+    /// What still waits for its turn when the account changes isn't asked by the new one.
+    #[tokio::test]
+    async fn another_account_does_not_ask_for_the_one_before() {
+        let app = App::new(quiet()).unwrap();
+        app.st().me = "1".into();
+        let n = Arc::new(AtomicUsize::new(0));
+        let log = n.clone();
+        *app.discord.lock().unwrap() = Some(Box::new(move |_, _| { log.fetch_add(1, Ordering::Relaxed); (200, json!({})) }));
+        let l: Vec<_> = (0..3).map(|i| { let app = app.clone(); tokio::spawn(async move { app.ask(&format!("/users/{i}")).await }) }).collect();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        app.st().me = "2".into();
+        for (i, r) in l.into_iter().enumerate() { assert_eq!(r.await.unwrap().is_some(), i == 0) }
+        assert_eq!(n.load(Ordering::Relaxed), 1);
+        assert!(app.ask("/users/9").await.is_some());
     }
     #[test]
     fn requests_are_told_apart_by_path() {
@@ -1238,25 +1283,6 @@ mod tests {
         // Where you can't connect.
         assert!(app.clicked_voice(3, double).is_none());
         assert!(app.clicked_voice(3, double) == Some("You cannot join the user's Voice Channel") && joining().is_none());
-    }
-    #[tokio::test]
-    async fn plugins_ask_nothing_unless_they_may() {
-        let app = App::new(Settings { plugins: crate::settings::Plugins { who_reacted: true, valid_user: true, valid_reply: true, member_count: true, keep_current_channel: false, ..Default::default() }, ..Default::default() }).unwrap();
-        assert!(!app.may_ask());
-        app.st().me = "1".into();
-        let seen: Arc<Mutex<Vec<String>>> = Default::default();
-        let log = seen.clone();
-        *app.discord.lock().unwrap() = Some(Box::new(move |how, at| { log.lock().unwrap().push(format!("{how} {at}")); (200, json!([])) }));
-        let mut m = json!({ "id": "5", "channel_id": "9", "type": 19, "content": "<@77>", "author": { "id": "2", "username": "bob" }, "mentions": [], "message_reference": { "message_id": "4", "channel_id": "9" } });
-        dispatch(&app, &app.s(), json!({ "op": 0, "t": "MESSAGE_CREATE", "d": m.take() }));
-        app.rest_on("9", "5");
-        app.meet(&["Nuckyz", "Cynosphere"], true, || {});
-        assert!(app.ask("/users/5").await.is_none() && app.members("3", vec!["5".into()]).await.is_empty());
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(seen.lock().unwrap().is_empty(), "{:?}", seen.lock().unwrap());
-        // What's clicked still works.
-        app.clicked("DELETE", "/channels/9/messages/5", "").await.unwrap();
-        assert_eq!(*seen.lock().unwrap(), ["DELETE /channels/9/messages/5"]);
     }
     #[tokio::test]
     async fn requests_stay_the_clients_own() {
@@ -1421,10 +1447,13 @@ mod tests {
         assert!(app.incoming(b"not json").is_none() && app.outgoing(b"not json").is_none() && app.outgoing(br#"{"op":1,"d":5}"#).is_none());
         // An answer to cutecord's own question reaches both.
         let (tx, mut rx) = unbounded_channel();
-        app.asked.lock().unwrap().insert("77".into(), tx);
-        let chunk = json!({ "op": 0, "s": 6, "t": "GUILD_MEMBERS_CHUNK", "d": { "guild_id": "3", "members": [], "nonce": "77", "chunk_index": 0, "chunk_count": 1 } });
-        assert_eq!(app.incoming(chunk.to_string().as_bytes()), None);
+        app.asked.lock().unwrap().push(("3".into(), ["77".into(), "78".into()].into(), tx));
+        let answer = |g: &str, no: &str| json!({ "op": 0, "s": 6, "t": "GUILD_MEMBERS_CHUNK", "d": { "guild_id": g, "members": [], "not_found": [no, "78"], "chunk_index": 0, "chunk_count": 1 } });
+        let chunk = answer("3", "77");
+        // The client's own questions are about others.
+        for v in [&answer("4", "77"), &answer("3", "79"), &chunk] { assert_eq!(app.incoming(v.to_string().as_bytes()), None) }
         assert_eq!(rx.try_recv().unwrap(), chunk["d"]);
+        assert!(rx.try_recv().is_err());
         // The login goes out the way Discord wrote it.
         assert!(app.outgoing(json!({ "op": 2, "d": { "token": "t", "properties": { "a": 1 }, "client_state": { "guild_versions": { "3": 1 } } } }).to_string().as_bytes()).is_none());
     }

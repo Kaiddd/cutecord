@@ -286,8 +286,8 @@ impl Link {
             }
         }
     }
-    /// Has the client ask for members of a server. It gets the answer too, with this number.
-    pub fn members(&self, guild: u64, ids: &[u64], nonce: &str) -> Option<()> { self.command(guild, ids, nonce, None) }
+    /// Has the client ask for members of a server, exactly like it does itself. It gets the answer too.
+    pub fn members(&self, guild: u64, ids: &[u64]) -> Option<()> { self.command(guild, ids, "", None) }
     /// Has the client say this to Discord: `{"op":..,"d":..}`. It goes out in place of a command it knows how to make.
     pub fn say(&self, text: &str) -> Option<()> { self.command(0, &[0], &"0".repeat(text.len().max(ZEROS)), Some(text)) }
     fn command(&self, guild: u64, ids: &[u64], nonce: &str, instead: Option<&str>) -> Option<()> {
@@ -303,9 +303,10 @@ impl Link {
         b.extend(instead.unwrap_or("").bytes());
         let at = self.give(&b)?;
         out.later.push_back((Instant::now() + LATER, at));
-        // Lists that own nothing: the servers, the people, the nonce. Without presences.
+        // Lists that own nothing: the servers, the people, the nonce (`NONE` as its size: it has none). Without presences.
+        const NONE: usize = usize::MAX;
         let o = offset_of!(Room, command) + out.commands % FEW * 96;
-        self.write(o, &[kind, 0, at, 1, 0, at + 8, ids.len(), 0, at + 8 + ids.len() * 8, nonce.len(), 0, 0]).ok()?;
+        self.write(o, &[kind, 0, at, 1, 0, at + 8, ids.len(), if nonce.is_empty() { NONE } else { 0 }, at + 8 + ids.len() * 8, nonce.len(), 0, 0]).ok()?;
         self.write(offset_of!(Room, instead) + out.commands % FEW * 16, &[at + text, instead.map_or(0, str::len)]).ok()?;
         out.commands += 1;
         self.write(offset_of!(Room, commands), &[out.commands]).ok()?;
@@ -548,11 +549,11 @@ mod tests {
         l2.send(m2);
         assert!(tokio::time::timeout(Duration::from_secs(10), task).await.unwrap().unwrap() == many);
 
-        // A command: the list of servers, of people, and the number.
-        link.members(42, &[7, 8], "123").unwrap();
+        // A command: the list of servers and of people.
+        link.members(42, &[7, 8]).unwrap();
         let o = round(&mut noop, 0);
-        assert_eq!((o[0], o[1], o[2], o[4], o[5], o[7], o[8], o[10], o[11] as u8), (2, 6, 0, 1, 0, 2, 0, 3, 0));
-        unsafe { assert_eq!((*(o[3] as *const u64), *(o[6] as *const [u64; 2]), text(o[9], 3).as_str()), (42, [7, 8], "123")) }
+        assert_eq!((o[0], o[1], o[2], o[4], o[5], o[7], o[8], o[10], o[11] as u8), (2, 6, 0, 1, 0, 2, usize::MAX, 0, 0));
+        unsafe { assert_eq!((*(o[3] as *const u64), *(o[6] as *const [u64; 2])), (42, [7, 8])) }
         say(r#"{"op":8,"d":{"guild_id":["42"],"user_ids":["7","8"],"nonce":"123"}}"#);
         // One that stands for something else, which goes out in its place, and nothing else does.
         let want = r#"{"op":37,"d":{"subscriptions":{"42":{"channels":{"43":[[0,99]]}}}}}"#;

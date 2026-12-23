@@ -110,6 +110,23 @@ fn people<'a>(st: &'a State, name: &str) -> Vec<&'a str> {
 /// The message at a place: its element, channel and id.
 pub fn message(nodes: &[Node], (x, y): (i32, i32)) -> Option<(&Node, (&str, &str))> { nodes.iter().filter(|n| n.has(x, y)).find_map(|n| Some((n, n.id.strip_prefix("chat-messages-")?.rsplit_once('-')?))) }
 
+/// What the mouse can be on in a message that Vencord looks up: one of its mentions (which, and of how many), or the line with what it replies to.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum On { Mention(usize, usize), Quote }
+/// That, with the channel and the message.
+pub fn pointed(nodes: &[Node], (x, y): (i32, i32)) -> Option<(&str, &str, On)> {
+    let (n, (ch, id)) = message(nodes, (x, y))?;
+    // Everything in it follows it.
+    let at = nodes.iter().position(|m| std::ptr::eq(m, n))? + 1;
+    let own = || nodes[at..].iter().take_while(|c| !c.id.starts_with("chat-messages-")).filter(|c| c.inside(n));
+    let text = own().find(|c| c.id.strip_prefix("message-content-") == Some(id));
+    let within = |c: &Node| text.is_some_and(|t| c.inside(t));
+    let mentions: Vec<&Node> = own().filter(|c| c.kind == Role::Row && c.name.starts_with('@') && within(c)).collect();
+    if let Some(k) = mentions.iter().position(|c| c.has(x, y)) { return Some((ch, id, On::Mention(k, mentions.len()))) }
+    // That line is above the author's name.
+    own().find(|c| c.kind == Role::Row).filter(|c| c.has(x, y) && !within(c)).map(|_| (ch, id, On::Quote))
+}
+
 /// What was right-clicked, from the tree as it was before the menu opened.
 pub fn target(of: Of, nodes: &[Node], (x, y): (i32, i32), st: &State) -> Option<Target> {
     let msg = message(nodes, (x, y));
@@ -502,6 +519,17 @@ mod tests {
         assert_eq!(menu_of(["cm3-root-change-banner", "change-avatar"]), None);
         for i in ["user-profile-overflow-copy-info-1", "cm1-root-user-profile-overflow-block"] { assert_eq!(menu_of([i]), Some(Of::Profile)) }
         assert_eq!(menu_of(["user-profile-overflow-menu"]), None);
+    }
+    #[test]
+    fn only_mentions_and_quotes_are_looked_up() {
+        // As in Discord's tree: a reply to something that isn't loaded, with two mentions, and the message after it.
+        let chat = [n(Role::Row, "", "bob , hi", 0, 0, 500, 90), n(Role::Other, "chat-messages-5-77", "bob , hi", 0, 10, 500, 70), n(Role::Row, "", "Message could not be loaded", 90, 12, 170, 18), n(Role::Text, "", "Message could not be loaded", 90, 12, 170, 18),
+            n(Role::Text, "", "bob 2:48 AM", 70, 34, 400, 22), n(Role::Row, "", "bob", 70, 34, 60, 21), n(Role::Other, "message-content-77", "", 70, 56, 400, 22), n(Role::Row, "", "@unknown-user", 70, 56, 100, 21), n(Role::Text, "", " and ", 170, 56, 30, 22),
+            n(Role::Row, "", "@unknown-user", 200, 56, 100, 21), n(Role::Row, "", "#general", 300, 56, 60, 21), n(Role::Other, "chat-messages-5-78", "bob , ho", 0, 80, 500, 48), n(Role::Row, "", "bob", 70, 82, 60, 21), n(Role::Other, "message-content-78", "ho", 70, 104, 400, 22)];
+        let on = |x, y| pointed(&chat, (x, y));
+        assert_eq!([on(100, 20), on(100, 60), on(250, 60)], [Some(("5", "77", On::Quote)), Some(("5", "77", On::Mention(0, 2))), Some(("5", "77", On::Mention(1, 2)))]);
+        // The rest of the message, the author, a channel, and nothing at all.
+        for (x, y) in [(400, 20), (90, 40), (180, 60), (320, 60), (450, 60), (100, 110), (100, 300)] { assert_eq!(on(x, y), None, "{x},{y}") }
     }
     #[test]
     fn finds_what_was_clicked() {

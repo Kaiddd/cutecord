@@ -710,7 +710,6 @@ impl Build<'_> {
                 self.heading("Settings")?;
                 self.text("Hint: every plugin is on the Plugins page. These are about the client itself.", 14., 400, Ink::Muted, 20.)?;
                 self.toggle(Some(Act::Option("disable_analytics")), self.s.disable_analytics, "Block Discord Analytics", "Block Discord's tracking analytics", 8.)?;
-                self.toggle(Some(Act::Option("plugins_may_ask")), self.s.plugins_may_ask, "Let Plugins Ask Discord", "WhoReacted, ValidUser, ValidReply, MemberCount's tooltip, ServerInfo and plugin authors look things up in your account's name. Vencord does this too, but it's traffic Discord wouldn't make by itself, and accounts have been locked with it. While it's off they only show what your client already knows.", 8.)?;
                 for p in PLUGINS.iter().filter(|p| p.tags.contains(&CLIENT)) { self.toggle(Some(Act::Plugin(p.id)), self.s.plugins.get(p.id) == Some(true), p.name, p.about, 8.)? }
                 self.line();
                 self.y += 16.;

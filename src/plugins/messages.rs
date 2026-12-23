@@ -242,18 +242,21 @@ pub fn unloaded(m: &Value, st: &State) -> Option<(String, String)> {
     (!st.messages.contains_key(id) && !st.gone.contains(id)).then(|| (ch.into(), id.into()))
 }
 
-/// Mentioned users that the message doesn't describe and the client may not know.
-pub fn unknown_mentions(m: &Value, st: &State) -> Vec<String> {
+/// Who a mention is about, if the message doesn't describe them and the client may not know them: the `k`th of the `n` shown in it.
+pub fn unknown_mention(m: &Value, (k, n): (usize, usize), st: &State) -> Option<String> {
     let c = m.s("content").unwrap_or("");
-    let mut out: Vec<String> = vec![];
-    for part in c.split("<@").skip(1) {
-        let Some((id, _)) = part.split_once('>') else { continue };
-        let id = id.trim_start_matches('!');
-        if id.len() < 17 || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) { continue }
-        if m.list("mentions").iter().any(|u| u.s("id") == Some(id)) || st.users.contains_key(id) || st.unknown_users.contains(id) || out.iter().any(|o| o == id) { continue }
-        out.push(id.into());
-    }
-    out
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    // Those of roles look the same.
+    let all: Vec<&str> = c.split("<@").skip(1).filter_map(|p| Some(p.split_once('>')?.0)).filter(|t| digits(t.trim_start_matches(['!', '&']))).collect();
+    let unknown = |t: &&str| {
+        let id = t.trim_start_matches('!');
+        ((17..=20).contains(&id.len()) && digits(id) && !m.list("mentions").iter().any(|u| u.s("id") == Some(id)) && !st.users.contains_key(id) && !st.unknown_users.contains(id)).then(|| id.to_string())
+    };
+    if all.len() == n { return all.get(k).and_then(unknown) }
+    // Some aren't shown as mentions, like those in code. Only without a doubt who it is.
+    let mut l: Vec<String> = all.iter().filter_map(unknown).collect();
+    l.dedup();
+    if l.len() == 1 { l.pop() } else { None }
 }
 
 pub fn add_mentions(m: &mut Value, users: &[Value]) {
@@ -512,9 +515,12 @@ mod tests {
     fn mentions() {
         let mut st = State::default();
         let mut m = msg(1, "<@123456789012345678> <@!223456789012345678> <@123456789012345678> <@12> <@&323456789012345678>", false);
-        assert_eq!(unknown_mentions(&m, &st), ["123456789012345678", "223456789012345678"]);
+        let who = |m: &Value, k, n, st: &State| unknown_mention(m, (k, n), st).unwrap_or_default();
+        assert_eq!([0, 1, 2, 3, 4, 5].map(|k| who(&m, k, 5, &st)), ["123456789012345678", "223456789012345678", "123456789012345678", "", "", ""]);
+        // It's not clear which of them is shown.
+        assert_eq!(who(&m, 0, 1, &st), "");
         st.unknown_users.insert("223456789012345678".into());
-        assert_eq!(unknown_mentions(&m, &st).len(), 1);
+        assert_eq!((who(&m, 1, 5, &st), who(&m, 0, 1, &st)), (String::new(), "123456789012345678".into()));
         add_mentions(&mut m, &[json!({ "id": "123456789012345678" }), json!({ "id": "999" })]);
         assert_eq!(m["mentions"].as_array().unwrap().len(), 1);
     }

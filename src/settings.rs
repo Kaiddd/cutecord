@@ -54,8 +54,8 @@ plugins! {
     text_replace "TextReplace" ["Chat", "Customisation", "Utility"] true "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server";
     typing_indicator "TypingIndicator" ["Notifications", "Appearance", "Servers"] true "Adds an indicator if someone is typing on a channel.";
     user_voice_show "UserVoiceShow" ["Voice", "Appearance", "Friends"] true "Shows an indicator when a user is in a Voice Channel";
-    valid_reply "ValidReply" ["Chat", "Utility"] true "Fixes \"Message could not be loaded\" on a reply when the mouse rests on it";
-    valid_user "ValidUser" ["Chat", "Utility"] true "Fix mentions for unknown users showing up as '@unknown-user' (rest the mouse on the message to fix it)";
+    valid_reply "ValidReply" ["Chat", "Utility"] true "Fixes \"Message could not be loaded\" upon hovering over the reply";
+    valid_user "ValidUser" ["Chat", "Utility"] true "Fix mentions for unknown users showing up as '@unknown-user' (hover over a mention to fix it)";
     view_icons "ViewIcons" ["Media", "Servers", "Appearance"] true "Makes avatars and banners in user profiles clickable, adds View Icon/Banner/Avatar Decoration entries in the user, server and group channel context menu.";
     view_raw "ViewRaw" ["Chat", "Developers"] true restart "Copy and view the raw content/data of any message, channel or guild";
     voice_download "VoiceDownload" ["Voice", "Media"] true restart "Adds a download to voice messages.";
@@ -284,8 +284,6 @@ pub struct Settings {
     pub disable_analytics: bool,
     /// On in Vencord. Off here until somebody asks for it, since it sends something again.
     pub allow_badge_tracking: bool,
-    /// Whether plugins may ask Discord for something by themselves. Vencord's do. Off here: all that comes from this account is what Discord does itself.
-    pub plugins_may_ask: bool,
     pub free_will_lockout: bool,
     pub free_will_onboarding: bool,
     pub volume_multiplier: f32,
@@ -309,7 +307,7 @@ impl Default for Settings {
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
             click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
             fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_stream_quality: true, fake_nitro_no_embed_check: false, request_dates: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
-            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, inverse_shift_reply: false, fake_nitro_emoji_size: 48, text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }], raw_click: "Left".into(), raw_message_menu: false, raw_button: true, history_button: true, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, who_reacted_clickable: true, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_event_quotes: true, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], loading_delimiter: "|".into(), disable_analytics: true, allow_badge_tracking: false, plugins_may_ask: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., gradient: None, boosted_volumes: Default::default(),
+            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, inverse_shift_reply: false, fake_nitro_emoji_size: 48, text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }], raw_click: "Left".into(), raw_message_menu: false, raw_button: true, history_button: true, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, who_reacted_clickable: true, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_event_quotes: true, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], loading_delimiter: "|".into(), disable_analytics: true, allow_badge_tracking: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., gradient: None, boosted_volumes: Default::default(),
         }
     }
 }
