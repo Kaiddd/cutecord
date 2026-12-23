@@ -383,15 +383,15 @@ fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], signs: &[Option<(usiz
         y += 32.;
     }
     y += 8.;
-    // A box with a heading and a grid of columns at least 192 wide; `cell` draws one and says how high it is.
-    let card = |items: &mut Vec<Item>, y: &mut f32, heading: &str, n: usize, gap: f32, cell: &dyn Fn(&mut Vec<Item>, usize, f32, f32, f32) -> Result<f32>| -> Result<()> {
+    // A box with a heading and a grid of columns at least that wide; `cell` draws one and says how high it is.
+    let card = |items: &mut Vec<Item>, y: &mut f32, heading: &str, n: usize, (least, gap): (f32, f32), cell: &dyn Fn(&mut Vec<Item>, usize, f32, f32, f32) -> Result<f32>| -> Result<()> {
         let (at, top) = (items.len(), *y);
         items.push(item(Shape::Card, None, None, x, top, cw, 0.));
         let (l, tw, th) = d.text(heading, 16., 600, cw - 34., 1)?;
         items.push(item(Shape::Text(Ink::Text), None, Some(l), x + 17., top + 17., tw, th));
         *y += 17. + th + 8.;
         let inner = cw - 34.;
-        let columns = (((inner + 16.) / 208.) as usize).max(1);
+        let columns = (((inner + 16.) / (least + 16.)) as usize).max(1);
         let one = (inner + 16.) / columns as f32 - 16.;
         for row in 0..n.div_ceil(columns) {
             let mut high = 0f32;
@@ -405,20 +405,21 @@ fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], signs: &[Option<(usiz
     };
     if p.connected.is_some() {
         let none = l.people.is_empty();
-        card(&mut items, &mut y, &if none { "Connected".into() } else { format!("Connected - {}", l.people.len()) }, l.people.len().max(1), 0., &|items, i, cx, cy, one| {
+        card(&mut items, &mut y, &if none { "Connected".into() } else { format!("Connected - {}", l.people.len()) }, l.people.len().max(1), (cw, 4.), &|items, i, cx, cy, one| {
             let Some((name, _, id)) = l.people.get(i) else { let (l, tw, th) = d.text("Nobody is connected right now.", 14., 400, one, 0)?; items.push(item(Shape::Text(Ink::Muted), None, Some(l), cx, cy, tw, th)); return Ok(th) };
-            items.push(item(Shape::Lit, Some(Act::Profile(*id)), None, cx, cy, one, 40.));
+            let (l, tw, th) = d.text(name, 16., 500, one - 48., 1)?;
+            let tw = tw.min(one - 48.);
+            items.push(item(Shape::Lit, Some(Act::Profile(*id)), None, cx - 8., cy, tw + 56., 40.));
+            items.push(item(Shape::Text(Ink::Text), None, Some(l), cx + 40., cy + (40. - th) / 2., tw + 1., th));
             // Until the picture is there, a letter.
-            if let Some(n) = faces[i] { items.push(item(Shape::Image(n, 16.), None, None, cx + 8., cy + 4., 32., 32.)) } else {
+            if let Some(n) = faces[i] { items.push(item(Shape::Image(n, 16.), None, None, cx, cy + 4., 32., 32.)) } else {
                 let (l, ..) = d.text(&name.chars().take(1).collect::<String>().to_uppercase(), 14., 600, 32., 1)?;
-                items.push(item(Shape::Initial, None, Some(l), cx + 8., cy + 4., 32., 32.));
+                items.push(item(Shape::Initial, None, Some(l), cx, cy + 4., 32., 32.));
             }
-            let (l, _, th) = d.text(name, 16., 500, one - 60., 1)?;
-            items.push(item(Shape::Text(Ink::Text), None, Some(l), cx + 48., cy + (40. - th) / 2., one - 60., th));
             Ok(40.)
         })?;
     }
-    card(&mut items, &mut y, "Details", p.details.len(), 12., &|items, i, cx, cy, one| {
+    card(&mut items, &mut y, "Details", p.details.len(), (192., 12.), &|items, i, cx, cy, one| {
         let (label, value) = &p.details[i];
         let (l, _, lh) = d.text(label, 12., 500, one, 1)?;
         items.push(item(Shape::Text(Ink::Muted), None, Some(l), cx, cy, one, lh));
