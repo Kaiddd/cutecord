@@ -1,5 +1,6 @@
 //! VolumeBooster: user volumes above 200%, up to that times the multiplier.
 //!
+//! What Discord keeps is loudness, not percent: they are the same at 200, but 400% is 794.
 //! Discord syncs these volumes to the account. Boosted ones stay on this PC: Discord's servers are told
 //! 200%, the most its own slider allows, and what comes back is turned into the boosted value again.
 //! Both are the same length, so the settings (a protobuf) are changed in place and never re-encoded.
@@ -56,9 +57,9 @@ fn edit(proto: &mut Value, mut f: impl FnMut(&str, f32) -> f32) -> bool {
     changed
 }
 
-/// Settings on their way to Discord. Returns whether they were changed; `boosts` is updated.
-pub fn outgoing(proto: &mut Value, boosts: &mut Boosts, multiplier: f32) -> bool {
-    edit(proto, |k, v| if v > NORMAL_MAX { boosts.insert(k.into(), v.min(NORMAL_MAX * multiplier)); NORMAL_MAX } else { boosts.remove(k); v })
+/// Settings on their way to Discord. Returns whether they were changed; `boosts` is updated. The slider is what limits them.
+pub fn outgoing(proto: &mut Value, boosts: &mut Boosts) -> bool {
+    edit(proto, |k, v| if v > NORMAL_MAX { boosts.insert(k.into(), v); NORMAL_MAX } else { boosts.remove(k); v })
 }
 /// Settings coming from Discord. A volume set lower on another device wins over the boost.
 pub fn incoming(proto: &mut Value, boosts: &Boosts) { edit(proto, |k, v| if v == NORMAL_MAX { boosts.get(k).copied().unwrap_or(v) } else { v }); }
@@ -74,18 +75,18 @@ mod tests {
     }
     #[test]
     fn boosts_stay_here_and_come_back() {
-        let (mut p, mut b) = (proto(350.), Boosts::new());
-        assert!(outgoing(&mut p, &mut b, 2.));
-        assert_eq!((&p, b.get("user/77")), (&proto(200.), Some(&350.)));
+        let (mut p, mut b) = (proto(794.), Boosts::new());
+        assert!(outgoing(&mut p, &mut b));
+        assert_eq!((&p, b.get("user/77")), (&proto(200.), Some(&794.)));
         incoming(&mut p, &b);
-        assert_eq!(p, proto(350.));
+        assert_eq!(p, proto(794.));
         let mut lower = proto(80.);
         incoming(&mut lower, &b);
         assert_eq!(lower, proto(80.));
-        assert!(!outgoing(&mut lower, &mut b, 2.) && b.is_empty());
+        assert!(!outgoing(&mut lower, &mut b) && b.is_empty());
     }
     #[test]
     fn anything_else_is_untouched() {
-        for s in ["", "AAAA", "//////8=", "not base64!"] { let mut v = Value::from(s); assert!(!outgoing(&mut v, &mut Boosts::new(), 2.)); assert_eq!(v, s) }
+        for s in ["", "AAAA", "//////8=", "not base64!"] { let mut v = Value::from(s); assert!(!outgoing(&mut v, &mut Boosts::new())); assert_eq!(v, s) }
     }
 }

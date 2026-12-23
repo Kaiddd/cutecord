@@ -696,8 +696,8 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
             if *n == "2" { app.note_favorites(&b["settings"], false) }
             if s.plugins.volume_booster {
                 let mut now = app.settings.write().unwrap();
-                let (volumes, by) = (now.boosted_volumes.clone(), now.volume_multiplier);
-                volume::outgoing(&mut b["settings"], &mut now.boosted_volumes, by);
+                let volumes = now.boosted_volumes.clone();
+                volume::outgoing(&mut b["settings"], &mut now.boosted_volumes);
                 if now.boosted_volumes != volumes { now.save() }
             }
             if *n == "1" && s.plugins.fake_nitro && app.st().premium != 2 {

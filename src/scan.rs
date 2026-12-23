@@ -220,7 +220,19 @@ impl Pe {
         }).collect())
     }
 
-    /// VolumeBooster: the user and stream volume sliders end at 200, and so does what they set.
+    /// Where the first group of a pattern is that must be in the code exactly once.
+    fn spot(&self, what: &str, re: &str) -> Result<usize> {
+        let re = regex::bytes::Regex::new(&format!("(?s-u){re}"))?;
+        let at = self.code_matches(&re)?;
+        if at.len() != 1 { bail!("{what}: found {} places", at.len()) }
+        let c = re.captures(self.bytes(at[0], 256).context("at the end")?).context("cut off")?;
+        Ok(at[0] + c.get(1).context("no group")?.start())
+    }
+    /// `minss a, b` where `a` is a maximum: made `movss a, b`, there is none. `at` is the byte that tells them apart.
+    fn no_maximum(at: usize) -> Patch { Patch { what: "volume limit".into(), rva: at, old: vec![0x5d], new: vec![0x10] } }
+
+    /// VolumeBooster: the user and stream volume sliders end at 200, and so does what they set. The sliders are
+    /// in percent, everything after them in loudness (400% is 794), so only the sliders get another end.
     pub fn volume_patches(&self, multiplier: f32) -> Result<Vec<Patch>> {
         let new = self.find_rdata(&(crate::volume::NORMAL_MAX * multiplier).to_le_bytes())?.into_iter().find(|a| a % 4 == 0).context("volume: no constant to use")?;
         let loads = self.float_loads(crate::volume::NORMAL_MAX)?;
@@ -231,7 +243,7 @@ impl Pe {
                 let at = l.1 + 4 + i + 8;
                 let to = at as i64 + i32::from_le_bytes(b.get(i + 4..i + 8).map_or([0; 4], |x| x.try_into().unwrap())) as i64;
                 self.bytes(to as usize, 8) == Some(&100f64.to_le_bytes())
-            }))).map(|l| patch(l.1)).collect();
+            }))).map(|l| Self::no_maximum(l.1 + 6)).collect();
         // The sliders: whatever the code naming "User Volume" calls, and the small wrappers passing 200 as the maximum.
         let mut parts = vec![];
         for a in self.find_rdata(b"User VolumeUSER_VOLUMEuser-volume")? { for off in [0, 11, 22] { for r in self.lea_refs(a + off)? { let f = self.function_range(r)?; if !parts.contains(&f) { parts.push(f) } } } }
@@ -242,7 +254,26 @@ impl Pe {
         }
         let sliders: Vec<Patch> = loads.iter().filter(|l| l.2 == 2 && self.function_range(l.0).is_ok_and(|(a, b)| callees.contains(&(a as i64)) || b - a < 64)).map(|l| patch(l.1)).collect();
         if !(1..=4).contains(&clamps.len()) || !(1..=6).contains(&sliders.len()) { bail!("volume limit: found {} setters and {} sliders", clamps.len(), sliders.len()) }
-        Ok([clamps, sliders].concat())
+        // Loudness back to percent, for where a slider starts: min(200.0), which is all that's left to do there.
+        let percent = self.spot("volume in percent", r"\x48\x83\xec\x28\x0f\x28\xc8\x0f\x57\xc0\x0f\x2e\xc1\x73..{60,110}?(\xf2\x0f\x5d\x05....)\xf2\x0f\x5a\xc0\x48\x83\xc4\x28\xc3")?;
+        let percent = Patch { what: "volume limit".into(), rva: percent, old: self.bytes(percent, 8).unwrap().into(), new: vec![0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0] };
+        // The slider in a stream's corner: what's drawn, what dragging sets, and its arrow keys.
+        let drawn = self.spot("stream slider", r"\x0f\x2e.\x41.....\x44\x0f\x42.\xf3\x0f\x5e\x05(....)\x0f\x28\xf8")?;
+        let dragged = self.spot("stream slider", r"\xf3\x0f\x5d\xf7.{6}\xe8....\x49\x89\xc6\x49\x89\xd7\xf3\x0f\x59\x35(....)\x0f\x28\xc6\xe8")?;
+        let keys = self.spot("volume keys", r"\xe8....\x0f\x28\xf0.{0,16}?\xf3\x0f\x58\x35....\xf3\x0f\x5d\x35(....)\xeb.\xf3\x0f\x58\x35....\x0f\x57\xc0\xf3\x0f\x5f\xf0")?;
+        // What a call keeps of a user's volume, and what it hands on.
+        let call = self.spot("volume in calls", r"\x0f\x57\xd2\xf3\x0f\x5f\xd1\xf3\x0f\x10\x05....\xf3\x0f(\x5d)\xc2\x0f\x2e\xc0\x7a.\x0f\x2e\x81")?;
+        let on = self.spot("volume in calls", r"\x0f\x57\xc9\xf3\x0f\x5f\xc8\xf3\x0f\x10\x35....\xf3\x0f(\x5d)\xf1\x48\xc7\x44\x24.\x01")?;
+        Ok([clamps, sliders, vec![percent, patch(drawn), patch(dragged), patch(keys), Self::no_maximum(call), Self::no_maximum(on)]].concat())
+    }
+
+    /// VolumeBooster: the module that plays calls makes nothing louder than twice either. The way in, then where it's
+    /// set for someone who is talking, for someone who joins, and for someone whose sound comes later.
+    pub fn loudness_patches(&self) -> Result<Vec<Patch>> {
+        [r"\x0f\x57\xc9\xf3\x0f\x5f\xc8\xf3\x0f\x10\x05....\xf3\x0f(\x5d)\xc1\xf3\x0f\x5e\x05....\xc3",
+            r"\xf3\x0f\x5f\xc6\xf3\x0f\x10\x35....\xf3\x0f(\x5d)\xf0\xf3\x0f\x11\xb6..\xff\xff",
+            r"\xf3\x0f\x5f\x89..\xff\xff\xf3\x0f\x10\x05....\xf3\x0f(\x5d)\xc1\x0f\xb6\x89..\xff\xff",
+            r"\xf3\x0f\x5f\x85....\x48\x8b\x0f\xf3\x0f\x10\x0d....\xf3\x0f(\x5d)\xc8\x48\x83\xc1.\xe8"].iter().map(|re| self.spot("loudness", re).map(Self::no_maximum)).collect()
     }
 
     /// DisableCallIdle: when the timer for being alone in a call fires, Discord checks that you still
@@ -704,7 +735,7 @@ mod tests {
     fn options_change_what_is_patched() {
         let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
         let pe = Pe::open(Path::new(&p)).unwrap();
-        for m in [1., 1.5, 2., 2.5, 3., 3.5, 4., 4.5, 5.] { assert_eq!(pe.volume_patches(m).unwrap().len(), 5, "{m}") }
+        for m in [1., 1.5, 2., 2.5, 3., 3.5, 4., 4.5, 5.] { assert_eq!(pe.volume_patches(m).unwrap().len(), 11, "{m}") }
         let free = |a, b| pe.permission_patches(a, b).unwrap().len();
         assert_eq!((free(true, true), free(true, false), free(false, true), free(false, false)), (2, 1, 1, 0));
         let lines = |own: &[&str], preset, discords| pe.loading_line_patches(&own.iter().map(|q| q.to_string()).collect::<Vec<_>>(), preset, discords, true).unwrap();
