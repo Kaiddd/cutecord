@@ -86,22 +86,36 @@ pub fn picture(a: &mut Value, s: &Settings) {
 /// Code blocks can't be made of that, and stay as they are. `mark` is the "(edited)" that goes behind it.
 fn dimmed(old: &str, mark: &str) -> String {
     let fences = old.matches("```").count();
-    let (mut out, mut open) = (String::new(), false);
+    let (mut out, mut open) = (vec![], false);
     for l in old.lines() {
         let n = if fences % 2 == 0 { l.matches("```").count() } else { 0 };
-        if open || n > 0 { out += &format!("{l}\n") } else if !l.trim().is_empty() { out += &format!("-# {MARK}{l}\n") }
+        let (t, heading) = (l.trim(), l.trim_start_matches('#'));
+        if open || n > 0 { out.push((l.to_string(), false)) }
+        // These have a size of their own, and can't be both.
+        else if t.starts_with("-# ") || heading.starts_with(' ') && (1..=3).contains(&(l.len() - heading.len())) && !heading.trim().is_empty() { out.push((t.into(), false)) }
+        else if let Some(x) = ["- ", "* "].iter().find_map(|x| t.strip_prefix(x)) { out.push((format!("-# \u{2022} {x}"), true)) }
+        else if !t.is_empty() { out.push((format!("-# {t}"), true)) }
         open ^= n % 2 == 1;
     }
-    // "(edited)" goes after the last line, or below a code block.
-    let code = old.trim_end().ends_with("```") && fences % 2 == 0;
-    let t = out.trim_end_matches('\n');
-    // A picture that got a text later.
-    if t.is_empty() { return format!("-# {MARK}{mark}\n") }
-    if code { return format!("{t}\n-# {MARK}{mark}\n") }
-    // One of these left open in the text would end at the first one of ours.
-    let last = t.rsplit('\n').next().unwrap_or("");
-    let own = last.starts_with(&format!("-# {MARK}")) && ["__", "~~"].iter().all(|x| last.matches(x).count() % 2 == 0);
-    format!("{t} {}\n", if own { mark } else { "(edited)" })
+    // "(edited)" goes after the last line, or below a code block or a heading.
+    match out.last_mut() {
+        Some((l, true)) => {
+            // One of these left open in the text would end at the first one of ours.
+            let own = ["__", "~~"].iter().all(|x| l.matches(x).count() % 2 == 0);
+            *l += &format!(" {}", if own { mark } else { "(edited)" })
+        }
+        Some((l, _)) if (!l.trim_end().ends_with("```") || fences % 2 == 1) && !l.starts_with('#') => *l += " (edited)",
+        // Also for a picture that got a text later.
+        _ => out.push((format!("-# {mark}"), true)),
+    }
+    out.iter().map(|(l, ours)| if *ours { format!("{l}{}{MARK}\n", base(l)) } else { format!("{l}\n") }).collect()
+}
+
+/// What goes between a line and `MARK`: a blank letter if Discord wouldn't keep the mark behind that line's last one, or if the line
+/// ends with a link, which the mark would become part of.
+fn base(l: &str) -> &'static str {
+    let hidden = |c: char| matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}');
+    if l.ends_with(hidden) || l.rsplit(char::is_whitespace).next().is_some_and(|w| w.contains("://") && !w.ends_with([')', '>'])) { " \u{2800}" } else { "" }
 }
 
 /// "(edited)" with a tooltip that says when, like Vencord's: a link with a title. It would lead to the message itself, but dimmed.rs takes that away.
@@ -438,8 +452,10 @@ mod tests {
         let (mut s, mut st) = (Settings::default(), State { dimmed: true, ..Default::default() });
         for (i, t) in ["one\n\n# two", "```rs\nlet a;\n\nb\n```", "x ```a``` y\nz", "``` open\nb", "now"].iter().enumerate() { incoming(&mut msg(1, t, i > 0), &s, &mut st); }
         let text = |s: &Settings, st: &mut State| { let mut m = msg(1, "now", true); decorate(&mut m, s, st); m["content"].as_str().unwrap().replace(MARK, "~").replace(EDITED, "(E)") };
-        assert_eq!(text(&s, &mut st), "-# ~one\n-# ~# two (E)\n```rs\nlet a;\n\nb\n```\n-# ~(E)\nx ```a``` y\n-# ~z (E)\n-# ~``` open\n-# ~b (E)\nnow");
-        for (old, new) in [("", "-# ~(E)\n"), ("a __b", "-# ~a __b (edited)\n"), ("a __b__ ~~c~~", "-# ~a __b__ ~~c~~ (E)\n"), ("a\nx ```b``` c", "-# ~a\nx ```b``` c (edited)\n")] { assert_eq!(dimmed(old, EDITED).replace(MARK, "~").replace(EDITED, "(E)"), new) }
+        assert_eq!(text(&s, &mut st), "-# one~\n# two\n-# (E)~\n```rs\nlet a;\n\nb\n```\n-# (E)~\nx ```a``` y\n-# z (E)~\n-# ``` open~\n-# b (E)~\nnow");
+        for (old, new) in [("", "-# (E)~\n"), ("a __b", "-# a __b (edited)~\n"), ("a __b__ ~~c~~", "-# a __b__ ~~c~~ (E)~\n"), ("a\nx ```b``` c", "-# a~\nx ```b``` c (edited)\n"),
+            ("- a\n* b", "-# \u{2022} a~\n-# \u{2022} b (E)~\n"), ("## h\n#no\n#### no\n-# small", "## h\n-# #no~\n-# #### no~\n-# small (edited)\n"),
+            ("see https://a.b/c \n\u{2764}\u{fe0f}\n[a](https://a.b)\n<https://a.b>\nd", "-# see https://a.b/c \u{2800}~\n-# \u{2764}\u{fe0f} \u{2800}~\n-# [a](https://a.b)~\n-# <https://a.b>~\n-# d (E)~\n")] { assert_eq!(dimmed(old, EDITED).replace(MARK, "~").replace(EDITED, "(E)"), new) }
         // Each says when it was replaced: by the next one, the last by what's there now.
         st.edits.insert("1".into(), vec![Old { text: "a".into(), at: "2026-01-02T03:04:05+00:00".into() }, Old { text: "b".into(), at: "2026-01-05T12:00:00+00:00".into() }]);
         st.channel_guild.insert("9".into(), "4".into());
@@ -447,7 +463,7 @@ mod tests {
         m["edited_timestamp"] = "2026-02-07T12:00:00+00:00".into();
         decorate(&mut m, &s, &mut st);
         let date = |t: &str| crate::server::full_date(secs_from_iso(t).unwrap()).replace('\'', "\u{2019}");
-        let line = |t: &str, at: &str| format!("-# {MARK}{t} [__~~(edited)~~__](<https://discord.com/channels/4/9/1> \"{}\")\n", date(at));
+        let line = |t: &str, at: &str| format!("-# {t} [__~~(edited)~~__](<https://discord.com/channels/4/9/1> \"{}\"){MARK}\n", date(at));
         assert_eq!(m["content"], line("a", "2026-01-05T12:00:00+00:00") + &line("b", "2026-02-07T12:00:00+00:00") + "now");
         s.delete_style = "cutecord".into();
         assert!(!text(&s, &mut st).contains('~'));
@@ -461,12 +477,12 @@ mod tests {
         let is = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
         assert_eq!(see(msg(1, "a", false), &s, &mut st), is("a", "", ""));
         // Discord keeps the real text, also in the edit box, and draws the other.
-        for _ in 0..2 { assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "1", "-# ~a (edited)\nb")) }
+        for _ in 0..2 { assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "1", "-# a (edited)~\nb")) }
         // Deleting it, taking the highlight off, and forgetting all that make it look different each time.
         deleted(&json!({ "id": "1", "channel_id": "9" }), &s, &mut st);
-        assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "2", "-# ~a (edited)\nb "));
+        assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "2", "-# a (edited)~\nb "));
         st.plain.insert("1".into());
-        assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "3", "-# ~a (edited)\nb"));
+        assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "3", "-# a (edited)~\nb"));
         dismiss("1", &mut st);
         assert_eq!(see(msg(1, "b", true), &s, &mut st), is("b", "4", ""));
         // Files an edit took away are only here.

@@ -1,6 +1,6 @@
 //! MessageLogger: a message's old versions, and links in deleted messages, in Vencord's colours.
 //!
-//! A line of small grey text ("-# ") that starts with `MARK` is one of ours. Where Discord asks for the colour of
+//! A line of small grey text ("-# ") that ends with `MARK` is one of ours. Where Discord asks for the colour of
 //! small text, our code gives those lines the size and colour of normal text, a bit fainter. In a message whose text
 //! is the red of a deleted one, all small text is red as well, and links and headings are of a darker red.
 //!
@@ -11,34 +11,41 @@ use crate::{scan::{Patch, Pe}, sidebar::Extension};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 
-/// Two spaces without a width.
-pub const MARK: &str = "\u{200b}\u{200b}";
+/// Can't be seen. Discord takes such letters out of what it shows, but for a single one right behind something that can be seen.
+pub const MARK: &str = "\u{200c}";
 /// Goes behind an old version.
 pub const EDITED: &str = "__~~(edited)~~__";
 /// The shared memory, from 0x10 on, for the "(edited)" that's being drawn: the piece of text it is, its size, and whether what
-/// was drawn last is one.
+/// was drawn last is one. Then where logged.rs keeps the red of deleted messages, and that red, as it is there and as Discord has colours.
 pub const ROOM: usize = 0x1000;
+/// Where that address goes. Without it nothing is red.
+pub const RED: usize = 0x20;
 
 // The slots: the shared memory, two functions of Discord's, then where a piece of text says that it's in a heading, that it's
 // muted, that it's a mention, five kinds with a colour of their own (the second, third and fifth are links), underlined, and struck through.
-// Then two more functions: what comes after a piece's style, and what frees where a link leads.
+// Then two more functions: what comes after a piece's style, and what frees where a link leads. Last, for messages in the chat, which
+// have their own copies of all this: where the normal style is in what's asked for, where a piece is in the frame, and what makes a piece's text.
+// And where a piece says that it's code.
 // Discord's functions get everything the way they would have without us.
 core::arch::global_asm!(r#"
 .globl cc_dimmed_small
 .globl cc_dimmed_piece
 .globl cc_dimmed_size
 .globl cc_dimmed_click
+.globl cc_dimmed_chat
+.globl cc_dimmed_made
 .globl cc_dimmed_slots
 .globl cc_dimmed_end
 // (out, colour), with the text in rsi, the normal style in rbx (colour, size, height of a line) and the size and height to use in xmm6 and xmm7.
 .p2align 4
 cc_dimmed_small:
-    cmp qword ptr [rsi+0x18], 6
+    mov rax, [rsi+0x18]
+    cmp rax, 3
     jb 1f
-    mov rax, [rsi+0x10]
-    cmp dword ptr [rax], 0xE28B80E2
+    add rax, [rsi+0x10]
+    cmp word ptr [rax-3], 0x80E2
     jne 1f
-    cmp word ptr [rax+4], 0x8B80
+    cmp byte ptr [rax-1], 0x8C
     jne 1f
     movss xmm6, [rbx+0x10]
     movss xmm7, [rbx+0x14]
@@ -66,6 +73,20 @@ cc_dimmed_small:
     mov rax, rcx
     ret
 4:  jmp [rip+cc_dimmed_slots+8]
+// The same in the chat, with the text in r14 and the normal style in what r15 points to. The height is made from the size afterwards.
+.p2align 4
+cc_dimmed_chat:
+    push rbx
+    push rsi
+    sub rsp, 0x28
+    mov rsi, r14
+    mov rbx, [rip+cc_dimmed_slots+120]
+    add rbx, r15
+    call cc_dimmed_small
+    add rsp, 0x28
+    pop rsi
+    pop rbx
+    ret
 // (out, theme, more of it, normal colour, piece)
 .p2align 4
 cc_dimmed_piece:
@@ -101,7 +122,18 @@ cc_dimmed_piece:
     and qword ptr [rax+0x10], 0
     mov rax, r9
     call 7f
+    je 5f
+// Code in one of our lines is as faint as the rest.
+    mov eax, [r9+12]
+    and eax, 0xfff
+    cmp eax, 0xced
     jne 1f
+    mov rax, [rip+cc_dimmed_slots+144]
+    cmp byte ptr [r10+rax], 0
+    je 1f
+    movups xmm0, [r9]
+    jmp 4f
+5:
 // The first of the five that it is, in the order Discord asks for them.
     lea r11, [rip+cc_dimmed_slots+48]
 2:  mov rax, [r11]
@@ -119,8 +151,11 @@ cc_dimmed_piece:
     jne 3f
     mov rax, [rip+cc_dimmed_slots+32]
     cmp byte ptr [r10+rax], 0
+    jne 5f
+    mov rax, [rip+cc_dimmed_slots+144]
+    cmp byte ptr [r10+rax], 0
     je 1f
-    movups xmm0, [r9]
+5:  movups xmm0, [r9]
     jmp 4f
 6:  lea rax, [rip+cc_dimmed_slots+48]
     cmp r11, rax
@@ -146,10 +181,34 @@ cc_dimmed_size:
     jne 1f
     inc r11d
     mov r10d, [rax+0x18]
+    mov byte ptr [rdx+0x34], 1
     mov dword ptr [rdx+0x38], 1
     mov [rdx+0x3c], r10d
 1:  mov [rax+0x1c], r11d
     jmp [rip+cc_dimmed_slots+104]
+// (out, letters, style), in the chat: makes what's drawn for a piece, whose colour was asked for before. "(edited)" gets its own size.
+.p2align 4
+cc_dimmed_made:
+    push rbx
+    sub rsp, 0x20
+    mov rax, [rip+cc_dimmed_slots+128]
+    add rax, rbp
+    mov r10, [rip+cc_dimmed_slots]
+    xor ebx, ebx
+    cmp rax, [r10+0x10]
+    sete bl
+    call [rip+cc_dimmed_slots+136]
+    mov r10, [rip+cc_dimmed_slots]
+    and qword ptr [r10+0x10], 0
+    test ebx, ebx
+    je 1f
+    mov r11d, [r10+0x18]
+    mov byte ptr [rax+0x34], 1
+    mov dword ptr [rax+0x38], 1
+    mov [rax+0x3c], r11d
+1:  add rsp, 0x20
+    pop rbx
+    ret
 // Instead of "cmp byte ptr [rdx], 0", which says whether a link does something. rax: what's drawn for it, which already has its
 // tooltip and where the link leads. For an "(edited)" the answer is no, and it leads nowhere.
 .p2align 4
@@ -172,19 +231,55 @@ cc_dimmed_click:
     pop rbx
     xor eax, eax
 2:  ret
-// Whether the colour at rax is that of a deleted message's text, however faint. Only changes xmm0, xmm1 and the flags.
-7:  movups xmm0, [rax]
-    movups xmm1, [rip+cc_dimmed_red]
+// Whether the colour at rax is that of a deleted message's text, however faint: what logged.rs gives it, which comes from the theme. It's
+// remembered the way Discord has colours. Only changes the lower xmm registers and the flags.
+.p2align 4
+7:  push rcx
+    push rdx
+    mov rcx, [rip+cc_dimmed_slots]
+    mov rdx, [rcx+0x20]
+    test rdx, rdx
+    je 8f
+    mov edx, [rdx]
+    test edx, edx
+    je 8f
+    cmp edx, [rcx+0x28]
+    je 9f
+    push rax
+    push r8
+    push r9
+    push r10
+    push r11
+    sub rsp, 0x28
+    mov [rsp+0x20], edx
+    add rcx, 0x30
+    call [rip+cc_dimmed_slots+8]
+    mov rcx, [rip+cc_dimmed_slots]
+    mov edx, [rsp+0x20]
+    mov [rcx+0x28], edx
+    add rsp, 0x28
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rax
+9:  movups xmm0, [rax]
+    movups xmm1, [rcx+0x30]
     subps xmm0, xmm1
     movups xmm1, [rip+cc_dimmed_sign]
     andps xmm0, xmm1
     movups xmm1, [rip+cc_dimmed_near]
     cmpleps xmm1, xmm0
-    movmskps eax, xmm1
-    test eax, eax
+    movmskps edx, xmm1
+    test edx, edx
+    pop rdx
+    pop rcx
+    ret
+8:  test rsp, rsp
+    pop rdx
+    pop rcx
     ret
 .p2align 4
-cc_dimmed_red: .float 0.0, 0.8492, 0.6098, 0.5
 cc_dimmed_near: .float 0.004, 0.008, 0.008, 0.51
 cc_dimmed_sign: .long 0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff
 cc_dimmed_link: .float 0.0, 0.5638, 0.4765, 1.0
@@ -192,17 +287,17 @@ cc_dimmed_half: .float 0.5
 cc_dimmed_most: .float 0.8
 cc_dimmed_edited: .float 0.625
 .p2align 3
-cc_dimmed_slots: .fill 15, 8, 0
+cc_dimmed_slots: .fill 19, 8, 0
 cc_dimmed_end:
 "#);
-extern "C" { fn cc_dimmed_small(); fn cc_dimmed_piece(); fn cc_dimmed_size(); fn cc_dimmed_click(); static cc_dimmed_slots: u8; static cc_dimmed_end: u8; }
+extern "C" { fn cc_dimmed_small(); fn cc_dimmed_piece(); fn cc_dimmed_size(); fn cc_dimmed_click(); fn cc_dimmed_chat(); fn cc_dimmed_made(); static cc_dimmed_slots: u8; static cc_dimmed_end: u8; }
 
-/// The instructions, where the other three parts start and where the slots are.
-fn code() -> (Vec<u8>, [usize; 3], usize) {
+/// The instructions, where the other parts start and where the slots are.
+fn code() -> (Vec<u8>, [usize; 5], usize) {
     unsafe {
         let a = cc_dimmed_small as *const () as *const u8;
         let at = |p: *const u8| p as usize - a as usize;
-        (std::slice::from_raw_parts(a, at(&raw const cc_dimmed_end)).to_vec(), [cc_dimmed_piece as *const (), cc_dimmed_size as *const (), cc_dimmed_click as *const ()].map(|p| at(p as _)), at(&raw const cc_dimmed_slots))
+        (std::slice::from_raw_parts(a, at(&raw const cc_dimmed_end)).to_vec(), [cc_dimmed_piece as *const (), cc_dimmed_size as *const (), cc_dimmed_click as *const (), cc_dimmed_chat as *const (), cc_dimmed_made as *const ()].map(|p| at(p as _)), at(&raw const cc_dimmed_slots))
     }
 }
 
@@ -257,6 +352,43 @@ fn mark(pe: &Pe, style: usize) -> Result<Mark> {
     Ok(m)
 }
 
+/// The chat's own copies: where small text gets its colour, and the normal style in what's asked for; where pieces are in the frame, what makes
+/// their text, and where that's called.
+struct Chat { small: usize, color: usize, style: usize, piece: i32, make: usize, makes: Vec<usize> }
+
+/// `from`: what gives a piece its colour.
+fn chat(pe: &Pe, from: usize) -> Result<Chat> {
+    const WHAT: &str = "old versions in the chat";
+    let i32_of = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap());
+    let to = |at: usize| -> Result<usize> { Ok((at + 4).wrapping_add(i32_of(pe.bytes(at, 4).context("code")?) as isize as usize)) };
+    // mov rax, [theme]; mov edx, [rax + colour]; mov [..], r13b; lea rcx, ..; call; nop; movss xmm7, 1.375; mulss xmm7, xmm6; then size, height and small size
+    let small = Regex::new(r"(?s-u)\x48\x8b\x85....\x8b\x90....(?:\x44\x88\xad....)?\x48\x8d\x8d....(\xe8)....\x90?\xf3\x0f\x10\x3d....\xf3\x0f\x59\xfe\xf3\x0f\x11\xb5....\xf3\x0f\x11\xbd....\xf3\x0f\x11\xb5....\x0f\x10\x85")?;
+    let [at] = pe.code_matches(&small)?[..] else { bail!("{WHAT}: no small text") };
+    let small = at + small.captures(pe.bytes(at, 0x60).context("code")?).context("code")?.get(1).unwrap().start();
+    // mov r15, rdx; mov r14, rcx; mov rsi, [rdx]; mov r12, [rdx + theme]; lea r10, [rdx + style]
+    let (f, _) = pe.function_range(at)?;
+    let start = Regex::new(r"(?s-u)\x49\x89\xd7\x49\x89\xce\x48\x8b\x32\x4c\x8b\x62.\x4c\x8d\x52(.)")?;
+    let style = start.captures(pe.bytes(f, 0x80).context("code")?).with_context(|| format!("{WHAT}: a different start"))?[1][0] as usize;
+    // lea rcx, [style]; lea rdx, [piece]; mov [..], r8d; mov r9, [theme]; call: only the chat's asks for a colour behind it
+    let looks = Regex::new(r"(?s-u)\x48\x8d\x8d(....)\x48\x8d\x95(....)\x44\x89\x85....\x4c\x8b\x8d....(\xe8)")?;
+    let users: Vec<usize> = pe.callers(from)?.into_iter().map(|c| pe.function_start(c)).collect::<Result<_>>()?;
+    let mut v = vec![];
+    for at in pe.code_matches(&looks)? {
+        let c = looks.captures(pe.bytes(at, 40).context("code")?).context("code")?;
+        if users.contains(&to(at + c.get(3).unwrap().end())?) { v.push((at, i32_of(&c[1]), i32_of(&c[2]))) }
+    }
+    let [(at, look, piece)] = v[..] else { bail!("{WHAT}: found {} looks of pieces", v.len()) };
+    // lea rcx, [made]; lea rdx, [letters]; lea r8, [style]; call; the ones for formulas have other places for it.
+    let (f, end) = pe.function_range(at)?;
+    let d = pe.bytes(f, end - f).context("code")?;
+    let look: String = look.to_le_bytes().iter().map(|b| format!(r"\x{b:02x}")).collect();
+    let calls: Vec<usize> = Regex::new(&format!(r"(?s-u)\x48\x8d\x8d....\x48\x8d\x95....\x4c\x8d\x85{look}(\xe8)"))?.captures_iter(d).map(|c| f + c.get(1).unwrap().start()).collect();
+    let make = to(calls.first().with_context(|| format!("{WHAT}: no text"))? + 1)?;
+    if calls.len() > 8 { bail!("{WHAT}: {} texts", calls.len()) }
+    for c in &calls { if to(c + 1)? != make { bail!("{WHAT}: texts are made in different ways") } }
+    Ok(Chat { small, color: to(small + 1)?, style, piece, make, makes: calls })
+}
+
 pub fn find(pe: &Pe) -> Result<Extension> { look(pe, false) }
 /// The same, but it has to find also what makes "(edited)" small.
 pub fn find_all(pe: &Pe) -> Result<Extension> { look(pe, true) }
@@ -285,8 +417,8 @@ fn look(pe: &Pe, all: bool) -> Result<Extension> {
     }
     let color = color.with_context(|| format!("{WHAT}: no small text"))?;
 
-    // The colour of a piece: those with one of their own, mentions, then: cmp byte [r15 + link], 0; je; mov edx, [rdi + colour]; jmp; the same for normal text.
-    let re = Regex::new(r"(?s-u)\x41\x80\x7f(.)\x00\x74.\x8b\x97....\xe9....\x41\x80\x7f(.)\x00\x74.\x8b\x97....\xe9....\x8b\x97....\xe9....\x41\x80\x7f.\x01")?;
+    // The colour of a piece: those with one of their own, mentions, then: cmp byte [r15 + link], 0; je; mov edx, [rdi + colour]; jmp; the same for normal text. Then code that isn't in something else.
+    let re = Regex::new(r"(?s-u)\x41\x80\x7f(.)\x00\x74.\x8b\x97....\xe9....\x41\x80\x7f(.)\x00\x74.\x8b\x97....\xe9....\x8b\x97....\xe9....\x41\x80\x7f(.)\x01\x75.\x41\x80\x7f.\x00\x75")?;
     let [at] = pe.code_matches(&re)?[..] else { bail!("{WHAT}: no colour of links") };
     let (from, end) = pe.function_range(at)?;
     let pieces = pe.callers(from)?;
@@ -300,15 +432,27 @@ fn look(pe: &Pe, all: bool) -> Result<Extension> {
         .filter(|at| pe.function_range(*at).is_ok_and(|(a, z)| pieces.iter().any(|c| (a..z).contains(c)))).filter_map(|at| { let b = pe.bytes(at, 50)?; Some((at, b[3], b[10], b[37])) }).collect();
     let [(drawn, under, link, struck)] = looks[..] else { bail!("{WHAT}: {} ways to draw a piece", looks.len()) };
     if link != own[5][0] { bail!("{WHAT}: a different way to draw a piece") }
-    let b = |i: usize| -> Result<u8> { Ok(pe.bytes(at + i, 1).context("code")?[0]) };
-    let numbers = [b(3)?, b(21)?, mention, own[1][0], own[2][0], own[3][0], own[4][0], own[5][0], under, struck];
+    let kinds = re.captures(pe.bytes(at, 64).context("code")?).context("code")?;
+    let numbers = [kinds[1][0], kinds[2][0], mention, own[1][0], own[2][0], own[3][0], own[4][0], own[5][0], under, struck];
 
-    let (mut code, [piece, size, click], slots) = code();
+    let (mut code, [piece, size, click, chat_at, made], slots) = code();
     for (i, n) in numbers.into_iter().enumerate() { code[slots + 24 + i * 8] = n }
+    code[slots + 144] = kinds[3][0];
     if pieces.is_empty() || pieces.len() > 12 { bail!("{WHAT}: {} uses of a colour", pieces.len()) }
     for c in pieces { calls.push((patch(c)?, piece)) }
     let mut functions = vec![(slots + 8, color), (slots + 16, from)];
     let m = match mark(pe, pe.function_start(drawn)?) { Ok(m) => m, Err(e) if all => return Err(e), Err(_) => Mark::default() };
+    match chat(pe, from).and_then(|c| if c.color == color { Ok(c) } else { bail!("small text gets its colour in another way") }) {
+        Ok(c) => {
+            code[slots + 120..][..8].copy_from_slice(&(c.style as u64).to_le_bytes());
+            code[slots + 128..][..8].copy_from_slice(&(c.piece as i64).to_le_bytes());
+            functions.push((slots + 136, c.make));
+            calls.push((patch(c.small)?, chat_at));
+            for x in c.makes { calls.push((patch(x)?, made)) }
+        }
+        Err(e) if all => return Err(e),
+        Err(e) => eprintln!("{e:#}"),
+    }
     let mut checks = vec![];
     if !m.calls.is_empty() {
         functions.extend([(slots + 104, m.next), (slots + 112, m.free)]);
@@ -372,11 +516,15 @@ mod tests {
     #[test]
     fn old_versions_and_links() {
         use windows_sys::Win32::System::Memory::*;
-        let (mut c, [piece, size, click], slots) = code();
+        let (mut c, [piece, size, click, chat, made], slots) = code();
         let test = cc_dimmed_test as *const () as u64;
         let free = cc_dimmed_test_free as *const () as u64;
-        let shared = [0f32; 8];
-        for (i, v) in [shared.as_ptr() as u64, test, test, 0x4e, 0x4c, 0x28, 0x57, 0x54, 0x55, 0x53, 0x4a, 0x47, 0x48, test, free].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
+        // Red is already known, and what logged.rs has.
+        let mut theirs = 0xf047_47ffu32;
+        let mut shared = [0u64; 8];
+        (shared[4], shared[5]) = (&theirs as *const u32 as u64, theirs as u64);
+        shared[6..].copy_from_slice(&unsafe { std::mem::transmute::<[f32; 4], [u64; 2]>(RED) });
+        for (i, v) in [shared.as_ptr() as u64, test, test, 0x4e, 0x4c, 0x28, 0x57, 0x54, 0x55, 0x53, 0x4a, 0x47, 0x48, test, free, 0x1c, 0x40, test, 0x49].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
         unsafe {
             let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
             std::ptr::copy_nonoverlapping(c.as_ptr(), at, c.len());
@@ -394,9 +542,9 @@ mod tests {
                 (std::ptr::read_volatile(&out), size, high)
             };
             let grey = [1., f32::from_bits(7), 9., 9.];
-            let old = format!("{MARK}old");
+            let old = format!("old{MARK}");
             assert_eq!(small("normal small text", WHITE), (grey, 12., 16.5));
-            for t in ["", "\u{200b}", "\u{200b}\u{200c}x"] { assert_eq!(small(t, WHITE).0, grey) }
+            for t in ["", "x\u{200b}", "\u{200c}x", "\u{180c}"] { assert_eq!(small(t, WHITE).0, grey) }
             let ours = |a: f32| f32::from_bits(a.to_bits() & !0xfff | 0xced);
             assert!((ours(0.8) - 0.8).abs() < 0.0005 && (ours(0.5) - 0.5).abs() < 0.0005);
             assert_eq!(small(&old, WHITE), ([0.66, 0.05, 0.87, ours(0.8)], 16., 22.));
@@ -418,9 +566,11 @@ mod tests {
             let faint = [RED[0], RED[1], RED[2], 0.8];
             for red in [RED, faint] {
                 for f in [&[0x4e][..], &[0x4a], &[0x54], &[0x55], &[0x4a, 0x47, 0x4c], &[0x54, 0x53]] { assert_eq!(colored(f, -1, red), link, "{f:x?}") }
-                assert_eq!(colored(&[0x4c], -1, red), red);
+                assert_eq!((colored(&[0x4c], -1, red), colored(&[0x49], -1, red)), (red, red));
             }
-            for (flags, mention, color) in [(&[0x4e][..], -1, WHITE), (&[0x4c], -1, WHITE), (&[], -1, RED), (&[0x4e], 3, RED), (&[0x4e, 0x57], -1, RED), (&[0x4a, 0x57], -1, RED), (&[0x4a, 0x53], -1, RED), (&[0x4c, 0x53], -1, RED), (&[0x49], -1, RED), (&[0x4a], -1, WHITE), (&[0x46, 0x47, 0x48], -1, RED)] {
+            // Code is as faint as the line it's in.
+            assert_eq!((colored(&[0x49], -1, [0.66, 0.05, 0.87, ours(0.8)]), colored(&[], -1, [0.66, 0.05, 0.87, ours(0.8)])), ([0.66, 0.05, 0.87, ours(0.8)], grey));
+            for (flags, mention, color) in [(&[0x49][..], -1, WHITE), (&[0x4e], -1, WHITE), (&[0x4c], -1, WHITE), (&[], -1, RED), (&[0x4e], 3, RED), (&[0x4e, 0x57], -1, RED), (&[0x4a, 0x57], -1, RED), (&[0x4a, 0x53], -1, RED), (&[0x4c, 0x53], -1, RED), (&[0x4a], -1, WHITE), (&[0x46, 0x47, 0x48], -1, RED)] {
                 assert_eq!(colored(flags, mention, color), grey, "{flags:x?}");
             }
             // "(edited)" in one of our lines: Discord's colour for muted text, or red in a deleted message, neither underlined nor struck through, and no link. The rest of the line stays.
@@ -442,7 +592,7 @@ mod tests {
             let sized = |p: *const u8| -> [u32; 2] {
                 let (mut out, mut text) = ([9f32; 4], [0u32; 42]);
                 assert_eq!(next(out.as_mut_ptr(), text.as_mut_ptr(), p), out.as_mut_ptr());
-                assert!(text.iter().enumerate().all(|(i, x)| *x == 0 || i == 14 || i == 15));
+                assert_eq!((text[13], text.iter().filter(|x| **x != 0).count()), if text[14] == 0 { (0, 0) } else { (1, 3) });
                 [std::ptr::read_volatile(&text[14]), std::ptr::read_volatile(&text[15])]
             };
             // Whether it does something, and where it leads afterwards. The first byte of `does` says what Discord thinks.
@@ -478,6 +628,42 @@ mod tests {
             assert_eq!((sized(other.as_ptr()), does(1, true).0, sized(piece.as_ptr())), ([0, 0], true, [0, 0]));
             // Another red isn't ours.
             assert_eq!(colored(&[0x4a], -1, [0., 0.9, 0.5, 1.]), grey);
+            // In the chat: small text, with its block in r14 and the style in what r15 points to.
+            let small = |text: &str| -> [f32; 4] {
+                let block = [2u64, 0, text.as_ptr() as u64, text.len() as u64];
+                let mut asked = [0f32; 13];
+                asked[7..].copy_from_slice(&style);
+                let mut out = [9f32; 4];
+                let (r, same): (u64, u64);
+                asm!("push rbx", "push rsi", "push r14", "mov rbx, 5", "mov rsi, 6", "mov r14, r13", "mov r13, rsp", "and rsp, -16", "sub rsp, 32", "call r12", "mov rsp, r13", "lea r12, [rbx+rsi*2]", "xor r14, r15", "pop r14", "pop rsi", "pop rbx",
+                    inout("r12") at.add(chat) => same, inout("r13") block.as_ptr() => _, in("r15") asked.as_ptr(), inout("rcx") out.as_mut_ptr() => _, inout("rdx") 7u64 => _, out("rax") r, out("xmm6") _, out("xmm7") _,
+                    out("r8") _, out("r9") _, out("r10") _, out("r11") _, out("xmm0") _, out("xmm1") _);
+                assert_eq!((r, same), (out.as_ptr() as u64, 17));
+                std::ptr::read_volatile(&out)
+            };
+            assert_eq!((small("small"), small(&old)[..3].to_vec()), (grey, WHITE[..3].to_vec()));
+            // A piece's text there, made right after its colour was asked for. The piece is at 0x40 in the frame.
+            let make = |edited: bool| -> [u32; 42] {
+                let mut frame = [0u64; 24];
+                let p = (frame.as_mut_ptr() as *mut u8).add(0x40);
+                let mut b = other;
+                if !edited { b[0x48] = 0 }
+                std::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
+                color([9f32; 4].as_mut_ptr(), 7, 8, style.as_ptr(), p);
+                let mut out = [0u32; 42];
+                asm!("push rbp", "push rbx", "mov rbx, rsp", "mov rbp, r12", "and rsp, -16", "sub rsp, 32", "call r13", "mov rsp, rbx", "pop rbx", "pop rbp",
+                    in("r12") frame.as_ptr(), in("r13") at.add(made), inout("rcx") out.as_mut_ptr() => _, inout("rdx") 7u64 => _, inout("r8") style.as_ptr() => _, out("rax") _, out("r9") _, out("r10") _, out("r11") _, out("xmm0") _, out("xmm1") _);
+                std::ptr::read_volatile(&out)
+            };
+            assert_eq!(make(true)[13..16], [1, 1, 10f32.to_bits()]);
+            assert_eq!(make(false)[13..16], [0; 3]);
+            // The theme's red changed. The stand-in only writes the first half.
+            let link = [0., 0.5638, 0.4765, 1.];
+            std::ptr::write_volatile(&mut theirs, 0x3e80_0000);
+            assert_eq!((colored(&[0x4a], -1, [1., 0.25, RED[2], RED[3]]), colored(&[0x4a], -1, RED)), (link, grey));
+            // Deleted messages aren't red at all.
+            std::ptr::write_volatile(&mut theirs, 0);
+            assert_eq!(colored(&[0x4a], -1, [1., 0.25, RED[2], RED[3]]), grey);
             VirtualFree(at as _, 0, MEM_RELEASE);
         }
     }
@@ -490,6 +676,7 @@ mod tests {
         let (b, p) = find_all(&pe).unwrap().place(pe.base, pe.base + 0x3000_0000).unwrap();
         println!("{:x?} {:x?}", b[code().2..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(), p.iter().map(|p| p.rva).collect::<Vec<_>>());
         // Seven kinds of lines and four uses of a piece's colour; ten functions draw pieces, with two calls each, and in each are two checks of a link, changed in four parts.
-        assert_eq!(p.len(), 7 + 4 + 10 * 2 + 10 * 2 * 4);
+        // Then what the chat has of its own: one place for lines and three for pieces.
+        assert_eq!(p.len(), 7 + 4 + 10 * 2 + 10 * 2 * 4 + 1 + 3);
     }
 }

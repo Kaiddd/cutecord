@@ -292,7 +292,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             let mut fakes = logged::Marks::new(hook(f.fakes.take(), fakes::ROOM)?.unwrap_or(0), p.pid);
             fakes.add(app.st().fakes.iter().filter(|x| *x.1).map(|x| x.0));
             *app.fakes.lock().unwrap() = fakes;
-            { let on = hook(f.dimmed.take(), dimmed::ROOM)?.is_some(); let mut st = app.st(); (st.red, st.dimmed) = (marks.on(), on); st.texts = shown::Texts::new(hook(f.shown.take(), shown::ROOM)?.unwrap_or(0), p.pid) }
+            { let on = hook(f.dimmed.take(), dimmed::ROOM)?.inspect(|at| launch::poke(p.pid, at + dimmed::RED, &marks.red().to_le_bytes())).is_some(); let mut st = app.st(); (st.red, st.dimmed) = (marks.on(), on); st.texts = shown::Texts::new(hook(f.shown.take(), shown::ROOM)?.unwrap_or(0), p.pid) }
             *app.logged.lock().unwrap() = marks;
             let colors = colors::Colors::new(hook(f.colors.take(), colors::ROOM)?.unwrap_or(0), p.pid);
             colors.style(&s);
