@@ -171,14 +171,20 @@ pub fn area(owner: HWND) -> RECT {
     }
 }
 
-/// A new, still invisible window.
-fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop> {
+/// A window with transparency that belongs to Discord's. Those that aren't in `POPS` are the settings page's.
+pub fn window(owner: HWND, style: WINDOW_EX_STYLE, x: i32, y: i32, w: i32, h: i32) -> Result<HWND> {
     unsafe {
         let inst = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: w!("cutecord-pop"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+        CreateWindowExW(style, w!("cutecord-pop"), w!("cutecord"), WS_POPUP, x, y, w, h, Some(owner), None, Some(inst.into()), None)
+    }
+}
+/// A new, still invisible window.
+fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop> {
+    unsafe {
         let (w, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
         let style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | if matches!(kind, Kind::Toast | Kind::Timer | Kind::Count | Kind::Tip) { WS_EX_TRANSPARENT } else { Default::default() };
-        let hwnd = CreateWindowExW(style, w!("cutecord-pop"), w!("cutecord"), WS_POPUP, r.left, r.top, w, h, Some(owner), None, Some(inst.into()), None)?;
+        let hwnd = window(owner, style, r.left, r.top, w, h)?;
         let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
         let mut bits = std::ptr::null_mut();
         let bmp = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0)?;
@@ -937,6 +943,7 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
     let done = POPS.with(|p| { let mut p = p.try_borrow_mut().ok()?; let p = p.iter_mut().find(|p| p.hwnd == h)?; Some((p.kind, p.owner, p.app.clone(), p.event(m, w, l)?)) });
     match done {
+        None if crate::page::over(h, m, w, l) => {}
         None => return unsafe { DefWindowProcW(h, m, w, l) },
         Some((_, _, _, After::Handled)) => {}
         Some((k, owner, app, After::Close)) => match POPS.with(|p| p.borrow_mut().iter_mut().find(|p| p.hwnd == h).and_then(|p| p.back.take())) {
