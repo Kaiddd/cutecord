@@ -54,8 +54,7 @@ pub enum Show { Menu(Menu), NoMenu, Dialog(Dialog), Toast(String), /// A toast a
     View(Picture, String), /// Anything else over the dialog that's open.
     Over(Dialog), /// How long this account has been in the voice channel, next to its name (`at`: that line, up to the buttons).
     Timer { at: RECT, name: String, since: u64 }, NoTimer,
-    /// MemberCount's line on top of the member list: online, all, in voice (empty: not shown).
-    Count { at: RECT, n: [String; 3] }, NoCount, /// A tooltip like Discord's, below the middle of `at`.
+    /// A tooltip like Discord's, below the middle of `at`.
     Tip { at: RECT, text: String, above: bool }, NoTip,
     /// A hidden channel's page over its chat, with holes where something of Discord's is on top. `bg` is the chat's colour.
     Lock(Lock), NoLock }
@@ -72,7 +71,7 @@ pub fn send(app: &App, s: Show) {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Menu, Dialog, Toast, Timer, Count, Tip, Lock }
+enum Kind { Menu, Dialog, Toast, Timer, Tip, Lock }
 struct Pop {
     app: Arc<App>, kind: Kind, hwnd: HWND, owner: HWND, d: Draw, rt: ID2D1DCRenderTarget, dc: HDC, bmp: HBITMAP, old: HGDIOBJ, w: i32, h: i32, offset: (i32, i32),
     body: Layer, foot: Layer, plain: bool, /// The menu grows upwards.
@@ -82,8 +81,6 @@ struct Pop {
     edit: Option<Edit>, pick: bool,
     /// Where Discord's menu shows its colour.
     probe: (i32, i32),
-    /// What parts of it say when they're pointed at, and the one that is.
-    tips: Vec<(RECT, String)>, tip: Option<usize>,
     /// The hidden channel's page this is, if it's one, and whether somebody's small profile was opened next to something on it.
     lock: Option<Lock>, popout: bool, /// That was closed by the click that isn't over yet.
     pressed: bool,
@@ -112,8 +109,6 @@ pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
         Show::Over(d) => match now_open() { Some(o) => dialog(app, owner, Dialog { back: Some(Box::new(o)), ..d }), None => Ok(()) },
         Show::Timer { at, name, since } => timer(app, owner, at, &name, since),
         Show::NoTimer => { close(Kind::Timer); Ok(()) }
-        Show::Count { at, n } => count(app, owner, at, &n),
-        Show::NoCount => { close(Kind::Count); close(Kind::Tip); Ok(()) }
         Show::Tip { at, text, above } => tip(app, owner, at, &text, above),
         Show::NoTip => { close(Kind::Tip); Ok(()) }
         Show::Lock(l) => lock(app, owner, l),
@@ -127,7 +122,7 @@ fn close(k: Kind) {
     let gone: Vec<Pop> = POPS.with(|p| { let mut p = p.borrow_mut(); let (a, b) = std::mem::take(&mut *p).into_iter().partition(|x| x.kind == k); *p = b; a });
     for p in gone { unsafe { if GetForegroundWindow() == p.hwnd { let _ = SetForegroundWindow(p.owner); } let _ = DestroyWindow(p.hwnd); } }
 }
-pub fn close_all() { for k in [Kind::Menu, Kind::Dialog, Kind::Toast, Kind::Timer, Kind::Count, Kind::Tip, Kind::Lock] { close(k) } }
+pub fn close_all() { for k in [Kind::Menu, Kind::Dialog, Kind::Toast, Kind::Timer, Kind::Tip, Kind::Lock] { close(k) } }
 /// Discord's window moved: a menu goes away like Discord's, the rest moves along.
 pub fn follow() {
     close(Kind::Menu);
@@ -177,7 +172,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
         let inst = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: w!("cutecord-pop"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
         let (w, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
-        let style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | if matches!(kind, Kind::Toast | Kind::Timer | Kind::Count | Kind::Tip) { WS_EX_TRANSPARENT } else { Default::default() };
+        let style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | if matches!(kind, Kind::Toast | Kind::Timer | Kind::Tip) { WS_EX_TRANSPARENT } else { Default::default() };
         let hwnd = CreateWindowExW(style, w!("cutecord-pop"), w!("cutecord"), WS_POPUP, r.left, r.top, w, h, Some(owner), None, Some(inst.into()), None)?;
         let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
         let mut bits = std::ptr::null_mut();
@@ -188,7 +183,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
         let rt = d.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: dpi, dpiY: dpi, ..Default::default() })?;
         let mut o = RECT::default();
         GetWindowRect(owner, &mut o)?;
-        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., back: None, hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0), tips: vec![], tip: None, lock: None, popout: false, pressed: false, menu: None })
+        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., back: None, hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0), lock: None, popout: false, pressed: false, menu: None })
     }
 }
 /// Puts it on the screen, instead of any other of its kind.
@@ -198,7 +193,6 @@ fn present(p: Pop) -> Result<()> {
     unsafe {
         let _ = ShowWindow(p.hwnd, SW_SHOWNOACTIVATE);
         if p.kind == Kind::Timer { SetTimer(Some(p.hwnd), 1, 250, None); }
-        if p.kind == Kind::Count { SetTimer(Some(p.hwnd), 1, 80, None); }
         // Discord's menu fades in; its colour is only right once that's over.
         if p.kind == Kind::Menu { SetTimer(Some(p.hwnd), 1, 180, None); }
         if p.kind == Kind::Toast { SetTimer(Some(p.hwnd), 1, 3000, None); }
@@ -284,36 +278,6 @@ fn timer(app: &Arc<App>, owner: HWND, at: RECT, name: &str, since: u64) -> Resul
     let mut p = open(app, owner, Kind::Timer, at, d)?;
     (p.since, p.name) = (since, w);
     p.tick()?;
-    present(p)
-}
-
-/// Vencord's colours for it: green-360, primary-400, and the statuses'.
-const GREEN: [f32; 3] = [0.137, 0.647, 0.353];
-const GREY: [f32; 3] = [0.502, 0.518, 0.557];
-
-fn count(app: &Arc<App>, owner: HWND, at: RECT, n: &[String; 3]) -> Result<()> {
-    let d = drawing(app, owner)?;
-    let (w, h) = ((at.right - at.left) as f32 / d.scale, (at.bottom - at.top) as f32 / d.scale);
-    let mut items = vec![];
-    let mut x = 0.;
-    let mut tips = vec![];
-    for (t, shape, size, tint) in [(&n[0], Shape::Dot(GREEN), 18., GREEN), (&n[1], Shape::Ring(GREY), 15., GREY), (&n[2], Shape::Mic(GREY), 15., GREY)] {
-        if t.is_empty() { continue }
-        if x > 0. { x += 13.6 }
-        items.push(item(shape, None, None, x, (h - size) / 2., size, size));
-        let (l, tw, th) = d.text(t, 16., 500, 200., 1)?;
-        items.push(item(Shape::Tint(tint), None, Some(l), x + size + 8., (h - th) / 2., tw, th));
-        let from = x;
-        x += size + 8. + tw;
-        tips.push((from, x, match tips.len() { 0 => format!("{t} online in this channel"), 1 => format!("{t} total server members"), _ => format!("{t} members in voice") }));
-    }
-    let left = ((w - x) / 2.).max(0.);
-    for i in &mut items { i.x += left }
-    let k = d.scale;
-    close(Kind::Tip);
-    let mut p = open(app, owner, Kind::Count, at, d)?;
-    p.tips = tips.into_iter().map(|(a, b, t)| (RECT { left: at.left + ((left + a) * k) as i32, right: at.left + ((left + b) * k) as i32, ..at }, t)).collect();
-    p.body = Layer { items, height: h, scroll: 0., x: 0., y: 0., w, view: h };
     present(p)
 }
 
@@ -720,7 +684,6 @@ impl Pop {
                     rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
                 }
                 Kind::Toast => { let r = round(0.5, 0.5, w - 1., h - 1., 8.); rt.FillRoundedRectangle(&r, &brush(bg, 1.)?); rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None); }
-                Kind::Count => {}
                 Kind::Tip => {
                     let r = round(0.5, if self.up { 0.5 } else { ARROW + 0.5 }, w - 1., h - ARROW - 1., 8.);
                     rt.FillRoundedRectangle(&r, &brush(bg, 1.)?);
@@ -908,14 +871,6 @@ impl Pop {
                 return self.key(VIRTUAL_KEY(wp.0 as u16), down(VK_CONTROL), down(VK_SHIFT));
             }
             WM_TIMER if self.kind == Kind::Timer => { let _ = self.tick(); }
-            WM_TIMER if self.kind == Kind::Count => {
-                // The mouse goes through this window, so it only notices it like this.
-                let c = crate::win::cursor();
-                let at = POINT { x: c.0, y: c.1 };
-                let now = self.tips.iter().position(|(r, _)| at.x >= r.left && at.x < r.right && at.y >= r.top && at.y < r.bottom).filter(|_| unsafe { WindowFromPoint(at) } == self.owner);
-                if now != self.tip { self.tip = now; send(&self.app, now.map_or(Show::NoTip, |n| { let (at, text) = self.tips[n].clone(); Show::Tip { at, text, above: false } })) }
-                return Some(After::Handled);
-            }
             WM_TIMER if self.kind == Kind::Menu => { unsafe { let _ = KillTimer(Some(self.hwnd), 1); } self.d.bg = menu_colour(self.owner, self.probe) }
             WM_TIMER => return Some(After::Close),
             _ => return None,
@@ -1026,7 +981,7 @@ mod tests {
             assert!(matches!(click(Act::View(0)), Some(After::View(u)) if u.ends_with("a.webp?size=512")));
             let Some(After::Again(d)) = click(Act::Tab(1)) else { panic!() };
             dialog(&app, owner, d).unwrap();
-            let who = |n: usize| Fill { serial, tab: 1, name: format!("Friends ({n})"), blocks: vec![Block::Users((0..n).map(|i| Person { picture: (i == 0).then_some(0), name: format!("Friend {i}"), doing: if i == 0 { "Playing Chess".into() } else { String::new() }, mobile: i == 1, user: format!("friend{i}"), status: GREEN, id: i as u64 + 1 }).collect())], pictures: vec![red()] };
+            let who = |n: usize| Fill { serial, tab: 1, name: format!("Friends ({n})"), blocks: vec![Block::Users((0..n).map(|i| Person { picture: (i == 0).then_some(0), name: format!("Friend {i}"), doing: if i == 0 { "Playing Chess".into() } else { String::new() }, mobile: i == 1, user: format!("friend{i}"), status: [0.137, 0.647, 0.353], id: i as u64 + 1 }).collect())], pictures: vec![red()] };
             fill(&app, owner, who(2)).unwrap();
             // One for another dialog changes nothing.
             fill(&app, owner, Fill { serial: serial + 1, ..who(5) }).unwrap();
@@ -1148,10 +1103,9 @@ mod tests {
             }
             p.key(VK_END, false, true);
             shot(&mut p, "editor");
-            for (name, at) in [("count", RECT { left: -8900, top: 200, right: -8650, bottom: 220 }), ("tip", RECT { left: -8800, top: 200, right: -8700, bottom: 220 }), ("tip_above", RECT { left: -8600, top: 400, right: -8500, bottom: 420 })] {
-                if name != "count" { tip(&app, owner, at, if name == "tip" { "1,234 total server members".into() } else { crate::server::full_date(1_485_900_000) }.as_str(), name != "tip").unwrap() } else { count(&app, owner, at, &["56".into(), "1,234".into(), "3".into()]).unwrap() }
+            for (name, at) in [("tip", RECT { left: -8800, top: 200, right: -8700, bottom: 220 }), ("tip_above", RECT { left: -8600, top: 400, right: -8500, bottom: 420 })] {
+                tip(&app, owner, at, if name == "tip" { "1,234 total server members".into() } else { crate::server::full_date(1_485_900_000) }.as_str(), name != "tip").unwrap();
                 let mut p = POPS.with(|p| p.borrow_mut().pop()).unwrap();
-                if name == "count" { assert_eq!(p.tips.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), ["56 online in this channel", "1,234 total server members", "3 members in voice"]) }
                 shot(&mut p, name);
                 if name == "tip_above" { let mut r = RECT::default(); GetWindowRect(p.hwnd, &mut r).unwrap(); assert!(r.bottom < 400 && r.bottom > 390) }
                 let _ = DestroyWindow(p.hwnd);

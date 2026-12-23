@@ -193,6 +193,10 @@ impl App {
         for id in std::mem::take(&mut st.changed) { if let Ok(n) = id.parse() { if id == st.me { t.set(crate::cave::OWN, &people::icons(&id, s, &st), None, 0) } t.set(n, &if st.channel_guild.contains_key(&id) { channels::icons(&id, s, &st) } else { people::icons(&id, s, &st) }, st.voice.get(&id).and_then(|c| c.parse().ok()), st.since.get(&id).filter(|_| times).map_or(0, |t| *t as u32)) } }
         let on = s.plugins.member_count && s.count_in_tooltip;
         for (id, g) in &st.guilds { if let Ok(n) = id.parse() { t.count(n, (on && g.members > 0).then(|| (g.online(), g.members))) } }
+        // Above the list of members. Another setting changes everyone's.
+        let how = (s.plugins.member_count && s.count_in_list, s.voice_activity);
+        if t.listing(how) { let all: Vec<String> = st.guilds.keys().cloned().collect(); st.recount.extend(all) }
+        for id in std::mem::take(&mut st.recount) { if let Ok(n) = id.parse() { t.listed(n, channels::counts(&id, &st).filter(|_| how.0).map(|mut c| { if !how.1 { c[2].clear() } c })) } }
         if let Some((who, e)) = channels::typing(s, &mut st, &self.cdn) { t.typing(&who); events.extend(e) }
     }
 
@@ -273,6 +277,8 @@ impl App {
         (st.open, st.favorite) = (Some(ch.into()), favorite);
         st.dm = st.dms.contains(ch);
         let g = st.channel_guild.get(ch).cloned();
+        // A thread has its own list.
+        if let Some(g) = &g { st.recount.insert(g.clone()); }
         self.on_screen(g.clone(), &mut st);
         drop(st);
         let g = if favorite { FAVORITES } else { g.as_deref().unwrap_or("@me") };
@@ -414,7 +420,7 @@ impl App {
         false
     }
     /// What an author is called on Discord, or in the sources while that isn't known.
-    pub fn name_of(&self, author: &str) -> String { self.authors.lock().unwrap().get(author).and_then(|p| p.as_ref()?.name.clone()).unwrap_or_else(|| author.into()) }
+    pub fn name_of(&self, author: &str) -> String { if author == crate::authors::ME { return author.into() } self.authors.lock().unwrap().get(author).and_then(|p| p.as_ref()?.name.clone()).unwrap_or_else(|| author.into()) }
     pub fn links_of(&self, author: &str) -> Option<crate::authors::Links> { self.authors.lock().unwrap().get(author)?.as_ref()?.links.clone() }
     /// The authors in a window that just opened, or the one whose own window did (`all`). Whatever isn't known yet is asked for as
     /// in Vencord, one after the other and never twice; `done` is called when there's something new to show.
@@ -878,6 +884,8 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
     let st = &mut *st;
     let mut after = vec![];
     let gid = v["d"].s("guild_id").map(str::to_string);
+    // Whatever may change who's there or what this account can see. It's only counted after this.
+    if let Some(g) = gid.as_ref().filter(|_| ["GUILD_", "CHANNEL_", "THREAD_MEMBER_LIST"].iter().any(|k| t.starts_with(k))) { st.recount.insert(g.clone()); }
     crate::servers::lock(&app.servers).event(&t, &v["d"]);
     if t == "USER_SETTINGS_PROTO_UPDATE" && v["d"]["settings"]["type"] == 2 { app.note_favorites(&v["d"]["settings"]["proto"], v["d"]["partial"] != true) }
     {
@@ -1025,17 +1033,17 @@ mod tests {
             (200, json!({ "id": at.rsplit('/').next(), "username": "ann", "avatar": null }))
         }));
         // Discord has told about this one already.
-        app.st().note_user(&json!({ "id": "343383572805058560", "username": "ven", "avatar": null }));
+        app.st().note_user(&json!({ "id": "586808226058862623", "username": "uly", "avatar": null }));
         app.faces.lock().unwrap().extend((0..6).map(|n| (format!("https://cdn.discordapp.com/embed/avatars/{n}.png"), Some(crate::draw::Picture::blank()))));
         let wait = || async { let mut n = usize::MAX; loop { tokio::time::sleep(Duration::from_millis(700)).await; let l = seen.lock().unwrap().len(); if l == n { break } n = l } };
         for all in [false, false, true, true] {
-            app.meet(if all { &["Nuckyz"] } else { &["Cynosphere", "V", "Nuckyz", "rini"] }, all, || {});
+            app.meet(if all { &["Nuckyz"] } else { &["Cynosphere", "UlyssesZhan", "Nuckyz", "rini"] }, all, || {});
             if all { wait().await }
         }
         assert_eq!(*seen.lock().unwrap(), ["GET /users/150745989836308480", "GET /users/235834946571337729", "GET /users/235834946571337729/profile?with_mutual_guilds=false&with_mutual_friends_count=false"]);
         let l = app.authors.lock().unwrap();
         let name = |a: &str| l[a].as_ref().unwrap().name.clone();
-        assert_eq!((name("V"), name("Cynosphere"), name("rini"), name("Nuckyz")), (Some("ven".into()), None, None, Some("ann".into())));
+        assert_eq!((name("UlyssesZhan"), name("Cynosphere"), name("rini"), name("Nuckyz")), (Some("uly".into()), None, None, Some("ann".into())));
         assert_eq!(l["Nuckyz"].as_ref().unwrap().links.as_ref().unwrap().github.as_deref(), Some("ann"));
     }
     #[test]

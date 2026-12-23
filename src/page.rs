@@ -1041,7 +1041,7 @@ mod tests {
                     // Back to the plugin the author was opened from, then to the page.
                     p.act(Act::Close, 0., 0.);
                     p.act(Act::Details("no_track"), 0., 0.);
-                    p.act(Act::Author("V"), 0., 0.);
+                    p.act(Act::Author(crate::authors::ME), 0., 0.);
                     p.act(Act::Close, 0., 0.);
                     assert_eq!(p.dialog.as_ref().unwrap().0, "no_track");
                     assert!(p.dialog.as_ref().unwrap().1.items.iter().filter(|i| matches!(i.act, Some(Act::Author(_)))).count() == 5);

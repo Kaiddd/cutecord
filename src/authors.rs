@@ -1,34 +1,34 @@
-//! Who made the plugins, from Vencord's sources. Their names and avatars come from Discord like in Vencord: when a
+//! Who made the plugins: the user of this repository, and the others in Vencord's sources. Their names and avatars come from Discord like in Vencord: when a
 //! plugin's window opens, one after the other, and each only once.
 use crate::{settings::{Info, PLUGINS, REQUIRED}, state::Json};
 use serde_json::Value;
 
-const ME: &str = "Kaiddd";
+pub const ME: &str = "Kaede";
 /// A plugin's authors; Vencord shows the first six.
 pub fn of(plugin: &str) -> &'static [&'static str] {
     match plugin {
-        "call_timer" | "message_click_actions" => &["V"],
+        "call_timer" | "message_click_actions" => &[ME],
         "color_sighted" | "permission_free_will" => &["lewisakura"],
         "copy_file_contents" => &["Obsidian", "Nuckyz"],
         "copy_user_urls" => &["castdrian"],
         "disable_call_idle" | "keep_current_channel" => &["Nuckyz"],
-        "experiments" => &["Megumin", "V", "Nickyux", "BanTheNons", "Nuckyz"],
-        "fake_nitro" => &["ArjixWasTaken", "D3SOX", "V", "fawn", "Captain", "Nuckyz", "AutumnVN", "sadan"],
-        "favorite_emoji_first" => &["Syncxv", "V"],
-        "fix_images_quality" => &["Nuckyz", "V"],
+        "experiments" => &["Megumin", ME, "Nickyux", "BanTheNons", "Nuckyz"],
+        "fake_nitro" => &["ArjixWasTaken", "D3SOX", ME, "fawn", "Captain", "Nuckyz", "AutumnVN", "sadan"],
+        "favorite_emoji_first" => &["Syncxv", ME],
+        "fix_images_quality" => &["Nuckyz", ME],
         "force_owner_crown" => &["D3SOX", "Nickyux"],
-        "loading_quotes" => &["V", "KraXen72", "UlyssesZhan"],
-        "member_count" => &["V", "Commandtechno", "Apexo"],
-        "message_logger" => &["rushii", "V", "AutumnVN", "Nickyux", "Kyuuhachi", "sadan", "f3tch"],
+        "loading_quotes" => &[ME, "KraXen72", "UlyssesZhan"],
+        "member_count" => &[ME, "Commandtechno", "Apexo"],
+        "message_logger" => &["rushii", ME, "AutumnVN", "Nickyux", "Kyuuhachi", "sadan", "f3tch"],
         "no_f1" => &["Cynosphere"],
         "no_onboarding_delay" => &["nekohaxx"],
         "no_reply_mention" => &["DustyAngel47", "rae", "pylix", "outfoxxed"],
-        "no_track" => &["Cynosphere", "V", "Nuckyz", "arrow", "Cramber"],
+        "no_track" => &["Cynosphere", ME, "Nuckyz", "arrow", "Cramber"],
         "no_unblock_to_jump" => &["rini"],
-        "platform_indicators" => &["kemo", "sunnie", "Nuckyz", "V"],
+        "platform_indicators" => &["kemo", "sunnie", "Nuckyz", ME],
         "role_color_everywhere" => &["King Fish", "lewisakura", "AutumnVN", "Kyuuhachi", "jamesbt365"],
-        "server_info" => &["V", "Nuckyz"],
-        "show_hidden_channels" => &["BigDuck", "Average React Enjoyer", "D3SOX", "V", "Nuckyz", "Nickyux", "rini"],
+        "server_info" => &[ME, "Nuckyz"],
+        "show_hidden_channels" => &["BigDuck", "Average React Enjoyer", "D3SOX", ME, "Nuckyz", "Nickyux", "rini"],
         "show_hidden_things" => &["Dolfies"],
         "show_me_your_name" => &["rini", "TheKodeToad", "rae"],
         "sort_friend_requests" => &["Megumin"],
@@ -36,13 +36,13 @@ pub fn of(plugin: &str) -> &'static [&'static str] {
         "typing_indicator" => &["Nuckyz", "fawn", "Sqaaakoi"],
         "user_voice_show" => &["Nuckyz", "LordElias"],
         "valid_reply" => &["newwares"],
-        "valid_user" => &["V", "Dolfies"],
-        "view_icons" => &["V", "TheKodeToad", "Nuckyz", "verticalsync."],
-        "view_raw" => &["King Fish", "V", "rad", "lillith <3"],
+        "valid_user" => &[ME, "Dolfies"],
+        "view_icons" => &[ME, "TheKodeToad", "Nuckyz", "verticalsync."],
+        "view_raw" => &["King Fish", ME, "rad", "lillith <3"],
         "voice_download" => &["puv"],
-        "voice_messages" => &["V", "Vap0r1ze", "Nickyux"],
+        "voice_messages" => &[ME, "Vap0r1ze", "Nickyux"],
         "volume_booster" => &["Nuckyz", "sadan"],
-        "who_reacted" => &["V", "Kanna", "newwares", "paige", "BioTomateDE"],
+        "who_reacted" => &[ME, "Kanna", "newwares", "paige", "BioTomateDE"],
         // cutecord's own.
         _ => &[ME],
     }
@@ -64,7 +64,7 @@ pub fn id(author: &str) -> Option<u64> {
         "Nickyux" => 427146305651998721, "Nuckyz" => 235834946571337729, "Obsidian" => 683171006717755446, "outfoxxed" => 837425748435796060, "paige" => 1375697625864601650,
         "puv" => 469441552251355137, "pylix" => 492949202121261067, "rad" => 610945092504780823, "rae" => 1398136199503282277, "rushii" => 295190422244950017,
         "sadan" => 521819891141967883, "Sqaaakoi" => 259558259491340288, "sunnie" => 406028027768733696, "Syncxv" => 549244932213309442, "TheKodeToad" => 706152404072267788,
-        "UlyssesZhan" => 586808226058862623, "V" => 343383572805058560, "Vap0r1ze" => 454072114492866560, "verticalsync." => 1207087393929171095,
+        "UlyssesZhan" => 586808226058862623, "Vap0r1ze" => 454072114492866560, "verticalsync." => 1207087393929171095,
         _ => return None,
     })
 }
@@ -117,8 +117,9 @@ mod tests {
         assert_eq!(Person::new(None, 0, None).picture, "https://cdn.discordapp.com/embed/avatars/0.png");
     }
     #[test]
-    fn only_our_own_plugins_are_ours() {
-        assert_eq!(plugins(ME).iter().map(|p| p.id).collect::<Vec<_>>(), ["disable_hardware_acceleration", "edit_messages", "phoenix_access"]);
+    fn everybody_has_their_plugins() {
+        let mine: Vec<_> = plugins(ME).iter().map(|p| p.id).collect();
+        assert!(["disable_hardware_acceleration", "edit_messages", "phoenix_access", "member_count", "message_logger"].iter().all(|p| mine.contains(p)) && !mine.contains(&"no_f1"));
         assert_eq!(plugins("Cynosphere").iter().map(|p| p.id).collect::<Vec<_>>(), ["no_f1", "no_track"]);
     }
 }

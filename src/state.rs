@@ -159,6 +159,8 @@ pub struct State {
     pub closed: HashSet<String>,
     pub moved: bool,
     pub voice: HashMap<String, String>,
+    /// MemberCount: the servers with other numbers than before.
+    pub recount: HashSet<String>,
     /// The voice channels where somebody came or went.
     pub rooms: HashSet<String>,
     /// Who in voice is deafened (true) or only muted (false).
@@ -379,6 +381,7 @@ impl State {
     pub fn has_role_emoji(&self, id: &str) -> bool { self.role_emojis.get(id).is_some_and(|r| self.emojis.get(id).and_then(|g| self.guilds.get(g)).is_some_and(|g| g.my_roles.iter().any(|m| r.contains(m)))) }
     pub fn note_guild(&mut self, g: &Value) {
         let Some(id) = g.s("id") else { return };
+        self.recount.insert(id.into());
         if g.get("roles").is_some() { self.recolor.insert((id.into(), String::new())); }
         if g["emojis"].is_array() { self.note_emojis(g.list("emojis"), id) }
         let props = g.get("properties").unwrap_or(g);
@@ -455,6 +458,7 @@ impl State {
         let on = |k: &[&str]| k.iter().any(|k| v[*k] == true);
         if on(&["deaf", "self_deaf"]) { self.silent.insert(u.into(), true); } else if on(&["mute", "self_mute"]) { self.silent.insert(u.into(), false); } else { self.silent.remove(u); }
         let was = match v.s("channel_id") { Some(c) => self.voice.insert(u.into(), c.into()), None => self.voice.remove(u) };
+        for c in was.iter().map(String::as_str).chain(v.s("channel_id")) { if let Some(g) = self.channel_guild.get(c) { self.recount.insert(g.clone()); } }
         self.rooms.extend(was.into_iter().chain(v.s("channel_id").map(Into::into)));
     }
 }

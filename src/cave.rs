@@ -148,6 +148,9 @@ std::arch::global_asm!(r#"
 .globl cute_cave_view
 .globl cute_cave_gone
 .globl cute_cave_server
+.globl cute_cave_members
+.globl cute_cave_member
+.globl cute_cave_height
 .p2align 4
 cute_cave:
 .set D, cute_cave + 0x4000
@@ -419,6 +422,9 @@ cute_cave_draw:
     cmovz rax, r10
     lea r10, [rip + cute_cave_elapsed]
     cmp word ptr [rdx], -3
+    cmovz rax, r10
+    lea r10, [rip + cute_cave_counted]
+    cmp word ptr [rdx], -4
     cmovz rax, r10
     // The app; the window is in r9.
     mov r8, [rsp + 0x50]
@@ -1779,6 +1785,237 @@ cute_cave_server:
     pop rbx
     ret
 
+// Notes whose members are about to be listed, from what they're drawn from in rbx, and goes on with the function in r11.
+cute_cave_members:
+    xor r10d, r10d
+    mov rax, [rip + D + 0x1128]
+    cmp qword ptr [rbx + rax], 1
+    jne 1f
+    mov rax, [rip + D + 0x1130]
+    mov r10, [rbx + rax]
+    bts r10, 61
+    bts r10, 62
+1:  mov [rip + D + 0x1100], r10
+    mov rax, [rip + D + 0x1138]
+    mov rax, [rbx + rax]
+    mov [rip + D + 0x1118], rax
+    // What the list compares before it makes a row again: a number for each, and one for all of them. Discord counts in the lower halves;
+    // the upper ones say what's in the table, so that the first row is new when the numbers are, and all are when it's higher.
+    cmp qword ptr [rip + D + 0x1140], 0
+    je 3f
+    push rcx
+    push rdx
+    push r8
+    call cute_cave_find
+    xor ecx, ecx
+    xor edx, edx
+    test r10, r10
+    jz 2f
+    mov ecx, [r10 + 112]
+    mov edx, [r10 + 120]
+2:  mov r8, [rip + D + 0x1140]
+    add r8, rbx
+    mov rax, [rip + D + 0x1148]
+    cmp qword ptr [r8 + 0x10], 0
+    je 2f
+    mov [r8 + rax + 4], edx
+    mov rax, [r8 + 8]
+    mov [rax + 12], ecx
+2:  pop r8
+    pop rdx
+    pop rcx
+3:  jmp r11
+
+// How high row rdx of the list of members is (rcx: the heights): the first one has room for how many members there are.
+cute_cave_height:
+    sub rsp, 0x38
+    mov [rsp + 0x20], rdx
+    mov rax, [rcx]
+    mov [rsp + 0x28], rax
+    call [rip + D + 0x1120]
+    cmp qword ptr [rsp + 0x20], 0
+    jne 1f
+    mov rax, [rsp + 0x28]
+    cmp rax, [rip + D + 0x1118]
+    jne 1f
+    mov r10, [rip + D + 0x1100]
+    call cute_cave_find
+    test r10, r10
+    jz 1f
+    cvtsi2ss xmm1, dword ptr [r10 + 120]
+    addss xmm0, xmm1
+1:  add rsp, 0x38
+    ret
+
+// Makes row rdx of the list of members with the function in r11. If the table has a row for the server `cute_cave_members` noted, how
+// many members there are goes above the first one, each number in a box of its own.
+cute_cave_member:
+    mov r10, [rip + D + 0x1100]
+    test rdx, rdx
+    jz 1f
+2:  jmp r11
+1:  call cute_cave_find
+    test r10, r10
+    jz 2b
+    cmp word ptr [r10 + 8], 0
+    jz 2b
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    push r13
+    sub rsp, 0x50
+    mov r13, [r10]
+    lea rdi, [r10 + 8]
+    call r11
+    mov rbx, rax
+    // Below each other: some space, the lines, and what was there.
+    call [rip + D + 0x960]
+    mov [rsp + 0x40], rax
+    lea rcx, [rax + 0x10]
+    mov r12d, 0xff
+    call 6f
+    xor r12d, r12d
+1:  mov cl, 14
+    call cute_cave_side
+    mov rcx, rax
+    call [rip + D + 0x1108]
+    mov rsi, rax
+2:  lea rcx, [rsi + 0x10]
+    call 6f
+    inc r12d
+    cmp word ptr [rdi + r12 * 8], 0
+    jz 3f
+    test byte ptr [rdi + r12 * 8 + 2], 1
+    jz 2b
+3:  mov rcx, [rsp + 0x40]
+    mov rdx, rsi
+    call [rip + D + 0x918]
+    mov [rsp + 0x40], rax
+    cmp word ptr [rdi + r12 * 8], 0
+    jz 4f
+    // Another line.
+    lea rcx, [rax + 0x10]
+    mov esi, r12d
+    mov r12d, 0xfe
+    call 6f
+    mov r12d, esi
+    jmp 1b
+4:  mov rcx, rax
+    mov rdx, rbx
+    call [rip + D + 0x918]
+    add rsp, 0x50
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+    // Number r12 of those, into the box at rcx.
+6:  sub rsp, 0x28
+    mov eax, r12d
+    shl eax, 16
+    or eax, 0xfffc
+    mov [rsp + 0x50], rax
+    mov [rsp + 0x58], r13
+    mov qword ptr [rsp + 0x60], 0
+    lea eax, [r12 + 1]
+    shl rax, 56
+    xor rax, r13
+    mov [rsp + 0x68], rax
+    lea rdx, [rsp + 0x50]
+    call cute_cave_node
+    add rsp, 0x28
+    ret
+
+// Draws one of the numbers above the list of members, with its icon, as a child at rcx: -4 at rdx, then which one as 16 bits, the table's
+// row, and a number for the id. It says what it is when it's pointed at. Without the row or with 255 it's only 16 pixels of space, with 254 14.
+cute_cave_counted:
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    push r13
+    sub rsp, 0x200
+    mov rbx, rcx
+    mov rsi, rdx
+    movzx edi, word ptr [rdx + 2]
+    cmp edi, 0xfe
+    jae 7f
+    mov r10, [rdx + 8]
+    call cute_cave_find
+    test r10, r10
+    jz 7f
+    mov eax, [r10 + 124]
+    lea r13, [rip + T]
+    mov eax, [r13 + rax * 4]
+    test eax, eax
+    jz 7f
+    add r13, rax
+    // The texts: both of each number, one after the other.
+    add r13, 4
+    lea ecx, [rdi + rdi]
+    jrcxz 2f
+1:  mov eax, [r13]
+    lea r13, [r13 + rax + 4]
+    dec ecx
+    jnz 1b
+2:  lea rcx, [rsp + 0x1d0]
+    lea rdx, [r10 + rdi * 8 + 8]
+    call cute_cave_icon
+    lea rcx, [rsp + 0x20]
+    mov dl, 8
+    call cute_cave_line
+    lea rcx, [rsp + 0x20]
+    lea rdx, [rsp + 0x1d0]
+    call [rip + D + 0x70]
+    lea rcx, [rsp + 0xb0]
+    lea rdx, [r13 + 4]
+    mov r8d, [r13]
+    lea r13, [rdx + r8]
+    mov r9d, 16
+    mov eax, 0x80848eff
+    mov r10d, 0x23a55aff
+    test edi, edi
+    cmovz eax, r10d
+    call cute_cave_text
+    lea rcx, [rsp + 0x20]
+    lea rdx, [rsp + 0xb0]
+    call cute_cave_into
+    lea r12, [rsp + 0x140]
+    mov rcx, r12
+    lea rdx, [rsp + 0x20]
+    mov r8, [rsi + 24]
+    call cute_cave_id
+    lea rdx, [r13 + 4]
+    mov r8d, [r13]
+    call cute_cave_says
+    mov rcx, rbx
+    mov rdx, r12
+    call [rip + D + 0x9b0]
+    jmp 9f
+7:  lea rcx, [rsp + 0x20]
+    mov eax, 14
+    mov edx, 16
+    cmp edi, 0xfe
+    cmove edx, eax
+    call cute_cave_column
+    lea rcx, [rsp + 0x20]
+    call cute_cave_space
+    lea rcx, [rsp + 0x20]
+    call cute_cave_space
+    mov rcx, rbx
+    lea rdx, [rsp + 0x20]
+    lea r8, [rip + D + 0xa0]
+    call [rip + D + 0x78]
+9:  add rsp, 0x200
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+
 // Makes the times of what the card of somebody in a voice channel shows with the function in r11 (rcx: for the result,
 // rdx: what they are made from, with the window at +30 and the app at +38), and ours: how long they have been there.
 // Like Discord's, it makes the card again every second.
@@ -2970,7 +3207,7 @@ cute_cave_go:
     ret
 cute_cave_end:
 "#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_open_picture: u8; static cute_cave_reactors: u8; static cute_cave_inside: u8; static cute_cave_who: u8; static cute_cave_panel: u8; static cute_cave_friend: u8; static cute_cave_kind: u8; static cute_cave_chat: u8; static cute_cave_no: u8; static cute_cave_header: u8; static cute_cave_home: u8; static cute_cave_favorites: u8; static cute_cave_go: u8; static cute_cave_end: u8;
+extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_members: u8; static cute_cave_member: u8; static cute_cave_height: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_open_picture: u8; static cute_cave_reactors: u8; static cute_cave_inside: u8; static cute_cave_who: u8; static cute_cave_panel: u8; static cute_cave_friend: u8; static cute_cave_kind: u8; static cute_cave_chat: u8; static cute_cave_no: u8; static cute_cave_header: u8; static cute_cave_home: u8; static cute_cave_favorites: u8; static cute_cave_go: u8; static cute_cave_end: u8;
     static cute_cave_click: u8; static cute_cave_view: u8; static cute_cave_draw: u8; static cute_cave_tree: u8; static cute_cave_nothing: u8; static cute_cave_gone: u8; }
 fn addr(p: *const u8) -> usize { p as usize }
 /// What gives a box's text the font's digits of the same width: digits(result, box). `says`: what gives a box's text style.
@@ -3012,7 +3249,7 @@ fn toolbar(pe: &Pe) -> Result<(usize, usize)> {
 }
 /// Our code that runs instead of a function of Discord's.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed, Picture, OpenPicture, Panel, Friend, Kind, Chat, No, Header, Home, Favorites, Go, Inside }
+enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, Embed, Picture, OpenPicture, Panel, Friend, Kind, Chat, No, Header, Home, Favorites, Go, Inside, Members, Member }
 /// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
@@ -3020,9 +3257,11 @@ struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
 /// that puts a child into a box (its address and first bytes), the one for servers' tooltips, what decides that
 /// people in voice channels without anything to show have no card, and the calls to change.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
-pub struct Cave { functions: Vec<(usize, usize)>, values: Vec<(usize, u64)>, push: Option<(usize, Vec<u8>)>, server: Option<(usize, Vec<u8>)>, bare: Option<(usize, Vec<u8>)>, calls: Vec<Call>, numbers: HashMap<String, u16>, pub shapes: Option<Shapes> }
+pub struct Cave { functions: Vec<(usize, usize)>, values: Vec<(usize, u64)>, push: Option<(usize, Vec<u8>)>, server: Option<(usize, Vec<u8>)>, height: Option<(usize, Vec<u8>)>, bare: Option<(usize, Vec<u8>)>, calls: Vec<Call>, numbers: HashMap<String, u16>, pub shapes: Option<Shapes> }
 
 const SPACING: usize = 0x60;
+/// How much room there is next to each other above the list of members: that's 264 wide, with 1em on both sides.
+const LISTED: f32 = 232.;
 /// What makes typing dots for text channels.
 const DOTS: usize = 0x910;
 
@@ -3050,6 +3289,36 @@ pub fn centered(pe: &Pe, start: usize) -> Result<usize> {
     let two = Regex::new(r"(?s-u)\xc6\x80..\x00\x00\x02")?.find(d).context("icons next to names: style looks different")?.end() - 1;
     let re: String = d.iter().enumerate().map(|(i, x)| if (at - a + 1..at - a + 5).contains(&i) { ".".into() } else { format!(r"\x{:02x}", if i == two { 4 } else { *x }) }).collect();
     pe.code_matches(&Regex::new(&format!("(?s-u){re}"))?)?.into_iter().find(|f| calls(pe, *f, f + b - a).first().is_some_and(|c| c.1 == to)).context("icons next to names: centered lines not found")
+}
+/// What a function that changes one byte of how a box looks writes, and where: mov byte [rax + ..], ..
+fn style(pe: &Pe, f: usize) -> Result<(i32, u8)> {
+    let (a, b) = pe.function_range(f)?;
+    let m = Regex::new(r"(?s-u)\x90\xc6\x80(..\x00\x00)(.)")?;
+    let v: Vec<_> = m.captures_iter(pe.bytes(a, b - a).context("code")?).map(|m| (int(&m[1]), m[2][0])).collect();
+    let [x] = v[..] else { bail!("{WHAT}: style looks different") };
+    Ok(x)
+}
+/// One like `f` that writes something else somewhere else. There's one for each part of Discord that uses it, all with the same code.
+fn styled(pe: &Pe, f: usize, at: i32, to: u8) -> Result<usize> {
+    let (a, b) = pe.function_range(f)?;
+    let (d, was) = (pe.bytes(a, b - a).context("code")?, style(pe, f)?);
+    let [(c, _)] = calls(pe, a, b)[..] else { bail!("{WHAT}: style looks different") };
+    let part = [&[0xc6, 0x80][..], &was.0.to_le_bytes(), &[was.1]].concat();
+    let i = memchr::memmem::find(d, &part).context("icons next to names: style looks different")?;
+    let mut new = d.to_vec();
+    new[i + 2..i + 6].copy_from_slice(&at.to_le_bytes());
+    new[i + 6] = to;
+    let re: String = new.iter().enumerate().map(|(i, x)| if (c - a + 1..c - a + 5).contains(&i) { ".".into() } else { format!(r"\x{x:02x}") }).collect();
+    // What finds the look of a box, without where its calls go.
+    let finds = |f: usize| -> Option<(Vec<u8>, Vec<usize>)> {
+        let (_, t) = *calls(pe, f, f + b - a).first()?;
+        let (x, y) = pe.function_range(t).ok()?;
+        let (mut d, c) = (pe.bytes(x, y - x)?.to_vec(), calls(pe, x, y));
+        for (at, _) in &c { d[at - x + 1..at - x + 5].fill(0) }
+        Some((d, c.first().map(|c| c.1).into_iter().collect()))
+    };
+    let like = finds(f).context("icons next to names: style looks different")?;
+    pe.code_matches(&Regex::new(&format!("(?s-u){re}"))?)?.into_iter().find(|f| finds(*f).is_some_and(|x| x == like)).context("icons next to names: a style not found")
 }
 fn int(b: &[u8]) -> i32 { i32::from_le_bytes(b.try_into().unwrap()) }
 /// What makes a row in the list of friends: where it is, and its code.
@@ -4057,6 +4326,63 @@ impl Cave {
         self.server = Some((f, d[..n].into()));
         Ok(())
     }
+    /// MemberCount above the list of members: where the list is drawn, how high its rows are, and where they're made.
+    pub fn members(&mut self, pe: &Pe) -> Result<()> {
+        const LOOKS: &str = "icons next to names: the list of members looks different";
+        let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1);
+        let (Some(flex), Some(center), Some(_), Some(_), Some(_), Some(_), Some(_), Some(_)) = (has(0x968), has(0x970), has(0x918), has(0x9d0), has(0x998), has(0xaa0), has(0xac0), has(0xf0)) else { bail!("{WHAT}: how to add texts not found") };
+        let [list] = pe.users_of(b"member-list-rows")?[..] else { bail!(LOOKS) };
+        let code = |f: usize| -> Option<(usize, &[u8])> { let (a, b) = pe.function_range(f).ok()?; Some((a, pe.bytes(a, b - a)?)) };
+        // sub rsp, 48h; movaps [..], xmm7; movaps [..], xmm6; mov rax, [rcx]; cmp rdx, [rax + length]; jae; mov rax, [rax + heights]; movss xmm6, [rax + rdx * 4]
+        let high = Regex::new(r"(?s-u)^(\x48\x83\xec\x48\x0f\x29\x7c\x24\x30)\x0f\x29\x74\x24\x20\x48\x8b\x01\x48\x3b\x50.\x73.\x48\x8b\x40.\xf3\x0f\x10\x34\x90")?;
+        // mov rbx, [r13 + whether it's a server]; mov rax, [r13 + which]; mov [rbp + ..], rax
+        let whose = Regex::new(r"(?s-u)\x49\x8b\x5d(.)\x49\x8b\x45(.)\x48\x89\x85(....)")?;
+        // The list is given functions for the height of a row and for the row itself, each in a table: drop, size, alignment, then in three ways.
+        let (mut heights, mut rows, mut states) = (vec![], vec![], vec![]);
+        // add rsi, state; lea rcx, [rbp - ..]; call; jmp; xor esi, esi; mov rax, rsi
+        let state = Regex::new(r"(?s-u)\x48\x81\xc6(....)\x48\x8d\x4d.\xe8....\xeb.\x31\xf6\x48\x89\xf0")?;
+        let (a, b) = pe.function_range(list)?;
+        for (_, w) in calls(pe, a, b) {
+            let Some((at, d)) = code(w).filter(|c| c.1.len() < 0x200) else { continue };
+            for i in 0..d.len().saturating_sub(7) {
+                if d[i] & 0xfb != 0x48 || d[i + 1] != 0x8d || d[i + 2] & 0xc7 != 5 { continue }
+                let table = (at + i + 7).wrapping_add_signed(int(&d[i + 3..i + 7]) as isize);
+                let Some((f, d)) = pe.u64_at(table + 0x28).and_then(|f| code(f.checked_sub(pe.base)?)).filter(|c| c.1.len() < 0x200) else { continue };
+                if let Some(m) = high.captures(d) { heights.push((f, m[1].to_vec())); continue }
+                if let Some(m) = state.captures(d) { states.push(int(&m[1]) as u64); continue }
+                for (_, one) in calls(pe, f, f + d.len()) {
+                    let Some((a, d)) = code(one).filter(|c| c.1.len() < 0x200) else { continue };
+                    for (at, row) in calls(pe, a, a + d.len()) { if let Some(m) = code(row).filter(|c| c.1.len() > 0x1000).and_then(|c| whose.captures(c.1)) { rows.push((at, row, m[1][0], m[2][0])) } }
+                }
+            }
+        }
+        for v in [heights.len(), rows.len()] { if v == 0 { bail!("{WHAT}: rows of the list of members not found") } }
+        heights.dedup(); rows.dedup();
+        let ([height], &[(at, row, server, which)]) = (&heights[..], &rows[..]) else { bail!(LOOKS) };
+        if which != server + 8 { bail!(LOOKS) }
+        // mov rdi, [rbx + how many]; mov rax, [rbx + heights]; inc qword [rax]; je; ..; call: what it's drawn from is still in rbx there.
+        let drawn = Regex::new(r"(?s-u)\x48\x8b\xbb....\x48\x8b\x83(....)\x48\xff\x00\x0f\x84....\x44\x8a\xab....(?:\x48\x89\x85....)*\xc6\x85....\x01\x48\x8d\x8d....\xe8")?;
+        let m = drawn.captures(pe.bytes(a, b - a).context("code")?).context(LOOKS)?;
+        let starts = a + m.get(0).context("code")?.end() - 1;
+        let to = calls(pe, starts, starts + 5).first().context(LOOKS)?.1;
+        // Next to each other in what a box looks like: flex, row or column, items (centered); and 3 further where they are in the line.
+        let (off, items) = (style(pe, flex)?, style(pe, center)?);
+        if (off.1, items.1, items.0) != (1, 4, off.0 + 2) { bail!("{WHAT}: style looks different") }
+        self.functions.push((0x1108, styled(pe, flex, items.0 + 3, 4)?));
+        self.values.extend([(0x1128, server as u64), (0x1130, which as u64), (0x1138, int(&m[1]) as u64)]);
+        // Without these it's right only when the list is opened.
+        // mov rcx, [rax + for all]; mov [rbp + ..], rcx; mov byte [rbp + ..], 1; mov rcx, rax; call (rows and how many); nop; cmp rdi, rdx; jae; shl rdi, 4; mov rax, [rax + rdi + 8]
+        let versions = only(pe, r"(?s-u)\x48\x8b\x88....\x48\x89\x8d....\xc6\x85....\x01\x48\x89\xc1\xe8....\x90\x48\x39\xd7\x0f\x83....\x48\xc1\xe7\x04\x48\x8b\x44\x38\x08", "which rows are new");
+        states.dedup();
+        if let (&[state], Ok(at)) = (&states[..], versions) {
+            let slice = calls(pe, at + 24, at + 29).first().and_then(|c| pe.bytes(c.1, 9));
+            if slice == Some(b"\x48\x8b\x41\x08\x48\x8b\x51\x10\xc3") { self.values.extend([(0x1140, state), (0x1148, int(pe.bytes(at + 3, 4).context("code")?) as u64)]) }
+        }
+        self.height = Some(height.clone());
+        self.calls.push(call(pe, starts, to, With::Members, 0)?);
+        self.calls.push(call(pe, at, row, With::Member, 0)?);
+        Ok(())
+    }
     /// UserVoiceShow: tooltips with more than a text, like those of servers.
     pub fn rich(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "icons next to names: tooltips look different";
@@ -4201,7 +4527,7 @@ impl Cave {
         };
         let (mut p, mut data) = (vec![], self.values.clone());
         data.extend(self.functions.iter().map(|(o, f)| (*o, (base + f) as u64)));
-        for (on, to, with) in [(&self.push, 0, &raw const cute_cave_push), (&self.server, 0xac8, &raw const cute_cave_server)] {
+        for (on, to, with) in [(&self.push, 0, &raw const cute_cave_push), (&self.server, 0xac8, &raw const cute_cave_server), (&self.height, 0x1120, &raw const cute_cave_height)] {
             let Some((push, start)) = on else { continue };
             // Its first bytes, then on to the rest of it.
             b.resize(b.len().next_multiple_of(16), 0xcc);
@@ -4216,7 +4542,7 @@ impl Cave {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
             let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row,
-                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed, With::Picture => &raw const cute_cave_picture, With::OpenPicture => &raw const cute_cave_open_picture, With::Panel => &raw const cute_cave_panel, With::Friend => &raw const cute_cave_friend, With::Kind => &raw const cute_cave_kind, With::Chat => &raw const cute_cave_chat, With::No => &raw const cute_cave_no, With::Header => &raw const cute_cave_header, With::Home => &raw const cute_cave_home, With::Favorites => &raw const cute_cave_favorites, With::Go => &raw const cute_cave_go, With::Inside => &raw const cute_cave_inside };
+                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::Embed => &raw const cute_cave_embed, With::Picture => &raw const cute_cave_picture, With::OpenPicture => &raw const cute_cave_open_picture, With::Panel => &raw const cute_cave_panel, With::Friend => &raw const cute_cave_friend, With::Kind => &raw const cute_cave_kind, With::Chat => &raw const cute_cave_chat, With::No => &raw const cute_cave_no, With::Header => &raw const cute_cave_header, With::Home => &raw const cute_cave_home, With::Favorites => &raw const cute_cave_favorites, With::Go => &raw const cute_cave_go, With::Inside => &raw const cute_cave_inside, With::Members => &raw const cute_cave_members, With::Member => &raw const cute_cave_member };
             if matches!(c.with, With::Reason) { p.push(patch(c.at, &c.old, 0xe8, entry(with))?); continue }
             // lea r11, [to]; mov r10d, place; jmp with
             b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
@@ -4271,7 +4597,7 @@ fn people(t: &Typing) -> Vec<u8> {
 fn several<'a>(t: impl IntoIterator<Item = &'a String>) -> Vec<u8> { t.into_iter().flat_map(|t| [&(t.len() as u32).to_le_bytes(), t.as_bytes()].concat()).collect() }
 
 /// The table in Discord's memory.
-pub struct Table { process: *mut c_void, base: usize, at: usize, numbers: HashMap<String, u16>, rows: HashMap<u64, usize>, used: Vec<u64>, plugins: Vec<bool>, texts: Texts, counts: HashMap<u64, Option<(Option<u64>, u64)>>, /// Whether channels can look like mentions.
+pub struct Table { process: *mut c_void, base: usize, at: usize, numbers: HashMap<String, u16>, rows: HashMap<u64, usize>, used: Vec<u64>, plugins: Vec<bool>, texts: Texts, counts: HashMap<u64, Option<(Option<u64>, u64)>>, lists: HashMap<u64, Option<[String; 3]>>, listing: Option<(bool, bool)>, /// Whether channels can look like mentions.
     mentions: bool, /// How many friend requests have had a date, if there's a place for them.
     dates: Option<usize>, /// Whether the voice panel has a timer of its own.
     pub panel: bool, joins: bool, calls: bool, profiles: bool, popouts: bool, messages: bool, covers: bool }
@@ -4305,7 +4631,7 @@ impl Texts {
 }
 unsafe impl Send for Table {}
 impl Table {
-    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![], texts: Texts::default(), counts: HashMap::new(), mentions: c.values.iter().any(|v| v.0 == 0xcf0), dates: c.values.iter().any(|v| v.0 == 0x1000).then_some(0), panel: c.calls.iter().any(|c| matches!(c.with, With::Panel)), joins: c.calls.iter().any(|c| matches!(c.with, With::Go)), calls: c.functions.iter().any(|f| f.0 == 8), profiles: c.functions.iter().any(|f| f.0 == 0x908), popouts: c.functions.iter().any(|f| f.0 == 0x880), messages: c.functions.iter().any(|f| f.0 == 0x8b0), covers: c.calls.iter().any(|c| matches!(c.with, With::Picture)) }.start() }
+    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![], texts: Texts::default(), counts: HashMap::new(), lists: HashMap::new(), listing: None, mentions: c.values.iter().any(|v| v.0 == 0xcf0), dates: c.values.iter().any(|v| v.0 == 0x1000).then_some(0), panel: c.calls.iter().any(|c| matches!(c.with, With::Panel)), joins: c.calls.iter().any(|c| matches!(c.with, With::Go)), calls: c.functions.iter().any(|f| f.0 == 8), profiles: c.functions.iter().any(|f| f.0 == 0x908), popouts: c.functions.iter().any(|f| f.0 == 0x880), messages: c.functions.iter().any(|f| f.0 == 0x8b0), covers: c.calls.iter().any(|c| matches!(c.with, With::Picture)) }.start() }
     fn start(mut self) -> Self { let t = self.texts.start(); self.say(t); self }
     fn say(&self, t: Vec<(usize, Vec<u8>)>) { for (at, b) in t { self.write(self.base + SLOTS + at, &b) } }
     /// What icons about a voice channel say when they're pointed at.
@@ -4356,6 +4682,29 @@ impl Table {
         let w = self.texts.put_in(id, several(&[online.map_or("?".into(), compact), compact(all)]));
         self.say(w);
         self.set(id, &[Icon { name: "disc", places: SERVER, size: 18, color: 0x45a366 }, Icon { name: "ring", places: SERVER, size: 15, color: 0x80848e }], Some(id), 0);
+    }
+    /// Whether lists of members say how many there are, and who is in voice; whether that changed.
+    pub fn listing(&mut self, how: (bool, bool)) -> bool { self.listing.replace(how) != Some(how) }
+    /// The same above its list of members: online (or "?"), all, and in voice channels if there's anybody.
+    pub fn listed(&mut self, guild: u64, n: Option<[String; 3]>) {
+        if self.lists.get(&guild).unwrap_or(&None) == &n { return }
+        let id = guild | 3 << 61;
+        if let Some([online, all, voice]) = &n {
+            let mut t = vec![online.clone(), format!("{online} online in this channel"), all.clone(), format!("{all} total server members")];
+            let mut icons = vec![Icon { name: "disc", places: SERVER, size: 18, color: 0x45a366 }, Icon { name: "ring", places: SERVER, size: 15, color: 0x80848e }];
+            if !voice.is_empty() { t.extend([voice.clone(), format!("{voice} members in voice")]); icons.push(Icon { name: "mic", places: SERVER, size: 15, color: 0x80848e }) }
+            // What doesn't fit starts another line. A digit is about 9.5 pixels wide, a comma 4.
+            let (mut x, mut lines) = (0., 1);
+            for (i, n) in icons.iter_mut().zip(t.iter().step_by(2)) {
+                let w = i.size as f32 + 8. + n.chars().map(|c| if c == ',' { 4. } else { 9.5 }).sum::<f32>();
+                if x > 0. && x + 14. + w > LISTED { i.places |= 1; lines += 1; x = w } else { x += w + if x > 0. { 14. } else { 0. } }
+            }
+            let w = self.texts.put_in(id, several(&t));
+            self.say(w);
+            let new = t.iter().flat_map(|t| t.bytes()).fold(1u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)).max(1);
+            self.put(id, &icons, Some(id), 16 + lines * 20 + (lines - 1) * 14, new);
+        } else { self.set(id, &[], None, 0) }
+        self.lists.insert(guild, n);
     }
     /// SortFriendRequests: when somebody's friend request was sent, or that there's none anymore. Whether its row shows that now.
     pub fn date(&mut self, user: u64, since: Option<u64>) -> bool {
@@ -4435,7 +4784,9 @@ impl Table {
     /// Whether times have letters.
     pub fn letters(&self, on: bool) { self.write(self.base + CODE + 0xaf8, &[on as u8]) }
     /// The icons of somebody or a channel; those of the voice channel somebody is in say what's about that. And when they came there, or 0.
-    pub fn set(&mut self, id: u64, icons: &[Icon], about: Option<u64>, since: u32) {
+    pub fn set(&mut self, id: u64, icons: &[Icon], about: Option<u64>, since: u32) { self.put(id, icons, about, since, 0) }
+    /// The same with a number that's another one when what it says is.
+    fn put(&mut self, id: u64, icons: &[Icon], about: Option<u64>, since: u32, new: u32) {
         if id == 0 || icons.is_empty() && since == 0 && !self.rows.contains_key(&id) { return }
         let Some(r) = self.row(id) else { return };
         let mut b = [0u8; ROW];
@@ -4443,6 +4794,7 @@ impl Table {
             b[8 + i * 8..][..8].copy_from_slice(&(n as u64 | (x.places as u64) << 16 | (x.size as u64) << 24 | (look(x) as u64) << 32).to_le_bytes());
         }
         let text = about.and_then(|c| self.texts.all.get(&c)).map_or(0, |x| x.0 as u32);
+        b[ROW - 16..ROW - 12].copy_from_slice(&new.to_le_bytes());
         b[ROW - 8..ROW - 4].copy_from_slice(&since.to_le_bytes());
         b[ROW - 4..].copy_from_slice(&text.to_le_bytes());
         b[..8].copy_from_slice(&id.to_le_bytes());
@@ -5203,6 +5555,66 @@ mod tests {
     }
 
     #[test]
+    fn lists_of_members_start_with_how_many_there_are() {
+        extern "C" fn high(_: *const u64, _: u64) -> f32 { 40. }
+        let _one = ONE.lock().unwrap();
+        let id = 600_000_000_000_000_012;
+        // 1 makes a box or a style, 3 centers, 2 adds a box to another one, 7 adds something, 10 has memory.
+        let f: Vec<(usize, unsafe extern "C" fn())> = vec![(0, cave_test_7), (0x60, cave_test_1), (0x960, cave_test_1), (0x968, cave_test_1), (0x970, cave_test_1), (0x978, cave_test_1), (0x980, cave_test_1), (0x1108, cave_test_3),
+            (0x918, cave_test_2), (0x9d0, cave_test_1), (0x9d8, cave_test_1), (0x9e0, cave_test_more)];
+        let mut h = Here::new(&f, &[(0x1128, 0), (0x1130, 8), (0x1138, 16), (0x1140, 24), (0x1148, 0x88)], &[(With::Members, cave_test_4, 0), (With::Member, cave_test_5, 0)]);
+        h.put(0x1120, &[high as *const () as u64]);
+        // Whether it's a server, which one, the heights, and from 24 on: something, the rows, how many. The number for all of them is 88h later.
+        let mut rows = [0x11u64, 5, 0x12, 6];
+        let mut model = [0u64; 32];
+        model[..6].copy_from_slice(&[1, id, 0x7700, 0, rows.as_mut_ptr() as u64, 2]);
+        model[20] = 9;
+        h.with_rbx(h.entries[0], model.as_ptr() as u64);
+        let mut t = Table::new(-1isize as _, h.at, &Cave::default());
+        t.own_icons(713);
+        let there = [0x7700u64];
+        let height = |h: &Here, rc: &[u64; 1], row: u64| { let f: extern "C" fn(*const u64, u64) -> f32 = unsafe { std::mem::transmute(h.at + addr(&raw const cute_cave_height) - addr(&raw const cute_cave)) }; f(rc.as_ptr(), row) };
+        let read = |x: &u64| unsafe { std::ptr::read_volatile(x) };
+        let draw = |h: &mut Here| { let (r, l) = h.run(2, [1, 2, 3, 4, 0, 0, 0, 0]); assert!(r == 4 << 12 && l.len() == 1 && l[0][1..5] == [1, 2, 3, 4]); (read(&rows[1]), read(&rows[3]), read(&model[20])) };
+        let who = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).filter(|c| ![1, 10].contains(c)).collect::<Vec<_>>();
+        // Nothing is known about it: Discord's list as it is.
+        assert_eq!(draw(&mut h), (5, 6, 9));
+        assert_eq!((height(&h, &there, 0), who(&h.run(1, [1, 0, 3, 4, 0, 0, 0, 0]).1)), (40., vec![5]));
+        let n = |online: &str, voice: &str| Some([online.to_string(), "1,234".into(), voice.to_string()]);
+        t.listed(id, n("56", ""));
+        let a = draw(&mut h);
+        assert!(a.0 as u32 == 5 && a.0 >> 32 != 0 && a.1 == 6 && a.2 == 9 | 36 << 32);
+        // Again: the same.
+        assert_eq!(draw(&mut h), a);
+        assert_eq!([height(&h, &there, 0), height(&h, &there, 1), height(&h, &[0x7701], 0)], [76., 40., 40.]);
+        // Space, both numbers in a line, and the first row.
+        let (r, l) = h.run(1, [1, 0, 3, 4, 0, 0, 0, 0]);
+        assert_eq!((r, who(&l)), (2 << 12, vec![5, 7, 3, 7, 7, 2, 2]));
+        assert!(l.last().unwrap()[1..3] == [2 << 12, 5 << 12] && l[0][1..5] == [1, 0, 3, 4]);
+        // The others are left alone.
+        assert_eq!(who(&h.run(1, [1, 1, 3, 4, 0, 0, 0, 0]).1), [5]);
+        // Somebody in voice: the first row is new, as high as it was.
+        t.listed(id, n("56", "1"));
+        let b = draw(&mut h);
+        assert!(b.0 != a.0 && b.0 as u32 == 5 && b.1 == 6 && b.2 == a.2);
+        assert_eq!(who(&h.run(1, [1, 0, 3, 4, 0, 0, 0, 0]).1), [5, 7, 3, 7, 7, 7, 2, 2]);
+        // More than fits: a second line, with space above it, and everything is new.
+        t.listed(id, Some(["1,234,567".into(), "12,345,678".into(), "1".into()]));
+        assert_eq!(draw(&mut h).2, 9 | 70 << 32);
+        assert_eq!((height(&h, &there, 0), who(&h.run(1, [1, 0, 3, 4, 0, 0, 0, 0]).1)), (110., vec![5, 7, 3, 7, 7, 2, 7, 3, 7, 2, 2]));
+        // Switched off, or not a server.
+        t.listed(id, None);
+        assert_eq!((draw(&mut h), height(&h, &there, 0)), ((5, 6, 9), 40.));
+        t.listed(id, n("56", ""));
+        model[0] = 0;
+        assert_eq!((h.run(2, [1, 2, 3, 4, 0, 0, 0, 0]).0, height(&h, &there, 0), read(&model[20])), (4 << 12, 40., 9));
+        // A list with nobody in it.
+        (model[0], model[5]) = (1, 0);
+        h.run(2, [1, 2, 3, 4, 0, 0, 0, 0]);
+        assert_eq!((read(&rows[1]), read(&model[20])), (5, 9));
+    }
+
+    #[test]
     fn cards_say_how_long_somebody_is_in_voice() {
         let _one = ONE.lock().unwrap();
         let id = 600_000_000_000_000_011;
@@ -5690,6 +6102,9 @@ mod tests {
         c.colours(&pe).unwrap();
         assert_eq!(c.values.iter().filter(|v| matches!(v.0, 0xfd0 | 0xfd8)).count(), 2);
         c.friends(&pe).unwrap();
+        c.members(&pe).unwrap();
+        println!("members {:x?} {:x?} {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::Members | With::Member)).map(|c| (c.at, c.to)).collect::<Vec<_>>(), c.height, c.values.iter().filter(|v| (0x1100..0x1150).contains(&v.0)).collect::<Vec<_>>());
+        assert_eq!(c.values.iter().filter(|v| matches!(v.0, 0x1140 | 0x1148)).count(), 2);
         c.mentions(&pe).unwrap();
         c.dates(&pe).unwrap();
         let mono = c.values.iter().find(|v| v.0 == 0x1008).unwrap().1;

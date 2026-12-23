@@ -84,9 +84,9 @@ pub enum Shape { Text(Ink), Card, Warning, Chip, Line, Switch(bool), Button(bool
     Lit, /// The lock on a hidden channel's page. / A round picture's stand-in with the first letter of a name. / A tag with fully round ends.
     Lock, Initial, Tag, /// What's behind an author's name.
     Plate,
-    /// MemberCount's: a dot, a ring, a microphone, and text, each in its colour.
+    /// A dot, and text, each in its colour.
     Dot([f32; 3]), /// Somebody who's only there on their phone.
-    Phone([f32; 3]), Ring([f32; 3]), Mic([f32; 3]), Tint([f32; 3]) }
+    Phone([f32; 3]), Tint([f32; 3]) }
 pub struct Item { pub shape: Shape, pub act: Option<Act>, pub layout: Option<IDWriteTextLayout>, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub dim: bool, /// How parts of its text look.
     pub marks: Vec<(usize, usize, Tint)> }
 #[derive(Clone, Copy, PartialEq)]
@@ -151,8 +151,6 @@ fn fonts(dw: &IDWriteFactory, files: &[Vec<u8>]) -> Result<IDWriteFontCollection
     }
 }
 
-/// Vencord's voice icon, in a box of 32.
-const MIC: &str = "M15.6668 3C14.2523 3 12.8958 3.5619 11.8956 4.5621C10.8954 5.56229 10.3335 6.91884 10.3335 8.33333V13.6666C10.3335 15.0811 10.8954 16.4378 11.8956 17.438C12.8958 18.4381 14.2523 19 15.6668 19C17.0813 19 18.4378 18.4381 19.438 17.438C20.4382 16.4378 21.0001 15.0811 21.0001 13.6666V8.33333C21.0001 6.91884 20.4382 5.56229 19.438 4.5621C18.4378 3.5619 17.0813 3 15.6668 3Z M7.66667 13.6666C7.66667 13.313 7.52619 12.9739 7.27614 12.7238C7.02609 12.4738 6.68695 12.3333 6.33333 12.3333C5.97971 12.3333 5.64057 12.4738 5.39052 12.7238C5.14047 12.9739 5 13.313 5 13.6666C4.99911 16.2653 5.94692 18.7749 7.66545 20.7243C9.38399 22.6736 11.7551 23.9285 14.3334 24.2533V27H11.6667C11.3131 27 10.9739 27.1404 10.7239 27.3905C10.4738 27.6405 10.3334 27.9797 10.3334 28.3333C10.3334 28.6869 10.4738 29.0261 10.7239 29.2761C10.9739 29.5262 11.3131 29.6666 11.6667 29.6666H19.6667C20.0203 29.6666 20.3595 29.5262 20.6095 29.2761C20.8596 29.0261 21 28.6869 21 28.3333C21 27.9797 20.8596 27.6405 20.6095 27.3905C20.3595 27.1404 20.0203 27 19.6667 27H17V24.2533C19.5783 23.9285 21.9494 22.6736 23.6679 20.7243C25.3864 18.7749 26.3343 16.2653 26.3334 13.6666C26.3334 13.313 26.1929 12.9739 25.9428 12.7238C25.6928 12.4738 25.3536 12.3333 25 12.3333C24.6464 12.3333 24.3073 12.4738 24.0572 12.7238C23.8072 12.9739 23.6667 13.313 23.6667 13.6666C23.6667 15.7884 22.8238 17.8232 21.3235 19.3235C19.8233 20.8238 17.7884 21.6666 15.6667 21.6666C13.545 21.6666 11.5101 20.8238 10.0098 19.3235C8.50952 17.8232 7.66667 15.7884 7.66667 13.6666Z";
 
 /// An SVG path's commands, one for every set of numbers they take.
 fn commands(path: &str) -> Vec<(char, Vec<f32>)> {
@@ -469,8 +467,6 @@ impl Draw {
                     Shape::Quote => rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.w / 2.), &brush(ink, 0.2)?),
                     Shape::Hit => if on { rt.FillRectangle(&rect(x + 12., y + i.h - 2., i.w - 24., 2.), &brush(ink, 0.6)?) },
                     Shape::Dot(c) => rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + i.w / 2., Y: y + i.h / 2. }, radiusX: i.w / 3., radiusY: i.h / 3. }, &brush(c, 1.)?),
-                    Shape::Ring(c) => rt.DrawEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + i.w / 2., Y: y + i.h / 2. }, radiusX: i.w / 3., radiusY: i.h / 3. }, &brush(c, 1.)?, i.w / 6., None),
-                    Shape::Mic(c) => self.svg(rt, MIC, (0., 32.), x, y, i.w, &brush(c, 1.)?)?,
                     Shape::Lock => {
                         let mut old = Matrix3x2::default();
                         rt.GetTransform(&mut old);
