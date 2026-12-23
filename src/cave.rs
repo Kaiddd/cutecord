@@ -1796,7 +1796,7 @@ cute_cave_members:
     mov r10, [rbx + rax]
     bts r10, 61
     bts r10, 62
-1:  mov [rip + D + 0x1100], r10
+1:  mov [rip + D + 0x1150], r10
     mov rax, [rip + D + 0x1138]
     mov rax, [rbx + rax]
     mov [rip + D + 0x1118], rax
@@ -1839,7 +1839,7 @@ cute_cave_height:
     mov rax, [rsp + 0x28]
     cmp rax, [rip + D + 0x1118]
     jne 1f
-    mov r10, [rip + D + 0x1100]
+    mov r10, [rip + D + 0x1150]
     call cute_cave_find
     test r10, r10
     jz 1f
@@ -1851,7 +1851,7 @@ cute_cave_height:
 // Makes row rdx of the list of members with the function in r11. If the table has a row for the server `cute_cave_members` noted, how
 // many members there are goes above the first one, each number in a box of its own.
 cute_cave_member:
-    mov r10, [rip + D + 0x1100]
+    mov r10, [rip + D + 0x1150]
     test rdx, rdx
     jz 1f
 2:  jmp r11
@@ -6281,6 +6281,11 @@ mod tests {
         let mut slots: Vec<_> = c.functions.iter().map(|f| f.0).chain(c.values.iter().map(|v| v.0)).collect();
         slots.sort();
         for w in slots.windows(2) { assert!(w[0] + 8 <= w[1], "{:x} and {:x}", w[0], w[1]) }
+        // Nor may our code keep something of its own where one of them is.
+        let kept = Regex::new(r"(?m)^\s*(?:\d:\s*)?(?:mov|movss|movsd|movups|movaps|movd|movq|inc|dec|add|sub|and|or|xchg)\s+(?:\w+ ptr )?\[rip \+ D \+ (0x[0-9a-f]+)\]").unwrap();
+        let ours: std::collections::BTreeSet<usize> = kept.captures_iter(include_bytes!("cave.rs")).map(|m| usize::from_str_radix(std::str::from_utf8(&m[1][2..]).unwrap(), 16).unwrap()).collect();
+        assert!(ours.contains(&0x1150) && ours.contains(&0x920));
+        for o in ours { assert!(!slots.iter().any(|s| s + 8 > o && o + 8 > *s), "{o:x} is kept by our code and found") }
         if let Some(o) = std::env::var_os("CUTECORD_TEST_OUT") { let o = o.into_string().unwrap(); std::fs::write(&o, &b[..TABLE]).unwrap(); std::fs::write(o + ".txt", p.iter().map(|x| format!("{:x} {}\n", x.rva, x.new.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect::<String>()).unwrap(); }
     }
 }
