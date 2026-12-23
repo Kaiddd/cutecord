@@ -177,9 +177,9 @@ impl App {
     pub fn first_icons(&self, s: &Settings) {
         let known = std::fs::read_to_string(crate::settings::dir().join("hidden.txt")).unwrap_or_default();
         if let Some(t) = self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            let mut st = self.st();
-            for (id, icons) in channels::first(&known, s) { t.set(id.parse().unwrap_or(0), &icons, None, 0); st.early.insert(id); }
-        } else { self.st().early.extend(channels::first(&known, s).into_iter().map(|c| c.0)) }
+            for (id, icons) in channels::first(&known, s) { t.set(id.parse().unwrap_or(0), &icons, None, 0) }
+        }
+        self.st().early.extend(channels::unseen(&known));
         *self.hidden.lock().unwrap() = known;
     }
     /// Writes those down for the next start, if they're others now.
@@ -601,14 +601,14 @@ impl App {
         match r {
             Some((c, l)) if ok(c) => { match l.get(0).filter(|m| m.s("id") == Some(&to)) { Some(m) => st.cache_message(m), None => { st.gone.insert(to); } } true }
             // Not for this account.
-            Some(_) => false,
-            None => { st.unknown_users.remove(&to); false }
+            Some((code, _)) if code != 429 => false,
+            _ => { st.unknown_users.remove(&to); false }
         }
     }
     /// Gets who a message mentions, never the same one twice.
     async fn meet_mentioned(&self, (u, ch, id): (String, String, String)) {
         { let mut st = self.st(); if st.users.contains_key(&u) || !st.unknown_users.insert(u.clone()) { return } }
-        let Some((_, v)) = self.ask(&format!("/users/{u}")).await else { self.st().unknown_users.remove(&u); return };
+        let Some((_, v)) = self.ask(&format!("/users/{u}")).await.filter(|r| r.0 != 429) else { self.st().unknown_users.remove(&u); return };
         if v.s("username").is_none() { return }
         { let mut st = self.st(); st.note_user(&v); if let Some(c) = st.messages.get_mut(&id) { messages::add_mentions(&mut c.msg, &[v]) } }
         self.show_message(&ch, &id);
@@ -681,7 +681,7 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
 
     // Discord's client doesn't know about channels this account can't see, so nothing about one goes out, whatever it is. Before the
     // login that goes by what was so the last time.
-    if app.st().unseen(&segs) { return if method == "GET" { said(&json!([])) } else { NOTHING } }
+    if app.st().unseen_in(&segs) { return if method == "GET" { said(&json!([])) } else { NOTHING } }
     if let ["channels", ch, tail @ ..] = segs {
         let mut st = app.st();
         // There's a page over these.
@@ -896,6 +896,11 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> 
             channels::guild(g, s, st);
         }
     }
+    // The same account again: how many are online was asked and heard already.
+    if old.me == st.me {
+        st.counted = old.counted;
+        for (id, g) in &mut st.guilds { g.listed = g.listed.or(old.guilds.get(id).and_then(|g| g.listed)) }
+    }
     crate::servers::lock(&app.servers).ready(d);
     channels::unmentioned(d, st);
     if s.plugins.phoenix_access && access::grant(d, &st.me, &app.rollout.read().unwrap()) { eprintln!("this account isn't in the native client's rollout; added it locally") }
@@ -924,6 +929,8 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
         { let mut st = app.st(); st.note_user(&v["d"]["member"]["user"]); st.react(&v["d"], by); }
         reacted::changed(app, &v["d"], by);
     }
+    // Another account isn't to ask what the last one wanted to know.
+    if t == "READY" && v["d"]["user"].s("id") != Some(&app.st().me) { app.reacted.lock().unwrap().forget(); app.hovered.lock().unwrap().0.clear() }
     let mut st = app.st();
     let st = &mut *st;
     let mut after = vec![];
@@ -961,6 +968,8 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 st.note_guild(d);
                 channels::guild(d, s, st);
                 if let (true, Some(g)) = (through, d.s("id")) { after = { let early = std::mem::take(&mut st.early); let l = channels::again(g, &early, s, st); st.early = early; l } }
+                let State { early, channel_guild, .. } = &mut *st;
+                early.retain(|c| !channel_guild.contains_key(c));
             }
             "GUILD_UPDATE" => st.note_guild(d),
             "GUILD_DELETE" => { if d["unavailable"] != true { if let Some(id) = d.s("id") { st.guilds.remove(id); st.forget_emojis(id) } } }
@@ -1325,6 +1334,12 @@ mod tests {
                 for (m, p) in [("POST", "typing"), ("POST", "messages/5/ack"), ("PUT", "messages/5/reactions/a/@me")] { assert!(matches!(ask(m, &format!("/channels/{c}/{p}"), json!({})).await, Reply::Local(204, _)), "{c} {p}") }
                 let l = app.outgoing(json!({ "op": 37, "d": { "subscriptions": { "3": { "typing": true, "channels": { c: [[0, 99]] } } } } }).to_string().as_bytes()).unwrap();
                 assert_eq!(serde_json::from_str::<Value>(&l).unwrap()["d"]["subscriptions"], json!({ "3": { "typing": true } }));
+                // It has to fit in the place of what the client said.
+                let was = json!({ "op": 37, "d": { "subscriptions": { "3": { "channels": { c: [[0, 99]] } } } } }).to_string();
+                let l = app.outgoing(was.as_bytes()).unwrap();
+                assert!(l.len() <= was.len() && l.contains(r#"{"3":{"typing":true}}"#), "{l}");
+                // A server or role with the same id isn't the channel.
+                for p in [format!("/guilds/{c}/members/4"), format!("/channels/9/permissions/{c}")] { assert!(same(ask("PATCH", &p, json!({ "nick": "x" })).await), "{p}") }
             }
             let read = |l: &[&str]| json!({ "read_states": l.iter().map(|c| json!({ "channel_id": c, "message_id": "1", "read_state_type": 0 })).collect::<Vec<_>>() });
             assert!(matches!(ask("POST", "/read-states/ack-bulk", read(&["6", "7", "8"])).await, Reply::Change(b, _) if serde_json::from_slice::<Value>(&b).unwrap() == read(&["6"])));

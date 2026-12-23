@@ -216,8 +216,16 @@ impl Link {
 
     // ---- messages for the client ----
 
-    /// Discord logs in: what was meant for the session before is void.
-    pub fn logs_in(&self) { self.out.lock().unwrap().backlog.clear() }
+    /// Discord logs in: what was meant for the session before is void, and so is what it was still to ask.
+    pub fn logs_in(&self) {
+        let mut out = self.out.lock().unwrap();
+        out.backlog.clear();
+        let Some([taken]) = self.words::<1>(offset_of!(Room, wants_taken)) else { return };
+        for n in taken..out.wants {
+            let entry = offset_of!(Room, want) + n % FEW * 48;
+            if let Some([id]) = self.words::<1>(entry) { if self.write(entry, &[0]).is_ok() { out.waiting.remove(&id); } }
+        }
+    }
     /// The session runs. `new`: it's another one, maybe with another account.
     pub fn runs(&self, new: bool) {
         if new { let mut out = self.out.lock().unwrap(); out.epoch += 1; let _ = self.write(offset_of!(Room, epoch), &[out.epoch]); }

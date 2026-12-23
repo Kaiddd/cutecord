@@ -265,7 +265,6 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
     last(&mut args);
     loop {
         let before = win::processes_under(&root);
-        if before.is_empty() { servers::fresh(&root.join("phoenix").join("store"), &settings::dir()) }
         let (p, exe) = match launch::via_launcher(&root, &install::launcher(&root)?, &args) {
             Ok(launch::Launched::Client(p, exe)) => (p, exe),
             Ok(launch::Launched::Other) => return Ok(()),
@@ -274,6 +273,8 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         let t = Instant::now();
         let s = app.settings.read().unwrap().clone();
         let f = match found(&exe, &s, sandbox).and_then(|mut f| {
+            // The new client hasn't begun yet, so nobody uses its cache.
+            if before.is_empty() { (if f.link.is_some() { servers::fresh } else { servers::unguarded })(&root.join("phoenix").join("store"), &settings::dir()) }
             let hook = |x: Option<sidebar::Extension>, room| x.map_or(Ok(None), |x| launch::hook(&p, x, room));
             let (link, members) = f.link.take().map_or((None, None), |(x, m)| (Some(x), m));
             app.connect(hook(link, link::ROOM)?.map(|at| link::Link::new(&p, at, members)).transpose()?);
@@ -419,7 +420,7 @@ fn main() {
         // From the stand-in. Whatever goes wrong here, the user gets Discord.
         Some("launch") if args.len() > 1 => {
             let (root, args) = (PathBuf::from(&args[1]), args[2..].to_vec());
-            run(root.clone(), args.clone()).or_else(|e| { eprintln!("starting Discord without cutecord: {e:#}"); launch::plain(&root, &install::launcher(&root)?, &args) })
+            run(root.clone(), args.clone()).or_else(|e| { eprintln!("starting Discord without cutecord: {e:#}"); if win::processes_under(&root).is_empty() { servers::unguarded(&root.join("phoenix").join("store"), &settings::dir()) } launch::plain(&root, &install::launcher(&root)?, &args) })
         }
         // Starting Discord by accident is worse than not starting it.
         Some(a) if !starts(a) => { println!("cutecord [check | install | uninstall]\nWithout any of these, or with a discord:// link, it starts Discord."); Ok(()) }

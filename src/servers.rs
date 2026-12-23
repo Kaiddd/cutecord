@@ -333,6 +333,10 @@ pub fn fresh(store: &Path, dir: &Path) {
         match empty(&cache) { Ok(()) => eprintln!("Discord's cache starts anew"), Err(e) => eprintln!("Discord's cache stays as it is: {e}") }
     }
 }
+/// Discord starts without what keeps hidden channels out of its requests: it shouldn't have them in its cache then.
+pub fn unguarded(store: &Path, dir: &Path) {
+    if std::fs::read_dir(dir).into_iter().flatten().flatten().any(|f| ours(&f.file_name().to_string_lossy())) { eprintln!("cutecord isn't in the connection, so Discord's cache starts anew: {}", forget(store, dir)) }
+}
 /// When cutecord is removed: Discord's cache has what the plugins made of the servers, so it's emptied and the copies go. Whether that worked for all.
 pub fn forget(store: &Path, dir: &Path) -> bool {
     let all = caches(store).iter().fold(true, |all, c| empty(&c.1).is_ok() && all);
@@ -493,6 +497,23 @@ mod tests {
         let mut g = some();
         g.as_object_mut().unwrap().shift_remove("unable_to_sync_deletes");
         assert!(s.arrived(&mut g).is_none() && FLAGS.iter().all(|k| g.get(k).is_none()));
+    }
+    #[test]
+    fn without_the_connection_the_cache_is_emptied_once() {
+        let d = std::env::temp_dir().join(format!("cutecord-unguarded-{}", std::process::id()));
+        let (store, dir) = (d.join("store"), d.join("dir"));
+        let cache = store.join("175928847299117063").join("cache.sqlite");
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let fill = || std::fs::write(&cache, "x").unwrap();
+        // cutecord never ran with it.
+        fill(); unguarded(&store, &dir); assert!(cache.exists());
+        fresh(&store, &dir); assert!(!cache.exists());
+        fill(); unguarded(&store, &dir); assert!(!cache.exists());
+        // Later starts without it leave it alone, and the next with it begins anew, once.
+        fill(); unguarded(&store, &dir); assert!(cache.exists());
+        fresh(&store, &dir); assert!(!cache.exists());
+        fill(); fresh(&store, &dir); assert!(cache.exists());
+        std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn the_cache_is_emptied_once_and_when_cutecord_goes() {

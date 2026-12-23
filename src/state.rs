@@ -250,6 +250,8 @@ const MAX_MESSAGES: usize = 20_000;
 impl State {
     /// Whether any of these is a channel this account can't see.
     pub fn unseen(&self, ids: &[&str]) -> bool { ids.iter().any(|i| self.hidden.contains(*i) || self.early.contains(*i)) }
+    /// Whether a request is about such a channel. A server and its first channel can have the same id, and so has its first role.
+    pub fn unseen_in(&self, path: &[&str]) -> bool { path.iter().enumerate().any(|(i, p)| !(i > 0 && ["guilds", "roles", "permissions"].contains(&path[i - 1])) && self.unseen(&[p])) }
     /// Whether the account has a permission in a channel. Yes where that isn't known, like in DMs and threads.
     pub fn can(&self, ch: &str, bit: u64) -> bool {
         let known = || { let id = self.channel_guild.get(ch)?; let g = self.guilds.get(id).filter(|g| g.roles.contains_key(id))?; Some(g.permissions(id, &self.me, g.channels.get(ch)?)) };

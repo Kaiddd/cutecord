@@ -56,6 +56,8 @@ pub fn rows(s: &Settings, st: &State) -> String {
     let all: std::collections::BTreeSet<&String> = st.listed.iter().chain(&st.closed).collect();
     all.into_iter().map(|id| format!("{id} {} {}\n", st.listed.contains(id) as u8, icons(id, s, st).contains(&cave::OPENS_PAGE) as u8)).collect()
 }
+/// Which of those this account couldn't see.
+pub fn unseen(rows: &str) -> impl Iterator<Item = String> + '_ { rows.lines().filter_map(|l| { let mut l = l.split(' '); let id = l.next()?; (l.next()? == "1").then(|| id.to_string()) }) }
 /// The icons of those until the login says what's so now.
 pub fn first(rows: &str, s: &Settings) -> Vec<(String, Vec<Icon>)> {
     let on = s.plugins.show_hidden_channels;
@@ -315,7 +317,11 @@ pub fn strip_hidden(d: &mut Value, st: &State) {
             strip_hidden(v, st);
             }
             // Discord's client doesn't ask about no channels at all.
-            if none { o.remove("channels"); }
+            if none {
+                o.remove("channels");
+                // Nor sends nothing at all about a server.
+                if o.is_empty() { o.insert("typing".into(), true.into()); }
+            }
         }
         Value::Array(a) => { a.retain(|v| !v.as_str().is_some_and(drop)); a.iter_mut().for_each(|v| strip_hidden(v, st)) }
         _ => {}

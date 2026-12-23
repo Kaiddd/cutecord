@@ -23,28 +23,30 @@ fn wait(code: u16, body: &Value) -> Duration {
 }
 
 impl Pace {
-    /// Makes a request for this account when it's its turn. `None`: it didn't go out, or nothing came back.
+    /// Makes a request for this account when it's its turn. `None`: it didn't go out, or nothing came back. If it was too early twice, that's the answer.
     pub async fn send<F: Future<Output = Option<(u16, Value)>>>(&self, who: &str, make: impl Fn() -> F) -> Option<(u16, Value)> {
         // Nobody is logged in.
         if who.is_empty() { return None }
+        let mut said = None;
         // A second time only when the first was too early.
         for again in [true, false] {
             let mut next = self.next.lock().await;
             if let Some(t) = *next {
-                if t.saturating_duration_since(Instant::now()) > PATIENCE { return None }
+                if t.saturating_duration_since(Instant::now()) > PATIENCE { return said }
                 tokio::time::sleep_until(t).await;
             }
             // Also if this is given up on halfway.
             *next = Some(Instant::now() + GAP);
             let r = make().await;
             *next = Some(Instant::now() + GAP);
-            let (code, body) = r?;
+            let Some((code, body)) = r else { return said };
             *next = Some(Instant::now() + wait(code, &body));
             if code != 429 { return Some((code, body)) }
             eprintln!("Discord asked cutecord to slow down");
+            said = Some((code, body));
             if !again { break }
         }
-        None
+        said
     }
 }
 
@@ -83,6 +85,7 @@ mod tests {
         assert!(t.elapsed() >= Duration::from_millis(600) && s.seen.get() == 2);
         // Too long to wait for, also for those after it.
         let (s, p) = (Server::new(|_| (429, json!({ "retry_after": 60 }))), Pace::default());
+        assert_eq!(p.send("a", || s.ask()).await.unwrap().0, 429);
         for _ in 0..3 { assert!(p.send("a", || s.ask()).await.is_none()) }
         assert_eq!(s.seen.get(), 1);
     }

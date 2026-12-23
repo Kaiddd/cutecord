@@ -170,7 +170,7 @@ pub async fn people(app: &App, guild: &str, serial: u64, tab: usize) {
     }
     // Enough to fill a few screens; the rest go without a picture.
     let (_, urls) = rows(app, &here);
-    if !urls.is_empty() { let got = futures_util::future::join_all(urls.iter().take(100).map(|u| picture(app, u, 64))).await; show(&here, got) }
+    if !urls.is_empty() { let mut got = vec![]; for l in urls[..urls.len().min(100)].chunks(6) { got.extend(futures_util::future::join_all(l.iter().map(|u| picture(app, u, 64))).await) } show(&here, got) }
 }
 /// People by name, and where their pictures are.
 fn rows(app: &App, who: &HashSet<String>) -> (Vec<Person>, Vec<String>) {

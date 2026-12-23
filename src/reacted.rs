@@ -286,6 +286,11 @@ pub fn listen(app: &Arc<App>, pid: u32) {
     launch::poke(pid, at + 16, &LOOK.to_le_bytes());
 }
 
+impl Shown {
+    /// Nothing waits to be asked any more.
+    pub fn forget(&mut self) { self.waiting.clear() }
+}
+
 /// Discord draws a reaction nobody told it about yet.
 fn ask(app: &Arc<App>, k: u64, slot: usize) {
     let found = app.st().messages.iter().find_map(|(id, m)| {
