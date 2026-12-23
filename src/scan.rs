@@ -257,11 +257,14 @@ impl Pe {
         // Loudness back to percent, for where a slider starts: min(200.0), which is all that's left to do there.
         let percent = self.spot("volume in percent", r"\x48\x83\xec\x28\x0f\x28\xc8\x0f\x57\xc0\x0f\x2e\xc1\x73..{60,110}?(\xf2\x0f\x5d\x05....)\xf2\x0f\x5a\xc0\x48\x83\xc4\x28\xc3")?;
         let percent = Patch { what: "volume limit".into(), rva: percent, old: self.bytes(percent, 8).unwrap().into(), new: vec![0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0] };
-        // The arrow keys on a stream's slider, what a call keeps of a user's volume, and what it hands on.
+        // The slider in a stream's corner: what's drawn, what dragging sets, and its arrow keys.
+        let drawn = self.spot("stream slider", r"\x0f\x2e.\x41.....\x44\x0f\x42.\xf3\x0f\x5e\x05(....)\x0f\x28\xf8")?;
+        let dragged = self.spot("stream slider", r"\xf3\x0f\x5d\xf7.{6}\xe8....\x49\x89\xc6\x49\x89\xd7\xf3\x0f\x59\x35(....)\x0f\x28\xc6\xe8")?;
         let keys = self.spot("volume keys", r"\xe8....\x0f\x28\xf0.{0,16}?\xf3\x0f\x58\x35....\xf3\x0f\x5d\x35(....)\xeb.\xf3\x0f\x58\x35....\x0f\x57\xc0\xf3\x0f\x5f\xf0")?;
+        // What a call keeps of a user's volume, and what it hands on.
         let call = self.spot("volume in calls", r"\x0f\x57\xd2\xf3\x0f\x5f\xd1\xf3\x0f\x10\x05....\xf3\x0f(\x5d)\xc2\x0f\x2e\xc0\x7a.\x0f\x2e\x81")?;
         let on = self.spot("volume in calls", r"\x0f\x57\xc9\xf3\x0f\x5f\xc8\xf3\x0f\x10\x35....\xf3\x0f(\x5d)\xf1\x48\xc7\x44\x24.\x01")?;
-        Ok([clamps, sliders, vec![percent, patch(keys), Self::no_maximum(call), Self::no_maximum(on)]].concat())
+        Ok([clamps, sliders, vec![percent, patch(drawn), patch(dragged), patch(keys), Self::no_maximum(call), Self::no_maximum(on)]].concat())
     }
 
     /// VolumeBooster: the module that plays calls makes nothing louder than twice either. The way in, then where it's
@@ -732,7 +735,7 @@ mod tests {
     fn options_change_what_is_patched() {
         let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
         let pe = Pe::open(Path::new(&p)).unwrap();
-        for m in [1., 1.5, 2., 2.5, 3., 3.5, 4., 4.5, 5.] { assert_eq!(pe.volume_patches(m).unwrap().len(), 9, "{m}") }
+        for m in [1., 1.5, 2., 2.5, 3., 3.5, 4., 4.5, 5.] { assert_eq!(pe.volume_patches(m).unwrap().len(), 11, "{m}") }
         let free = |a, b| pe.permission_patches(a, b).unwrap().len();
         assert_eq!((free(true, true), free(true, false), free(false, true), free(false, false)), (2, 1, 1, 0));
         let lines = |own: &[&str], preset, discords| pe.loading_line_patches(&own.iter().map(|q| q.to_string()).collect::<Vec<_>>(), preset, discords, true).unwrap();
