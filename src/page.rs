@@ -245,7 +245,7 @@ impl Page {
         let before = look(&self.app.s());
         { let mut s = self.app.settings.write().unwrap(); f(&mut s); s.save(); }
         crate::reacted::refresh(&self.app);
-        for marks in [&self.app.logged, &self.app.grey] { marks.lock().unwrap().style(&self.app.s()) }
+        for marks in [&self.app.logged, &self.app.grey, &self.app.embeds] { marks.lock().unwrap().style(&self.app.s()) }
         { let c = self.app.colors.lock().unwrap(); c.style(&self.app.s()); self.app.logged.lock().unwrap().roles(&c, &self.app.s()); }
         self.app.author.lock().unwrap().style(&self.app.s());
         self.app.raw_button(&self.app.s(), self.app.pid.load(Ordering::Relaxed));

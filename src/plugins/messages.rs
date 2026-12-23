@@ -104,7 +104,7 @@ fn dimmed(old: &str, mark: &str) -> String {
     format!("{t} {}\n", if own { mark } else { "(edited)" })
 }
 
-/// "(edited)" with a tooltip that says when, like Vencord's: a link with a title. It leads to the message itself, which is where one already is.
+/// "(edited)" with a tooltip that says when, like Vencord's: a link with a title. It would lead to the message itself, but dimmed.rs takes that away.
 fn edited(m: &Value, st: &State, at: &str) -> String {
     let (Some(id), Some(ch), Some(at)) = (m.s("id"), m.s("channel_id"), secs_from_iso(at)) else { return EDITED.into() };
     let g = m.s("guild_id").or(st.channel_guild.get(ch).map(|g| &**g)).unwrap_or("@me");

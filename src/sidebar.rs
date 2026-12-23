@@ -50,10 +50,13 @@ impl Extension {
         x
     }
     /// Replaces the first byte of six by a call to a part of ours at `to`, instead of what they do.
-    pub fn instead(&mut self, pe: &Pe, at: usize, to: usize) -> Result<()> {
-        let old = pe.bytes(at, 6).context("code")?;
+    pub fn instead(&mut self, pe: &Pe, at: usize, to: usize) -> Result<()> { self.instead_of(pe, at, 6, to) }
+    /// The same for a different number of bytes.
+    pub fn instead_of(&mut self, pe: &Pe, at: usize, len: usize, to: usize) -> Result<()> {
+        let old = pe.bytes(at, len).context("code")?;
         let one = |i: usize, new: u8| Patch { what: WHAT.into(), rva: at + i, old: vec![old[i]], new: vec![new] };
-        self.patches.extend([one(0, 0xe8), one(5, 0x90)]);
+        self.patches.push(one(0, 0xe8));
+        self.patches.extend((5..len).map(|i| one(i, 0x90)));
         self.leas.push((at + 1, old[1..5].into(), to));
         Ok(())
     }

@@ -58,6 +58,8 @@ pub struct App {
     pub folded: Mutex<logged::Marks>,
     /// The same, for those whose pictures are grey.
     pub grey: Mutex<logged::Marks>,
+    /// The same, for those whose embeds are red.
+    pub embeds: Mutex<logged::Marks>,
     /// FakeNitro: the emojis and stickers whose popouts say that they're fake.
     pub fakes: Mutex<logged::Marks>,
     pub colors: Mutex<colors::Colors>,
@@ -127,7 +129,7 @@ impl App {
         Ok(Arc::new(Self {
             pace: Default::default(), link: Default::default(), counting: Default::default(), asked: Default::default(), settings: RwLock::new(settings), st: Default::default(), pid: Default::default(), restart: Default::default(), root: Default::default(), ui: Default::default(), rt: tokio::runtime::Handle::current(),
             rollout: RwLock::new(access::KNOWN.iter().map(|n| n.to_string()).collect()),
-            history: Default::default(), servers: Default::default(), report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), fakes: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
+            history: Default::default(), servers: Default::default(), report: Default::default(), recorder: Default::default(), started: Default::default(), favorites: Default::default(), voice: Default::default(), reacted: Default::default(), logged: Default::default(), kept: Default::default(), folded: Default::default(), grey: Default::default(), embeds: Default::default(), fakes: Default::default(), colors: Default::default(), author: Default::default(), reply: Default::default(), since: Default::default(), stream: Default::default(), phones: Default::default(), cards: Default::default(), copied: Default::default(), faces: Default::default(), clicks: Default::default(), whole: Default::default(), raw_button: Default::default(), clicked: Default::default(), joining: Default::default(), fonts: Default::default(), icons: Default::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?,
             // Another one only for tests.
             cdn: std::env::var("CUTECORD_UPSTREAM_CDN").unwrap_or_else(|_| "https://cdn.discordapp.com".into()),
@@ -368,7 +370,7 @@ impl App {
     /// MessageLogger: takes the highlight from a deleted message, or gives it back.
     pub fn toggle_highlight(&self, ch: &str, id: &str) {
         let on = { let mut st = self.st(); if !st.plain.remove(id) { st.plain.insert(id.into()); } !st.plain.contains(id) };
-        for marks in [&self.logged, &self.grey] { marks.lock().unwrap().highlight(id, on) }
+        for marks in [&self.logged, &self.grey, &self.embeds] { marks.lock().unwrap().highlight(id, on) }
         self.show_message(ch, id);
     }
     /// EditMessages: changes what a message says on this screen, or back to what it really says.
@@ -842,7 +844,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" if s.plugins.message_logger => {
                 let (keep, gone) = messages::deleted(d, s, st);
                 // Before Discord draws them again.
-                for marks in [&app.logged, &app.kept, &app.folded, &app.grey] { marks.lock().unwrap().add(keep.iter().filter_map(|m| match &m["id"] { Value::String(i) => Some(i), _ => None })) }
+                for marks in [&app.logged, &app.kept, &app.folded, &app.grey, &app.embeds] { marks.lock().unwrap().add(keep.iter().filter_map(|m| match &m["id"] { Value::String(i) => Some(i), _ => None })) }
                 let seq = v["s"].clone();
                 let mut out: Vec<Value> = keep.into_iter().map(|mut m| { rewrite(&mut m, s, st, None); json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }) }).collect();
                 if !gone.is_empty() {
