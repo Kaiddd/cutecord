@@ -2,7 +2,8 @@
 //!
 //! An icon is a number: its place in a table that says which file it is and how big. A second table says where a
 //! file is among those packed into the program. Discord looks at both through a pointer each, so a longer copy of
-//! each table goes next to Discord, with our icons at the end, and the pointers go there. Nothing else changes.
+//! each table goes next to Discord, with our icons at the end, and the pointers go there. One function has the first
+//! table's place built in (for the file of an icon that changes while the mouse is over it): it gets the new place too.
 use crate::scan::{Patch, Pe};
 use anyhow::{bail, Context, Result};
 
@@ -45,7 +46,9 @@ const ENTRY: usize = 16;
 /// The tables as they are in the file, an icon like most, before which file ours come, the pointers to the tables, what those point to,
 /// and what the second one leads to.
 #[derive(serde::Serialize, serde::Deserialize)]
-pub struct Shapes { base: usize, icons: Vec<u8>, files: Vec<u8>, entries: Vec<u8>, usual: usize, before: usize, pointers: [usize; 2], old: [usize; 2], pack: Vec<usize> }
+pub struct Shapes { base: usize, icons: Vec<u8>, files: Vec<u8>, entries: Vec<u8>, usual: usize, before: usize, pointers: [usize; 2], old: [usize; 2], pack: Vec<usize>,
+    /// Code with the first table's place built in: where that is, and what it says.
+    direct: Vec<(usize, [u8; 4])> }
 
 fn number(b: &[u8], at: usize) -> usize { u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) as usize }
 
@@ -111,7 +114,18 @@ pub fn find(pe: &Pe, names: &[String]) -> Result<Shapes> {
         reads[p] += 1;
     }
     if reads.contains(&0) { bail!("{WHAT}: nobody uses the pointers") }
-    Ok(Shapes { base: pe.base, icons: icons.to_vec(), files: files.to_vec(), entries: entries.to_vec(), usual: known, before, pointers, old: [icons_list, pack_at], pack })
+    // Where the table's place is built in: an icon by its number (mov rcx, [row + 16]), which has to know ours, or one by its
+    // name (mov r64, count), which doesn't. Anything else could go past the table's end.
+    let mut direct = vec![];
+    for r in pe.lea_refs(*icons_at)? {
+        let (a, z) = pe.function_range(r)?;
+        let (all, next) = (pe.bytes(a, z - a).unwrap_or_default(), pe.bytes(r, 12).unwrap_or_default());
+        if next.starts_with(&[0x48, 0x8d, 0x0d]) && next[7..] == [0x48, 0x8b, 0x4c, 0x08, 0x10] { direct.push((r + 3, next[3..7].try_into()?)) }
+        else if !all.windows(4).any(|w| w == (names.len() as u32).to_le_bytes()) { bail!("{WHAT}: the icons are used differently") }
+    }
+    if direct.is_empty() { bail!("{WHAT}: the icons are used differently") }
+    if !pe.lea_refs(*files_at)?.is_empty() { bail!("{WHAT}: the files are used differently") }
+    Ok(Shapes { direct, base: pe.base, icons: icons.to_vec(), files: files.to_vec(), entries: entries.to_vec(), usual: known, before, pointers, old: [icons_list, pack_at], pack })
 }
 
 impl Shapes {
@@ -166,7 +180,12 @@ impl Shapes {
         b[..80].copy_from_slice(&heads);
         if b.len() > self.len() { bail!("icons of our own: too long") }
         let patch = |i: usize, to: usize| Patch { what: "icons of our own".into(), rva: self.pointers[i], old: (base + self.old[i]).to_le_bytes().into(), new: to.to_le_bytes().into() };
-        Ok((b, vec![patch(0, at), patch(1, at + 16)]))
+        let mut patches = vec![patch(0, at), patch(1, at + 16)];
+        for (rva, old) in &self.direct {
+            let to = i32::try_from(icons_at as i64 - (base + rva + 4) as i64).context("icons of our own: too far away")?;
+            patches.push(Patch { what: "icons of our own".into(), rva: *rva, old: old.to_vec(), new: to.to_le_bytes().into() });
+        }
+        Ok((b, patches))
     }
 }
 
@@ -188,12 +207,15 @@ mod tests {
         // Windows moves the addresses in Discord's own memory when it's loaded elsewhere.
         let address = |a: usize| number(read(a, 8), 0) + if a >= at { 0 } else { base - pe.base };
         let text = |a: usize| std::str::from_utf8(read(address(a), number(read(a + 8, 8), 0))).unwrap();
-        assert!(p.len() == 2 && p.iter().all(|p| p.old.len() == 8 && p.new.len() == 8));
+        assert!(p.len() == 3 && p[..2].iter().all(|p| p.old.len() == 8 && p.new.len() == 8));
         // Icons, looked up as Discord does it: all of its own as before, then ours.
         let list = number(&p[0].new, 0);
         let (icons, n) = (number(read(list, 8), 0), number(read(list + 8, 8), 0));
         assert_eq!(n, names.len() + all().count());
         let file = |i: usize| text(number(read(icons + i * ICON + 16, 8), 0) + 24);
+        // The place that's built in leads there too.
+        let to = i32::from_le_bytes(p[2].new[..].try_into().unwrap());
+        assert_eq!((base + p[2].rva + 4).wrapping_add_signed(to as isize), icons);
         for (i, name) in names.iter().enumerate() { assert_eq!((text(icons + i * ICON), file(i).split(['/', '.']).nth(1)), (&name[..], Some(&name[..]))) }
         let pack = number(&p[1].new, 0);
         let q: Vec<usize> = (0..8).map(|i| number(read(pack + i * 8, 8), 0)).collect();
