@@ -68,7 +68,7 @@ pub struct Old { pub text: String, pub at: String }
 /// Since when a message says what it does now.
 pub fn written(m: &Value) -> &str { m.s("edited_timestamp").or(m.s("timestamp")).unwrap_or("") }
 #[derive(Clone, Default, Debug)]
-pub struct User { pub bot: bool, pub username: String, pub name: Option<String>, pub avatar: Option<String>, pub decoration: Option<String>, pub webhook: bool }
+pub struct User { pub bot: bool, pub font: u8, pub username: String, pub name: Option<String>, pub avatar: Option<String>, pub decoration: Option<String>, pub webhook: bool }
 
 #[derive(Default)]
 pub struct Guild {
@@ -270,7 +270,9 @@ impl State {
     pub fn note_user(&mut self, u: &Value) {
         if let (Some(id), Some(name)) = (u.s("id"), u.s("username")) {
             let e = self.users.entry(id.into()).or_default();
-            if e.username != name || u.get("global_name").is_some_and(|n| n.as_str() != e.name.as_deref()) { self.renamed.insert(id.into()); }
+            let font = u.get("display_name_styles").map(|s| s["font_id"].as_u64().unwrap_or(0) as u8);
+            if e.username != name || u.get("global_name").is_some_and(|n| n.as_str() != e.name.as_deref()) || font.is_some_and(|f| f != e.font) { self.renamed.insert(id.into()); }
+            if let Some(f) = font { e.font = f }
             e.username = name.into();
             e.webhook = u["discriminator"] == "0000";
             // Partial users leave things out; that isn't the same as not having them.

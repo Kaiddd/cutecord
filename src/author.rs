@@ -22,6 +22,7 @@ const LONGEST: usize = 200;
 
 // The shared memory: +0 on, +1 mode, +2 which username, +3 friends' names; +0x10 author, +0x18 name, +0x20 message;
 // +0x28 length of the first name (0: as it is), +0x30 of the second (0: none), +0x38 of both together (0: as it is);
+// +0x40 how many spaces wider the first is than it would be without a font of its own;
 // +0x100 the first, +0x300 the second, +0x500 both. +4 whether replies have them too, +0x720 the length of the second
 // name in the reply that's drawn, +0x740 that name.
 // The slots: the shared memory, Discord's functions as in `PARTS` and `HELPERS`, then `NUMBERS`, `PROBE`, and `REPLIES`.
@@ -163,7 +164,14 @@ cc_author_styled:
     lea rdx, [r10+0x500]
     mov r8, [r10+0x38]
     mov qword ptr [r10+0x38], 0
-    call [rip+cc_author_slots+80]
+// The copy isn't in the name's font.
+    mov eax, [r10+0x40]
+3:  dec eax
+    js 3f
+    mov word ptr [rdx+r8], 0xa0c2
+    add r8, 2
+    jmp 3b
+3:  call [rip+cc_author_slots+80]
     mov r10, [rip+cc_author_slots]
     lea rcx, [rsp+0x40]
     mov rdx, [r10+0x20]
@@ -473,6 +481,21 @@ cc_author_style2:
     mov [r10+0x28], r14
 3:  test r13, r13
     je 2f
+// What its font needs for each letter. Those it doesn't have are in Discord's.
+    movzx eax, byte ptr [r11+5]
+    xor ecx, ecx
+    mov edi, 255
+3:  cmp byte ptr [rbx+rcx], 0
+    jl 4f
+    add edi, eax
+4:  inc rcx
+    cmp rcx, r14
+    jb 3b
+    shr edi, 8
+    cmp edi, 48
+    jbe 3f
+    mov edi, 48
+3:  mov [r10+0x40], edi
 // A space that's never at the end of a line.
     mov dword ptr [r10+0x300], 0x28a0c2
     mov rsi, r12
@@ -504,7 +527,7 @@ cc_author_style2:
     pop rcx
 9:  ret
 // Name number eax of r11: r12, r13.
-6:  lea r12, [r11+5]
+6:  lea r12, [r11+6]
     xor ecx, ecx
 2:  movzx r13d, byte ptr [r11+rcx]
     cmp ecx, eax
@@ -742,7 +765,9 @@ fn look(s: &Settings, streamer: bool, dm: bool) -> [u8; 5] {
     let friends = match &*s.friend_nicknames { "always" => 1, "fallback" => 2, _ => dm as u8 };
     [s.plugins.show_me_your_name as u8, mode as u8, s.display_names as u8 + 2 * streamer as u8, friends, s.names_in_replies as u8]
 }
-/// Somebody's names: how long each is, then all of them. The username, the display name, both as streamer mode shows
+/// How much wider a letter is in each font for names than in Discord's own, in 256ths of a space. The one narrower font has more room.
+const WIDER: [u8; 13] = [0, 0, 0, 76, 0, 0, 40, 76, 84, 0, 22, 0, 44];
+/// Somebody's names: how long each is, how wide the font is, then all of them. The username, the display name, both as streamer mode shows
 /// them, and what you call that friend. Webhooks have another name in every message.
 fn names(u: &User, friend: Option<&String>) -> Option<Vec<u8>> {
     if u.webhook || u.username.is_empty() { return None }
@@ -750,7 +775,7 @@ fn names(u: &User, friend: Option<&String>) -> Option<Vec<u8>> {
     let short = |n: &str| n.chars().take(1).chain(['…']).collect::<String>();
     let all = [u.username.clone(), name.into(), short(&u.username), short(name), friend.cloned().unwrap_or_default()];
     if all.iter().any(|n| n.len() > LONGEST) { return None }
-    Some(all.iter().map(|n| n.len() as u8).chain(all.iter().flat_map(|n| n.bytes())).collect())
+    Some(all.iter().map(|n| n.len() as u8).chain([WIDER.get(u.font as usize).copied().unwrap_or(0)]).chain(all.iter().flat_map(|n| n.bytes())).collect())
 }
 
 /// Whether Discord's streamer mode is on. It keeps that in a file.
@@ -914,7 +939,7 @@ mod tests {
         r
     }
 
-    struct Code { at: *mut u8, room: Vec<u64>, theme: Vec<u32> }
+    struct Code { at: *mut u8, room: Vec<u64>, theme: Vec<u32>, wider: std::cell::Cell<usize> }
     const MUTED: u32 = 0x9495_9cff;
     impl Code {
         fn new() -> Self {
@@ -928,7 +953,7 @@ mod tests {
             unsafe {
                 let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
                 std::ptr::copy_nonoverlapping(c.as_ptr(), at, c.len());
-                Self { at, room, theme: vec![1, 2, 3, MUTED] }
+                Self { at, room, theme: vec![1, 2, 3, MUTED], wider: Default::default() }
             }
         }
         fn write(&mut self, o: usize, b: &[u8]) { unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), (self.room.as_mut_ptr() as *mut u8).add(o), b.len()) } }
@@ -992,7 +1017,12 @@ mod tests {
                 assert_eq!((seen[6].1[0], seen[7].1[0], seen[7].1[1] as u32, seen[9].1[0]), (910, 910, MUTED, 910));
                 out += &format!("|{}", seen[9].2);
             }
-            if let Some(c) = copy { assert_eq!((c[0].0, c[1].0, c[1].1[1], &c[1].2, c[2].0, c[2].1[0], c[2].1[1]), (10, 17, 77, &out.replace('|', ""), 21, 400, c[1].1[0])) }
+            if let Some(mut c) = copy {
+                let whole = c[1].2.trim_end_matches('\u{a0}').len();
+                self.wider.set((c[1].2.len() - whole) / 2);
+                c[1].2.truncate(whole);
+                assert_eq!((c[0].0, c[1].0, c[1].1[1], &c[1].2, c[2].0, c[2].1[0], c[2].1[1]), (10, 17, 77, &out.replace('|', ""), 21, 400, c[1].1[0]))
+            }
             if !styled {
                 // What's measured is everything that's drawn. The second time, nothing is left from the first.
                 for want in [out.replace('|', ""), name.into()] {
@@ -1094,6 +1124,23 @@ mod tests {
         a[0] = 77;
         c.call(1, a);
         assert_eq!(c.room[5..7], [0, 0]);
+    }
+    #[test]
+    fn names_in_wide_fonts_keep_their_distance() {
+        let (mut c, mut n) = (Code::new(), Names::default());
+        let mut s = Settings { name_mode: "nick-user".into(), ..Default::default() };
+        s.plugins.show_me_your_name = true;
+        c.write(0, &look(&s, false, false));
+        let long = "x".repeat(200);
+        for font in [0u8, 3, 4, 8, 11, 12, 13, 255] {
+            for (o, b) in n.set(BOB, names(&User { font, ..user("bob", "Bobby") }, None).unwrap()).into_iter().flatten() { c.write(o, &b) }
+            let wide = WIDER.get(font as usize).map_or(0, |w| *w as usize);
+            for (name, letters) in [("Boss", 4), ("Nicest Kaede", 12), ("Zoë", 2), ("かえで", 0), (&*long, 200)] {
+                assert_eq!(c.draw(BOB, name, true), format!("{name}|\u{a0}(bob)"));
+                assert_eq!(c.wider.get(), (letters * wide).div_ceil(256).min(48), "{font} {name}");
+                assert_eq!(c.draw(BOB, name, false), format!("{name}|\u{a0}(bob)"));
+            }
+        }
     }
     #[test]
     fn replies_have_them_only_when_asked_for() {
