@@ -150,14 +150,28 @@ fn together<T: Send>(pe: &scan::Pe, find: &[Option<fn(&scan::Pe) -> Result<T>>])
     })
 }
 
-/// The module that decodes video, and what to change in it.
-fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
+/// The module that plays calls and decodes video, with what `DisableHardwareAcceleration` changes in it.
+fn media_module(exe: &Path) -> Result<(String, scan::Pe, Vec<scan::Patch>)> {
     for f in std::fs::read_dir(exe.parent().context("no folder")?)?.flatten() {
         let p = f.path();
         if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")) { continue }
-        if let Ok(x) = scan::Pe::open(&p).and_then(|pe| pe.video_decoder_patches()) { return Ok((f.file_name().to_string_lossy().into(), x)) }
+        if let Ok((pe, x)) = scan::Pe::open(&p).and_then(|pe| { let x = pe.video_decoder_patches()?; Ok((pe, x)) }) { return Ok((f.file_name().to_string_lossy().into(), pe, x)) }
     }
-    bail!("DisableHardwareAcceleration: no video module found")
+    bail!("no media module found")
+}
+
+/// What to change in that module, for the plugins that are on.
+fn media(exe: &Path, software: bool, louder: bool) -> (Option<(String, Vec<scan::Patch>)>, Report) {
+    if !software && !louder { return (None, vec![]) }
+    let m = media_module(exe).map_err(|e| format!("{e:#}"));
+    let (mut p, mut report) = (vec![], Report::new());
+    let mut add = |on: bool, name: &str, r: std::result::Result<Vec<scan::Patch>, String>| if on {
+        report.push((name.into(), r.as_ref().map(Vec::len).map_err(|e| { eprintln!("skipped: {name}: {e}"); e.clone() })));
+        p.extend(r.unwrap_or_default());
+    };
+    add(software, "DisableHardwareAcceleration", m.as_ref().map(|m| m.2.clone()).map_err(Clone::clone));
+    add(louder, "VolumeBooster (above 200% in calls)", m.as_ref().map_err(Clone::clone).and_then(|m| m.1.loudness_patches().map_err(|e| format!("{e:#}"))));
+    (m.ok().filter(|_| !p.is_empty()).map(|m| (m.0, p)), report)
 }
 
 /// Everything found in one Discord version. Looking takes a second, so it's kept until Discord, cutecord or a setting it depends on changes.
@@ -165,7 +179,8 @@ fn video_module(exe: &Path) -> Result<(String, Vec<scan::Patch>)> {
 struct Found { key: String, patches: Vec<scan::Patch>, section: Option<sidebar::Extension>, room: Option<room::Room>, cave: Option<cave::Cave>, link: Option<(sidebar::Extension, Option<usize>)>, report: Report, rollout: Vec<String>, recorder: Option<String>, /// Where Discord's font files are in the program, and how long.
     fonts: Vec<(usize, usize)>, favorites: Option<sidebar::Extension>, voice: Option<sidebar::Extension>, reacted: Option<sidebar::Extension>, logged: Option<sidebar::Extension>, kept: Option<sidebar::Extension>, dimmed: Option<sidebar::Extension>, shown: Option<sidebar::Extension>, folded: Option<sidebar::Extension>, grey: Option<sidebar::Extension>, embeds: Option<sidebar::Extension>, colors: Option<sidebar::Extension>, author: Option<sidebar::Extension>, copy: Option<sidebar::Extension>, whole: Option<sidebar::Extension>, reply: Option<sidebar::Extension>, since: Option<sidebar::Extension>, sized: Option<sidebar::Extension>, fakes: Option<sidebar::Extension>, clicks: Option<sidebar::Extension>, raw: Option<sidebar::Extension>, /// Makes a Nitro that's only pretended count for nothing in streams.
     stream: Vec<scan::Patch>, /// PlatformIndicators' phones on avatars.
-    phones: Vec<scan::Patch>, video: Option<std::result::Result<(String, Vec<scan::Patch>), String>> }
+    phones: Vec<scan::Patch>, /// What to change in the module that plays calls and decodes video, and its name.
+    media: Option<(String, Vec<scan::Patch>)> }
 
 fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     safe::starting(exe);
@@ -202,13 +217,14 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
         (s.plugins.fix_images_quality, "FixImagesQuality", new(sized::find)),
         (s.plugins.fake_nitro, "FakeNitro", new(fakes::find)),
     ];
-    let (first, got, video) = std::thread::scope(|sc| {
+    let (first, got, media) = std::thread::scope(|sc| {
         let got = sc.spawn(|| together(&pe, &hooks.map(|h| h.0.then_some(h.2))));
-        let video = sc.spawn(|| s.plugins.disable_hardware_acceleration.then(|| video_module(exe).map_err(|e| format!("{e:#}"))));
-        (patches(&pe, s, sandbox), got.join().unwrap(), video.join().unwrap())
+        let media = sc.spawn(|| media(exe, s.plugins.disable_hardware_acceleration, s.plugins.volume_booster));
+        (patches(&pe, s, sandbox), got.join().unwrap(), media.join().unwrap())
     });
     let (patches, section, room, cave, link, phones, mut report) = first?;
-    if let Some(v) = &video { report.push(("DisableHardwareAcceleration".into(), v.as_ref().map(|v| v.1.len()).map_err(Clone::clone))) }
+    let (media, more) = media;
+    report.extend(more);
     let mut got: Vec<_> = hooks.iter().zip(got).map(|(h, r)| r.and_then(|r| {
         report.push((h.1.into(), r.as_ref().map(|x| x.changes()).map_err(|e| format!("{e:#}"))));
         r.map_err(|e| eprintln!("skipped: {e:#}")).ok()
@@ -217,7 +233,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     if clicks.is_none() { (copy, raw) = (None, None) }
     let (rollout, fonts) = (pe.rollout_experiments().unwrap_or_default(), pe.fonts("gg sans"));
     let stream = if s.plugins.fake_nitro && !s.fake_nitro_stream_quality { pe.stream_patches().map(|[_, none]| none).unwrap_or_default() } else { vec![] };
-    let f = Found { key, patches, section, room, cave, link, phones, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, embeds, colors, author, copy, whole, reply, since, sized, fakes, clicks, raw, stream, video };
+    let f = Found { key, patches, section, room, cave, link, phones, report, rollout, recorder: pe.recorder_experiment(), fonts, favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, embeds, colors, author, copy, whole, reply, since, sized, fakes, clicks, raw, stream, media };
     if let Ok(b) = serde_json::to_vec(&f) { let _ = std::fs::write(file, b); }
     Ok(f)
 }
@@ -326,7 +342,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         if !f.rollout.is_empty() { *app.rollout.write().unwrap() = f.rollout }
         *app.recorder.write().unwrap() = f.recorder;
         *app.report.write().unwrap() = (exe.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().replace("phoenix-", "")).unwrap_or_default(), f.report);
-        match f.video { Some(Ok((dll, x))) => launch::patch_module(p.pid, dll, x), Some(Err(e)) => eprintln!("skipped: {e}"), None => {} }
+        if let Some((dll, x)) = f.media { launch::patch_module(p.pid, dll, x) }
         if let Some(l) = app.link() { let a = Arc::clone(&app); std::thread::spawn(move || l.serve(&a, &a.rt)); }
         ui::start(app.clone(), p.pid);
         let mut again = false;
@@ -380,7 +396,8 @@ fn main() {
             let (p, .., report) = patches(&pe, &s, false)?;
             println!("{}", e.display());
             for (what, r) in &report { match r { Ok(n) => println!("  {what}: {n}"), Err(e) => println!("  {what}: missing ({e})") } }
-            match video_module(&e) { Ok((n, p)) => println!("  video decoders: {} in {n}", p.len()), Err(e) => println!("  {e:#}") }
+            let (dll, media) = media(&e, true, true);
+            for (what, r) in &media { match r { Ok(n) => println!("  {what}: {n} in {}", dll.as_ref().map_or("", |d| &d.0)), Err(e) => println!("  {what}: missing ({e})") } }
             let hooks = [("FavoriteEmojiFirst", favorites::find as fn(&scan::Pe) -> Result<sidebar::Extension>), ("VoiceDownload", voice::find), ("WhoReacted", reacted::find), ("MessageLogger", logged::find), ("MessageLogger", kept::find), ("MessageLogger", dimmed::find_all), ("MessageLogger", shown::find), ("MessageLogger", folded::find), ("MessageLogger", grey::find), ("MessageLogger", embeds::find), ("RoleColorEverywhere", colors::find), ("ShowMeYourName", author::find), ("CopyFileContents", copyfile::find), ("CopyFileContents (whole files)", wholefile::find), ("CopyFileContents, ViewRaw", clicks::find), ("ViewRaw", rawbar::find), ("NoReplyMention", reply::find), ("SortFriendRequests", since::find), ("FixImagesQuality", sized::find), ("FakeNitro", fakes::find)];
             for ((name, _), r) in hooks.iter().zip(together(&pe, &hooks.map(|h| Some(h.1)))) {
                 if let Some(r) = r { match r { Ok(x) => println!("  {name}: {}", x.changes()), Err(e) => println!("  {e:#}") } }
