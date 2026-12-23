@@ -152,7 +152,10 @@ pub fn uninstall(root: &Path) -> Result<()> {
     println!("Uninstalled. Discord has its own launcher back.");
     // Its cache still has what the plugins made of the servers.
     let store = root.join("phoenix").join("store");
-    if !crate::win::processes_under(root).is_empty() || !crate::servers::forget(&store, &crate::settings::dir()) {
+    let open = !crate::win::processes_under(root).is_empty();
+    // Discord on its own would send the crash reports of the time with cutecord.
+    if !open && crate::settings::Settings::load().plugins.no_track { crate::crashes::drop_unsent(root); }
+    if open || !crate::servers::forget(&store, &crate::settings::dir()) {
         println!("Discord is open. Quit it from the tray, then run this again or delete {}, so that nothing of cutecord's stays in Discord's cache.", store.display())
     }
     Ok(())

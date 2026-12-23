@@ -349,7 +349,8 @@ impl Pe {
     }
 
     /// Crash reports go straight to Sentry, not through the API. Same-length, never-resolving hostnames
-    /// keep them on this PC, along with the client-integrity report they carry.
+    /// keep them on this PC, along with the client-integrity report they carry. The second line behind
+    /// the switch in `crashes`; the reporter Discord starts gets its address from here too.
     pub fn crash_report_patches(&self) -> Result<Vec<Patch>> {
         let (s, d) = self.section(".rdata")?;
         let re = regex::bytes::Regex::new(r"o\d+\.ingest(\.[a-z]{2})?\.sentry\.io").unwrap();

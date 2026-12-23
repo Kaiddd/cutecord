@@ -5,6 +5,7 @@ mod authors;
 mod cave;
 mod clicks;
 mod copyfile;
+mod crashes;
 mod dimmed;
 mod embeds;
 #[allow(dead_code)]
@@ -265,6 +266,9 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
     last(&mut args);
     loop {
         let before = win::processes_under(&root);
+        let quiet = app.s().plugins.no_track;
+        crashes::block(quiet);
+        if quiet && before.is_empty() { let n = crashes::drop_unsent(&root); if n > 0 { eprintln!("NoTrack: {n} unsent crash reports removed") } }
         let (p, exe) = match launch::via_launcher(&root, &install::launcher(&root)?, &args) {
             Ok(launch::Launched::Client(p, exe)) => (p, exe),
             Ok(launch::Launched::Other) => return Ok(()),
