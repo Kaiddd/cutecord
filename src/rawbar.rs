@@ -17,7 +17,7 @@ const MOST: usize = (ROOM - IDS) / 8;
 // Replaces the call that adds the reaction button (rcx: the bar, rdx: whether there's one, r8: what all buttons are made with).
 core::arch::global_asm!(r#"
 // Adds a button: its text in [rsp+0x48], [rsp+0x50] and its icon in r9d. rbx: the bar, rdi: what it's made with.
-.macro cc_raw_make kind, name, name_len, id, id_len
+.macro cc_raw_make kind, name, name_len, id, id_len, right=0
     mov byte ptr [rsp+0x40], 0x18
     lea rax, [rsp+0x40]
     mov [rsp+0x20], rax
@@ -32,6 +32,16 @@ core::arch::global_asm!(r#"
     lea rdx, [rip+\id]
     mov r8d, \id_len
     call [rip+cc_raw_slots+8]
+.if \right
+    // The message as a right click has it, with the highest bit to know ours.
+    mov rcx, rax
+    mov rax, [rdi]
+    mov rdx, [rip+cc_raw_slots+48]
+    mov rax, [rax+rdx]
+    mov rdx, [rax]
+    bts rdx, 63
+    call [rip+cc_raw_slots+136]
+.endif
     mov rcx, rbx
     mov rdx, rax
     call [rip+cc_raw_slots+16]
@@ -115,7 +125,7 @@ cc_raw:
     test r9d, r9d
     jne 2f
     movzx r9d, word ptr [rip+cc_raw_slots+40]
-2:  cc_raw_make 0x5c, 13f, 8, 14f, 18
+2:  cc_raw_make 0x5c, 13f, 8, 14f, 18, 1
 9:  mov rcx, rbx
     mov rdx, rsi
     mov r8, rdi
@@ -132,20 +142,20 @@ cc_raw:
 16: .ascii "clear-history"
 17: .ascii "hover-bar-clear-history"
 .p2align 3
-cc_raw_slots: .fill 17, 8, 0
+cc_raw_slots: .fill 18, 8, 0
 cc_raw_end:
 "#);
 extern "C" { fn cc_raw(); static cc_raw_slots: u8; static cc_raw_end: u8; }
 
 fn at(p: *const u8) -> usize { p as usize - cc_raw as *const () as usize }
-/// `functions`: button, id, add, the reaction button. `icons`: those of Discord's to use without ours. `message`: where
+/// `functions`: button, id, add, the reaction button, a right click. `icons`: those of Discord's to use without ours. `message`: where
 /// what buttons are made with has the message. `model`: where the bar says which buttons it has: six of those after Edit
 /// and Reply, the one that's different, Edit and Reply.
-fn fill(functions: [usize; 4], icons: [usize; 2], message: usize, model: [usize; 9], calls: Vec<(Patch, usize)>) -> Extension {
+fn fill(functions: [usize; 5], icons: [usize; 2], message: usize, model: [usize; 9], calls: Vec<(Patch, usize)>) -> Extension {
     let (n, slots) = (at(&raw const cc_raw_end), at(&raw const cc_raw_slots));
     let mut code = unsafe { std::slice::from_raw_parts(cc_raw as *const () as *const u8, n) }.to_vec();
     for (i, n) in [icons[0], message, icons[1]].iter().chain(&model).enumerate() { code[slots + 40 + i * 8..][..8].copy_from_slice(&n.to_le_bytes()) }
-    Extension::hooks(code, slots + 32, functions.iter().enumerate().map(|(i, f)| (slots + i * 8, *f)).collect(), calls)
+    Extension::hooks(code, slots + 32, functions.iter().enumerate().map(|(i, f)| (slots + [0, 8, 16, 24, 136][i], *f)).collect(), calls)
 }
 
 /// The functions Discord makes these buttons with, and the call that adds the reaction button.
@@ -184,7 +194,7 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let message = c[3][0] as usize;
     let at = from + m.start();
     let patch = Patch { what: WHAT.into(), rva: at, old: m.as_bytes().into(), new: vec![] };
-    Ok(fill([bar.button, bar.id, bar.add, react], [icon, clock], message, model, vec![(patch, 0)]))
+    Ok(fill([bar.button, bar.id, bar.add, react, bar.right], [icon, clock], message, model, vec![(patch, 0)]))
 }
 
 /// The settings, and the icons if Discord has ours, for the shared memory at `at`.
@@ -261,11 +271,12 @@ mod tests {
     cc_raw_as id
     cc_raw_as add
     cc_raw_as react
+    cc_raw_as right
     // Has more arguments than the others.
     .globl cc_raw_button
     cc_raw_button: jmp cc_raw_do_button
     "#);
-    extern "C" { fn cc_reacted_test(f: usize, regs: *const u64, out: *mut u64); fn cc_raw_button(); fn cc_raw_id(); fn cc_raw_add(); fn cc_raw_react(); }
+    extern "C" { fn cc_reacted_test(f: usize, regs: *const u64, out: *mut u64); fn cc_raw_button(); fn cc_raw_id(); fn cc_raw_add(); fn cc_raw_react(); fn cc_raw_right(); }
     static DID: Mutex<Vec<String>> = Mutex::new(vec![]);
     fn did(s: String) { DID.lock().unwrap().push(s) }
     fn read<T: Copy>(p: usize) -> T { unsafe { (p as *const T).read_unaligned() } }
@@ -276,6 +287,7 @@ mod tests {
         7
     }
     #[no_mangle] extern "C" fn cc_raw_do_id(e: usize, p: usize, n: usize) -> usize { did(format!("{e} {}", text(p, n))); 8 }
+    #[no_mangle] extern "C" fn cc_raw_do_right(e: usize, m: u64) -> usize { did(format!("right {e} {m:x}")); 11 }
     #[no_mangle] extern "C" fn cc_raw_do_add(p: usize, c: usize) -> usize { did(format!("add {c} to {p}")); 9 }
     #[no_mangle] extern "C" fn cc_raw_do_react(p: usize, a: usize, c: usize) -> usize { did(format!("react {p} {a} {}", read::<u64>(c))); 10 }
 
@@ -283,7 +295,7 @@ mod tests {
     fn the_button_is_before_the_reaction() {
         let mut room = vec![0u64; ROOM / 8];
         let shared = room.as_mut_ptr() as *mut u8;
-        let mut x = fill([cc_raw_button as *const () as usize, cc_raw_id as *const () as usize, cc_raw_add as *const () as usize, cc_raw_react as *const () as usize], [7, 9], 0x10, [0, 1, 2, 3, 4, 5, 6, 7, 8], vec![]);
+        let mut x = fill([cc_raw_button as *const () as usize, cc_raw_id as *const () as usize, cc_raw_add as *const () as usize, cc_raw_react as *const () as usize, cc_raw_right as *const () as usize], [7, 9], 0x10, [0, 1, 2, 3, 4, 5, 6, 7, 8], vec![]);
         x.share(shared as usize);
         let message = 1234u64;
         let with = [0u64, 0, &message as *const _ as u64];
@@ -302,7 +314,7 @@ mod tests {
                 let mut out = regs;
                 cc_reacted_test(p as usize, regs.as_ptr(), out.as_mut_ptr());
                 assert_eq!((out[0], &out[1..]), (10, &regs[1..]));
-                assert_eq!(std::mem::take(&mut *DID.lock().unwrap()), [format!("{ctx} view-raw {seen} {label} 5c 0 1"), "7 hover-bar-view-raw".into(), "add 8 to 5".into(), format!("react 9 6 {ctx}")]);
+                assert_eq!(std::mem::take(&mut *DID.lock().unwrap()), [format!("{ctx} view-raw {seen} {label} 5c 0 1"), "7 hover-bar-view-raw".into(), "right 8 80000000000004d2".into(), "add 11 to 5".into(), format!("react 9 6 {ctx}")]);
                 // What comes after its main button.
                 let last = || main_of(std::slice::from_raw_parts(shared.add(LAST), 16), "1234").unwrap();
                 assert_eq!(last(), (Main::Reply, 2));
@@ -334,7 +346,7 @@ mod tests {
                 for (o, b) in listed(&[1234]) { shared.add(o).copy_from(b.as_ptr(), b.len()) }
                 shared.add(3).write_volatile(0);
                 cc_reacted_test(p as usize, regs.as_ptr(), out.as_mut_ptr());
-                assert_eq!(std::mem::take(&mut *DID.lock().unwrap()).iter().filter(|d| d.starts_with("add") || d.starts_with("react")).collect::<Vec<_>>(), ["add 8 to 5", "add 8 to 9", &format!("react 9 6 {ctx}")]);
+                assert_eq!(std::mem::take(&mut *DID.lock().unwrap()).iter().filter(|d| d.starts_with("add") || d.starts_with("react")).collect::<Vec<_>>(), ["add 8 to 5", "add 11 to 9", &format!("react 9 6 {ctx}")]);
                 shared.add(6).write_volatile(0);
             }
         }
