@@ -856,6 +856,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) {
         }
     }
     crate::servers::lock(&app.servers).ready(d);
+    channels::unmentioned(d, st);
     if s.plugins.phoenix_access && access::grant(d, &st.me, &app.rollout.read().unwrap()) { eprintln!("this account isn't in the native client's rollout; added it locally") }
     if s.plugins.voice_messages { if let Some(n) = app.recorder.read().unwrap().as_ref() { access::grant(d, &st.me, std::slice::from_ref(n)); } }
     if s.plugins.volume_booster { volume::incoming(&mut d["user_settings_proto"], &s.boosted_volumes) }

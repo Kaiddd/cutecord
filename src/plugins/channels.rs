@@ -84,8 +84,16 @@ pub fn view(ch: &Value, guild_id: &str, s: &Settings, st: &mut State) -> Value {
         if obfuscated(&c) { c["flags"] = (c["flags"].as_u64().unwrap_or(0) & !OBFUSCATED).into(); c["name"] = "No Access".into() }
         // Without this every hidden channel would look unread forever.
         c["last_message_id"] = Value::Null;
+        // Discord would ask for your age before it shows the page. That one says so too.
+        if c["nsfw"] == true { c["nsfw"] = false.into() }
     }
     c
+}
+
+/// Mentions in hidden channels don't count for their server: Discord goes by whether the account can see the channel, and here it can.
+pub fn unmentioned(ready: &mut Value, st: &State) {
+    let l = match ready.get_mut("read_state") { Some(Value::Object(o)) => o.get_mut("entries"), l => l };
+    for e in l.and_then(Value::as_array_mut).into_iter().flatten().filter(|e| e.s("id").is_some_and(|i| st.listed.contains(i))) { if bits(e.get("mention_count")) > 0 { e["mention_count"] = 0.into() } }
 }
 
 pub fn compact(n: u64) -> String {
@@ -379,6 +387,20 @@ mod tests {
         let m = local_history("175928847299117200", &s, &mut st).unwrap();
         assert!(m[0]["embeds"][0]["fields"].to_string().contains("<@&2>"));
         assert!(local_history("175928847299117100", &s, &mut st).is_none());
+    }
+    #[test]
+    fn a_hidden_channel_asks_for_no_age_and_has_no_mentions() {
+        let (s, mut st, g) = setup();
+        for (id, old) in [("175928847299117100", true), ("175928847299117200", false)] {
+            let mut c = g["channels"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap().clone();
+            c["nsfw"] = true.into();
+            assert_eq!(view(&c, G, &s, &mut st)["nsfw"], old);
+        }
+        let entries = json!([{ "id": "175928847299117100", "mention_count": 2 }, { "id": "175928847299117200", "mention_count": 3 }]);
+        for (mut r, at) in [(json!({ "read_state": entries.clone() }), "/read_state"), (json!({ "read_state": { "entries": entries } }), "/read_state/entries"), (json!({}), "")] {
+            unmentioned(&mut r, &st);
+            if !at.is_empty() { assert_eq!(r.pointer(at).unwrap().as_array().unwrap().iter().map(|e| e["mention_count"].as_u64().unwrap()).collect::<Vec<_>>(), [2, 0]) }
+        }
     }
     #[test]
     fn a_hidden_channel_says_everything_vencord_does() {
