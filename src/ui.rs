@@ -445,6 +445,8 @@ impl Count {
                 }
             }
             let strip = |r: RECT| RECT { bottom: r.top + 20 * k / 96, ..r };
+            // A group has a list of members too, but isn't a server. In one without messages only the header says what's open.
+            let open = app.header().map(|c| c.to_string());
             let ground = |r: RECT| pop::pixels(hwnd, [(r.left + 3, r.top + 4), (r.right - 14 * k / 96, r.top + 4)]);
             match r {
                 Some((l, h)) if (l.top - h.top).abs() <= 1 => {
