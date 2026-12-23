@@ -376,7 +376,7 @@ fn raw(v: Value, kind: &str, content: Option<&str>, s: &Settings) -> Show {
 
 /// Only used with addresses made here, on Discord's image host.
 pub async fn picture(app: &App, url: &str, max: u32) -> Option<Picture> {
-    let r = app.http.get(url).timeout(Duration::from_secs(15)).send().await.ok()?;
+    let r = app.http.get(url.replacen("https://cdn.discordapp.com", &app.cdn, 1)).timeout(Duration::from_secs(15)).send().await.ok()?;
     if !r.status().is_success() { return None }
     let b = r.bytes().await.ok()?;
     tokio::task::spawn_blocking(move || Picture::decode(&b, max).ok()).await.ok()?
