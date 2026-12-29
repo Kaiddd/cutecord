@@ -42,6 +42,7 @@ pub fn of(plugin: &str) -> &'static [&'static str] {
         "show_hidden_things" => &["Dolfies"],
         "show_me_your_name" => &["rini", "TheKodeToad", "rae"],
         "sort_friend_requests" => &["Megumin"],
+        "spotify_crack" => &["Cynosphere", "Nuckyz"],
         "text_replace" => &["AutumnVN", "TheKodeToad"],
         "typing_indicator" => &["Nuckyz", "fawn", "Sqaaakoi"],
         "unsuppress_embeds" => &["rad", "HypedDomi", TANISH],
@@ -194,7 +195,8 @@ mod tests {
             ["disable_hardware_acceleration", "edit_messages", "phoenix_access", "member_count", "message_logger"].iter().all(|p| mine.contains(p))
                 && !mine.contains(&"no_f1")
         );
-        assert_eq!(plugins("Cynosphere").iter().map(|p| p.id).collect::<Vec<_>>(), ["no_f1", "no_track"]);
+        assert_eq!(of("spotify_crack"), ["Cynosphere", "Nuckyz"]);
+        assert_eq!(plugins("Cynosphere").iter().map(|p| p.id).collect::<Vec<_>>(), ["no_f1", "spotify_crack", "no_track"]);
         assert_eq!(plugins(TANISH).iter().map(|p| p.id).collect::<Vec<_>>(), ["override_forum_defaults", "unsuppress_embeds"]);
         assert!(!vencord(TANISH) && vencord("Inbestigator"));
     }
