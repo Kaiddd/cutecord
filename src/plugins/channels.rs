@@ -620,7 +620,7 @@ mod tests {
     use super::*;
     #[test]
     fn forum_defaults_only_change_what_the_channel_uses() {
-        let mut s = Settings::default();
+        let mut s = Settings::busy();
         let apply = |mut c: Value, s: &Settings| {
             forum(&mut c, s);
             c
@@ -677,7 +677,7 @@ mod tests {
                 { "id": "175928847299117200", "type": 0, "name": "staff", "topic": "t", "last_message_id": "175928847299117300", "permission_overwrites": [{ "id": "175928847299117063", "type": 0, "allow": "0", "deny": "1024" }, { "id": "2", "type": 0, "allow": "1024", "deny": "0" }] },
                 { "id": "175928847299117400", "type": 4, "name": "cat", "permission_overwrites": [{ "id": "175928847299117063", "type": 0, "allow": "0", "deny": "1024" }] }] });
         st.note_guild(&g);
-        (Settings::default(), st, g)
+        (Settings::busy(), st, g)
     }
     const G: &str = "175928847299117063";
 

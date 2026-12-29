@@ -743,8 +743,11 @@ mod tests {
 
     #[tokio::test]
     async fn each_reaction_is_looked_up_once() {
-        let app = App::new(crate::settings::Settings { plugins: crate::settings::Plugins { who_reacted: true, ..Default::default() }, ..Default::default() })
-            .unwrap();
+        let app = App::new(crate::settings::Settings {
+            plugins: crate::settings::Plugins { who_reacted: true, ..crate::settings::Settings::busy().plugins },
+            ..crate::settings::Settings::busy()
+        })
+        .unwrap();
         app.st().me = "1".into();
         let asked: Arc<Mutex<Vec<String>>> = Default::default();
         let log = asked.clone();
@@ -764,8 +767,11 @@ mod tests {
     }
     #[tokio::test]
     async fn a_no_is_not_asked_again() {
-        let app = App::new(crate::settings::Settings { plugins: crate::settings::Plugins { who_reacted: true, ..Default::default() }, ..Default::default() })
-            .unwrap();
+        let app = App::new(crate::settings::Settings {
+            plugins: crate::settings::Plugins { who_reacted: true, ..crate::settings::Settings::busy().plugins },
+            ..crate::settings::Settings::busy()
+        })
+        .unwrap();
         app.st().me = "1".into();
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let log = asked.clone();

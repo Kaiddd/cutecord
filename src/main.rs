@@ -883,7 +883,7 @@ mod tests {
     #[test]
     fn nothing_is_changed_twice() {
         let Some(exe) = std::env::var_os("CUTECORD_TEST_EXE").map(PathBuf::from) else { return };
-        let mut s = settings::Settings::default();
+        let mut s = settings::Settings::busy();
         for p in settings::PLUGINS {
             s.plugins.set(p.id, true);
         }

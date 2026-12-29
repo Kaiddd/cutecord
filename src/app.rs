@@ -2207,7 +2207,10 @@ mod tests {
         assert_eq!((now(), app.st().favorite), (is("", "", false), false));
     }
     fn quiet() -> Settings {
-        Settings { plugins: crate::settings::Plugins { keep_current_channel: false, fake_nitro: true, ..Default::default() }, ..Default::default() }
+        Settings {
+            plugins: crate::settings::Plugins { keep_current_channel: false, fake_nitro: true, ..crate::settings::Settings::busy().plugins },
+            ..crate::settings::Settings::busy()
+        }
     }
     /// The client loads messages, then the mouse rests on one. Notes what's asked in Discord's name.
     #[tokio::test]
@@ -2806,8 +2809,11 @@ mod tests {
         let channel = json!({ "id": V, "guild_id": "50", "type": 2, "name": "v", "permission_overwrites": [ow("50", 1 << 10, 1 << 20), ow("8", 1 << 20, 0)] });
         let server = json!({ "id": "50", "version": 1, "data_mode": "full", "properties": { "name": "S", "owner_id": "2" }, "roles": [{ "id": "50", "permissions": "1049600" }, { "id": "8", "permissions": "0" }], "channels": [channel], "threads": [] });
         let new = || {
-            let app =
-                App::new(Settings { plugins: crate::settings::Plugins { show_hidden_channels: true, ..Default::default() }, ..Default::default() }).unwrap();
+            let app = App::new(Settings {
+                plugins: crate::settings::Plugins { show_hidden_channels: true, ..crate::settings::Settings::busy().plugins },
+                ..crate::settings::Settings::busy()
+            })
+            .unwrap();
             *app.icons.lock().unwrap() = Some(crate::cave::Table::locks(vec![0u8; crate::cave::LEN].leak().as_ptr() as usize));
             app
         };
@@ -2851,8 +2857,8 @@ mod tests {
     async fn ready_and_delete_flow() {
         use link::Side;
         let app = App::new(Settings {
-            plugins: crate::settings::Plugins { fake_nitro: true, experiments: true, keep_current_channel: false, ..Default::default() },
-            ..Default::default()
+            plugins: crate::settings::Plugins { fake_nitro: true, experiments: true, keep_current_channel: false, ..crate::settings::Settings::busy().plugins },
+            ..crate::settings::Settings::busy()
         })
         .unwrap();
         let s = app.s();

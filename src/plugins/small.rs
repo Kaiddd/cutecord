@@ -247,7 +247,7 @@ mod tests {
     }
     #[test]
     fn files_get_other_names() {
-        let mut s = Settings::default();
+        let mut s = Settings::busy();
         s.plugins.anonymise_file_names = true;
         let n = anonymous("my name.tar.gz", &s);
         assert!(n.ends_with(".tar.gz") && n.len() == 14 && !n.contains("name"), "{n}");
@@ -263,7 +263,7 @@ mod tests {
         let (mut b, before) =
             (json!({ "content": "https://a.example/?utm_source=x ```\n  a```", "attachments": [{ "filename": "a", "uploaded_filename": "x/b" }] }), ());
         let was = b.clone();
-        sending(&mut b, &Settings::default());
+        sending(&mut b, &Settings::busy());
         assert_eq!((b, ()), (was, before));
     }
     #[test]

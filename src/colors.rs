@@ -1645,7 +1645,7 @@ mod tests {
     }
     #[test]
     fn options_turn_places_off() {
-        let mut s = Settings { role_member_list: false, ..Default::default() };
+        let mut s = Settings { role_member_list: false, ..Settings::busy() };
         s.plugins.role_color_everywhere = true;
         assert_eq!(look(&s), [1, 0, 1, 1, 1, 1]);
         s.role_voice_users = false;

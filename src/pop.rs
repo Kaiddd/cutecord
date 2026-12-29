@@ -1848,7 +1848,7 @@ mod tests {
         unsafe { std::env::set_var("CUTECORD_SANDBOX", "1") };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
-        let app = crate::app::App::new(Default::default()).unwrap();
+        let app = crate::app::App::new(crate::settings::Settings::busy()).unwrap();
         if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
             *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect()
         }
@@ -1893,7 +1893,7 @@ mod tests {
         unsafe { std::env::set_var("CUTECORD_SANDBOX", "1") };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
-        let app = crate::app::App::new(Default::default()).unwrap();
+        let app = crate::app::App::new(crate::settings::Settings::busy()).unwrap();
         if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
             *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect()
         }
@@ -2040,7 +2040,7 @@ mod tests {
         unsafe { std::env::set_var("CUTECORD_SANDBOX", "1") };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
-        let app = crate::app::App::new(Default::default()).unwrap();
+        let app = crate::app::App::new(crate::settings::Settings::busy()).unwrap();
         if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
             *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect()
         }
@@ -2109,7 +2109,7 @@ mod tests {
         unsafe { std::env::set_var("CUTECORD_SANDBOX", "1") };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
-        let app = crate::app::App::new(Default::default()).unwrap();
+        let app = crate::app::App::new(crate::settings::Settings::busy()).unwrap();
         if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
             *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect()
         }
@@ -2214,7 +2214,7 @@ mod tests {
         unsafe { std::env::set_var("CUTECORD_SANDBOX", "1") };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
-        let app = crate::app::App::new(Default::default()).unwrap();
+        let app = crate::app::App::new(crate::settings::Settings::busy()).unwrap();
         if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
             *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect()
         }

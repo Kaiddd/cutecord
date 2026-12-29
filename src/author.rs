@@ -1313,7 +1313,7 @@ mod tests {
             }
         }
         let s = |mode: &str| {
-            let mut s = Settings { name_mode: mode.into(), ..Default::default() };
+            let mut s = Settings { name_mode: mode.into(), ..Settings::busy() };
             s.plugins.show_me_your_name = true;
             s
         };
@@ -1391,7 +1391,7 @@ mod tests {
     #[test]
     fn names_in_wide_fonts_keep_their_distance() {
         let (mut c, mut n) = (Code::new(), Names::default());
-        let mut s = Settings { name_mode: "nick-user".into(), ..Default::default() };
+        let mut s = Settings { name_mode: "nick-user".into(), ..Settings::busy() };
         s.plugins.show_me_your_name = true;
         c.write(0, &look(&s, false, false));
         let long = "x".repeat(200);
@@ -1424,7 +1424,7 @@ mod tests {
             (true, false, "user-nick"),
             (false, true, "user-nick"),
         ] {
-            let mut s = Settings { name_mode: mode.into(), names_in_replies: replies, ..Default::default() };
+            let mut s = Settings { name_mode: mode.into(), names_in_replies: replies, ..Settings::busy() };
             s.plugins.show_me_your_name = on;
             c.write(0, &look(&s, false, false));
             for (at, way) in (0..6).map(|i| (i > 2, i % 3)) {
@@ -1459,7 +1459,7 @@ mod tests {
     #[test]
     fn everybody_is_found_and_new_names_do_not_move_old_ones() {
         let (mut c, mut n) = (Code::new(), Names::default());
-        let mut s = Settings { name_mode: "user".into(), ..Default::default() };
+        let mut s = Settings { name_mode: "user".into(), ..Settings::busy() };
         s.plugins.show_me_your_name = true;
         c.write(0, &look(&s, false, false));
         let id = |i: u64| 1_200_000_000_000_000_000 + (i << 22);

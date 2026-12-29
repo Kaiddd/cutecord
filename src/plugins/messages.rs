@@ -467,7 +467,7 @@ mod tests {
         let a = |w: u64, t: &str| json!({ "filename": "a", "content_type": t, "url": "https://cdn.discordapp.com/attachments/1/2/a?ex=1", "proxy_url": "https://media.discordapp.net/attachments/1/2/a?ex=1", "width": w, "height": 1000 });
         let fixed = |mut v: Value, all: bool| {
             let was = v["proxy_url"].clone();
-            picture(&mut v, &Settings { original_images_in_chat: all, ..Default::default() });
+            picture(&mut v, &Settings { original_images_in_chat: all, ..Settings::busy() });
             v["proxy_url"] != was
         };
         assert!(fixed(a(1000, "image/png"), false) && fixed(a(4000, "image/png"), true));
@@ -478,7 +478,7 @@ mod tests {
             let mut v = a(w, "image/png");
             v["proxy_url"] = "https://media.discordapp.net/attachments/1/2/a?ex=1&".into();
             for _ in 0..2 {
-                picture(&mut v, &Settings::default())
+                picture(&mut v, &Settings::busy())
             }
             v["proxy_url"].as_str().unwrap().to_string()
         };
@@ -537,7 +537,7 @@ mod tests {
 
     #[test]
     fn deleted_and_edited_messages_stay_and_come_back_in_history() {
-        let (s, mut st) = (Settings::default(), State { me: "1".into(), ..Default::default() });
+        let (s, mut st) = (Settings::busy(), State { me: "1".into(), ..Default::default() });
         for i in [100, 200, 300] {
             incoming(&mut msg(i, &format!("m{i}"), false), &s, &mut st)
         }
@@ -563,7 +563,7 @@ mod tests {
     }
     #[test]
     fn files_an_edit_took_away_stay() {
-        let (mut s, mut st) = (Settings::default(), State { me: "1".into(), ..Default::default() });
+        let (mut s, mut st) = (Settings::busy(), State { me: "1".into(), ..Default::default() });
         let with = |files: &[&str]| {
             let mut m = msg(100, "hi", true);
             m["attachments"] = files.iter().map(|f| json!({ "id": f, "filename": format!("{f}_.png") })).collect();
@@ -601,7 +601,7 @@ mod tests {
     }
     #[test]
     fn nothing_takes_another_messages_place() {
-        let (s, mut st) = (Settings::default(), State { me: "1".into(), ..Default::default() });
+        let (s, mut st) = (Settings::busy(), State { me: "1".into(), ..Default::default() });
         incoming(&mut msg(100, "a", false), &s, &mut st);
         let after = |n: &str, by: &str| {
             let mut m = msg(200, "", false);
@@ -614,7 +614,7 @@ mod tests {
     }
     #[test]
     fn edited_here_but_not_in_the_log() {
-        let (mut s, mut st) = (Settings::default(), State::default());
+        let (mut s, mut st) = (Settings::busy(), State::default());
         let shown = |m: Value, s: &Settings, st: &mut State| {
             let mut m = m;
             incoming(&mut m, s, st);
@@ -644,17 +644,17 @@ mod tests {
         let mut private = m.clone();
         private["flags"] = 64.into();
         assert!(
-            is(&m, Settings::default())
-                && !is(&bot, Settings::default())
-                && is(&bot, Settings { logger_ignore_bots: false, ..Default::default() })
-                && !is(&private, Settings::default())
+            is(&m, Settings::busy())
+                && !is(&bot, Settings::busy())
+                && is(&bot, Settings { logger_ignore_bots: false, ..Settings::busy() })
+                && !is(&private, Settings::busy())
         );
         for c in ["9", "8"] {
-            assert!(!is(&m, Settings { logger_ignore_channels: vec![c.into()], ..Default::default() }))
+            assert!(!is(&m, Settings { logger_ignore_channels: vec![c.into()], ..Settings::busy() }))
         }
         assert!(
-            !is(&m, Settings { logger_ignore_servers: vec!["4".into()], ..Default::default() })
-                && !is(&m, Settings { logger_ignore_users: vec!["2".into()], ..Default::default() })
+            !is(&m, Settings { logger_ignore_servers: vec!["4".into()], ..Settings::busy() })
+                && !is(&m, Settings { logger_ignore_users: vec!["2".into()], ..Settings::busy() })
         );
         // A thread's channel, and Vencord's bot in the channels for help.
         st.channel_guild.insert("7".into(), "4".into());
@@ -666,21 +666,19 @@ mod tests {
             (m["channel_id"], m["author"]["id"]) = (ch.into(), who.into());
             logged(&m, &s, &st)
         };
-        assert!(is("7", "2", Settings::default()) && !is("7", "2", Settings { logger_ignore_channels: vec!["9".into()], ..Default::default() }));
-        assert!(
-            is("6", "2", Settings::default()) && !is("6", "1017176847865352332", Settings::default()) && is("9", "1017176847865352332", Settings::default())
-        );
+        assert!(is("7", "2", Settings::busy()) && !is("7", "2", Settings { logger_ignore_channels: vec!["9".into()], ..Settings::busy() }));
+        assert!(is("6", "2", Settings::busy()) && !is("6", "1017176847865352332", Settings::busy()) && is("9", "1017176847865352332", Settings::busy()));
         st.edits.insert("1".into(), ["one\ntwo", "three"].map(|t| Old { text: t.into(), ..Default::default() }).into());
         let mut shown = |inline_edits| {
             let mut m = m.clone();
-            decorate(&mut m, &Settings { inline_edits, ..Default::default() }, &mut st);
+            decorate(&mut m, &Settings { inline_edits, ..Settings::busy() }, &mut st);
             m["content"].clone()
         };
         assert_eq!((shown(true), shown(false)), (json!("-# one\n-# two (edited)\n-# three (edited)\na"), json!("a")));
     }
     #[test]
     fn replies_to_deleted_messages_are_filled_in() {
-        let (s, mut st) = (Settings::default(), State::default());
+        let (s, mut st) = (Settings::busy(), State::default());
         incoming(&mut msg(100, "original", false), &s, &mut st);
         deleted(&json!({ "id": "100" }), &s, &mut st);
         let mut r = msg(101, "reply", false);
@@ -690,7 +688,7 @@ mod tests {
         let c = r["referenced_message"]["content"].as_str().unwrap();
         assert!(c.starts_with("original\n-# ") && c.matches("deleted").count() == 1);
         // In red, there's no note, as long as Discord really has the code for it.
-        let red = Settings::default();
+        let red = Settings::busy();
         let shown = |s: &Settings, st: &mut State| {
             let mut m = msg(100, "original", false);
             decorate(&mut m, s, st);
@@ -698,7 +696,7 @@ mod tests {
         };
         assert!(shown(&red, &mut st));
         st.red = true;
-        assert!(!shown(&red, &mut st) && shown(&Settings { delete_style: "cutecord".into(), ..Default::default() }, &mut st));
+        assert!(!shown(&red, &mut st) && shown(&Settings { delete_style: "cutecord".into(), ..Settings::busy() }, &mut st));
         // Discord only draws a message again if it's different, also when its highlight goes.
         let text = |st: &mut State| {
             let mut m = msg(100, "original", false);
@@ -712,7 +710,7 @@ mod tests {
     }
     #[test]
     fn replies_go_on_saying_what_a_deleted_message_said() {
-        let (mut s, mut st) = (Settings::default(), State::default());
+        let (mut s, mut st) = (Settings::busy(), State::default());
         s.plugins.valid_reply = false;
         let reply = |id: u64, kind: u64, how: u64| {
             let mut m = msg(id, "x", false);
@@ -744,7 +742,7 @@ mod tests {
     }
     #[test]
     fn replies_that_were_not_loaded_are_filled_in() {
-        let (s, mut st) = (Settings::default(), State::default());
+        let (s, mut st) = (Settings::busy(), State::default());
         let reply = |to: &str| {
             let mut m = msg(5, "x", false);
             m["type"] = 19.into();
@@ -767,7 +765,7 @@ mod tests {
     }
     #[test]
     fn old_versions_look_like_vencords() {
-        let (mut s, mut st) = (Settings::default(), State { dimmed: true, ..Default::default() });
+        let (mut s, mut st) = (Settings::busy(), State { dimmed: true, ..Default::default() });
         for (i, t) in ["one\n\n# two", "```rs\nlet a;\n\nb\n```", "x ```a``` y\nz", "``` open\nb", "now"].iter().enumerate() {
             incoming(&mut msg(1, t, i > 0), &s, &mut st);
         }
@@ -810,7 +808,7 @@ mod tests {
     }
     #[test]
     fn own_edits_are_logged_and_only_the_look_changes() {
-        let (mut s, mut st) = (Settings::default(), State { me: "2".into(), dimmed: true, red: true, texts: shown::tests::here(), ..Default::default() });
+        let (mut s, mut st) = (Settings::busy(), State { me: "2".into(), dimmed: true, red: true, texts: shown::tests::here(), ..Default::default() });
         let see = |m: Value, s: &Settings, st: &mut State| {
             let mut m = m;
             incoming(&mut m, s, st);
@@ -861,7 +859,7 @@ mod tests {
     }
     #[test]
     fn own_edits_are_left_alone_without_the_code_for_it() {
-        let (s, mut st) = (Settings::default(), State { me: "2".into(), ..Default::default() });
+        let (s, mut st) = (Settings::busy(), State { me: "2".into(), ..Default::default() });
         incoming(&mut msg(1, "a", false), &s, &mut st);
         let mut e = msg(1, "b", true);
         incoming(&mut e, &s, &mut st);

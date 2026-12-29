@@ -925,7 +925,7 @@ mod tests {
     }
     fn state() -> State {
         let mut st = State { me: "1".into(), ..Default::default() };
-        let s = crate::settings::Settings::default();
+        let s = crate::settings::Settings::busy();
         let mut m = json!({ "id": "77", "channel_id": "5", "content": "hi <@3>", "author": { "id": "2", "username": "bob", "global_name": "Bobby" }, "member": { "nick": "Boss" }, "mentions": [{ "id": "3", "username": "eve", "global_name": "Eve" }] });
         crate::plugins::rewrite(&mut m, &s, &mut st, None);
         st.guilds.insert("9".into(), Guild { name: "Home".into(), ..Default::default() });
@@ -934,7 +934,7 @@ mod tests {
     #[test]
     fn raw_data_is_sorted_and_has_nothing_private() {
         let v = json!({ "id": "1", "author": { "username": "a", "email": "x", "phone": null }, "Content": "hi" });
-        let mut s = Settings::default();
+        let mut s = Settings::busy();
         assert_eq!(json_text(v.clone(), &s), "{\n    \"author\": {\n        \"username\": \"a\"\n    },\n    \"Content\": \"hi\",\n    \"id\": \"1\"\n}");
         (s.raw_sort, s.raw_strip) = (false, false);
         assert_eq!(serde_json::from_str::<Value>(&json_text(v.clone(), &s)).unwrap(), v);
@@ -1092,7 +1092,7 @@ mod tests {
     }
     #[tokio::test]
     async fn people_in_a_dialog_have_a_menu() {
-        let app = App::new(Settings::default()).unwrap();
+        let app = App::new(Settings::busy()).unwrap();
         let list = |g: &str, id: &str| entries(&app, &Target::Member(g.into(), id.into()));
         {
             let mut st = app.st();
@@ -1236,7 +1236,7 @@ mod tests {
             (t, d.tab, d.tabs[0].0.clone())
         };
         assert!(history(&st, "1", &Default::default()).is_none());
-        let s = Settings::default();
+        let s = Settings::busy();
         let mut see = |text: &str, edited: Value| {
             crate::plugins::rewrite(
                 &mut json!({ "id": "1", "channel_id": "9", "author": { "id": "2" }, "content": text, "timestamp": "2026-01-02T12:00:00.123000+00:00", "edited_timestamp": edited }),
@@ -1259,7 +1259,7 @@ mod tests {
     }
     #[test]
     fn avatars_of_one_server() {
-        let (mut st, s) = (State { screen: "9".into(), ..Default::default() }, Settings::default());
+        let (mut st, s) = (State { screen: "9".into(), ..Default::default() }, Settings::busy());
         let member = |st: &mut State, g: &str, a: Value| {
             crate::plugins::rewrite(
                 &mut json!({ "guild_id": g, "members": [{ "user": { "id": "2", "username": "bob", "avatar": "x" }, "avatar": a, "roles": [] }] }),

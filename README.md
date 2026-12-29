@@ -12,7 +12,7 @@ You need Discord's native client. Download [cutecord.exe](https://github.com/Kai
 .\cutecord.exe install
 ```
 
-Quit Discord from the tray, then open it as usual. Your plugins are under **cutecord Settings** in Discord's settings.
+Quit Discord from the tray, then open it as usual. Your plugins are under **cutecord Settings** in Discord's settings. As in Vencord they're off until you turn them on, except for NoTrack and PhoenixAccess, which opens the native client.
 
 To remove it, run `cutecord.exe uninstall`.
 

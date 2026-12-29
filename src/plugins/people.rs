@@ -313,7 +313,7 @@ mod tests {
     }
     #[test]
     fn names_everywhere_exactly_once() {
-        let (s, mut st) = (Settings { name_mode: "nick-user".into(), ..Default::default() }, State { names_everywhere: true, ..st() });
+        let (s, mut st) = (Settings { name_mode: "nick-user".into(), ..Settings::busy() }, State { names_everywhere: true, ..st() });
         let mut v = json!({ "id": "50", "channel_id": "5", "content": "hi", "author": { "id": "2", "username": "bob", "global_name": "Bobby" },
             "member": { "nick": "Boss" }, "mentions": [{ "id": "3", "username": "eve", "global_name": null, "member": { "nick": "E" } }] });
         rewrite(&mut v, &s, &mut st, None);
@@ -342,18 +342,18 @@ mod tests {
     }
     #[test]
     fn same_name_is_not_repeated_and_nicks_round_trip() {
-        let s = Settings::default();
+        let s = Settings::busy();
         assert_eq!(with_username("Kaede", "kaede_", &s), "Kaede");
         assert_eq!(with_username("★", "star", &s), "star (★)");
         for (mode, want) in [("nick-user", "Boss (bob)"), ("user", "bob"), ("nick", "Boss")] {
-            assert_eq!(with_username("Boss", "bob", &Settings { name_mode: mode.into(), ..Default::default() }), want)
+            assert_eq!(with_username("Boss", "bob", &Settings { name_mode: mode.into(), ..Settings::busy() }), want)
         }
         assert_eq!(without_username(&with_username("Boss", "bob", &s), "bob", &s), "Boss");
         assert_eq!(without_username("Other", "bob", &s), "Other");
     }
     #[test]
     fn a_device_is_an_icon_in_the_colour_of_its_status() {
-        let (mut s, mut st) = (Settings::default(), st());
+        let (mut s, mut st) = (Settings::busy(), st());
         let list = |id: &str, place: u8, s: &Settings, st: &State| {
             icons(id, s, st).iter().filter(|i| i.places & place != 0).map(|i| (i.name, i.color, i.size)).collect::<Vec<_>>()
         };
@@ -384,7 +384,7 @@ mod tests {
             (vec![one("mobile", "invisible")], vec![("mobile", 0x80848e, 17)]),
         ] {
             sessions(&all, &mut st);
-            assert_eq!(list("1", cave::BADGES, &Settings { platform_as_badges: true, ..Default::default() }, &st), want);
+            assert_eq!(list("1", cave::BADGES, &Settings { platform_as_badges: true, ..Settings::busy() }, &st), want);
         }
         st.users.entry("2".into()).or_default().bot = true;
         assert!(icons("2", &s, &st).is_empty());
@@ -405,7 +405,7 @@ mod tests {
     }
     #[test]
     fn a_voice_icon_says_where_somebody_is() {
-        let (mut s, mut st) = (Settings::default(), st());
+        let (mut s, mut st) = (Settings::busy(), st());
         let mut g = crate::state::Guild { name: "Server".into(), knows_me: true, ..Default::default() };
         g.roles.insert("9".into(), json!({ "permissions": "1049600" }));
         g.channels.insert("7".into(), json!({ "id": "7", "type": 2, "name": "General" }));
@@ -459,7 +459,7 @@ mod tests {
     #[test]
     fn newest_requests_first_without_moving_friends() {
         let mut d = json!({ "relationships": [{ "id": "a", "type": 1 }, { "id": "b", "type": 3, "since": "2025-01-01" }, { "id": "c", "type": 3, "since": "2026-01-01" }] });
-        sort_requests(&mut d, &Settings::default());
+        sort_requests(&mut d, &Settings::busy());
         assert_eq!(d["relationships"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect::<String>(), "cba");
     }
 }

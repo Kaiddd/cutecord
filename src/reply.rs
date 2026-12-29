@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn replies_mention_whom_vencord_mentions() {
         let (mut c, mut r, st) = (Code::new(), Replies::default(), state());
-        let mut s = Settings::default();
+        let mut s = Settings::busy();
         // Off: as Discord has it.
         for shift in [false, true] {
             assert_eq!(c.mentions(BOB, HERE, shift), !shift)
@@ -369,7 +369,7 @@ mod tests {
     #[test]
     fn shift_does_not_count_once_for_one_message() {
         let mut c = Code::new();
-        let mut s = Settings::default();
+        let mut s = Settings::busy();
         s.plugins.no_reply_mention = true;
         s.reply_ping_listed = false;
         c.write(0, &look(&s));
@@ -382,7 +382,7 @@ mod tests {
     #[test]
     fn many_people_and_nobody_twice() {
         let (mut c, mut r) = (Code::new(), Replies::default());
-        let mut s = Settings::default();
+        let mut s = Settings::busy();
         s.plugins.no_reply_mention = true;
         c.write(0, &look(&s));
         let all: HashMap<u64, u64> = (0..20_000).map(|i| (BOB + (i << 22), 1)).collect();

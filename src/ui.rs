@@ -924,7 +924,7 @@ mod tests {
     async fn reopening_a_deleted_message_menu_does_not_need_a_new_rectangle() {
         use crate::tools::{Do, Target};
         use serde_json::json;
-        let mut s = crate::settings::Settings::default();
+        let mut s = crate::settings::Settings::busy();
         s.plugins.keep_current_channel = false;
         s.plugins.view_raw = false;
         let app = App::new(s).unwrap();

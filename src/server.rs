@@ -353,7 +353,7 @@ mod tests {
     }
     #[tokio::test]
     async fn rows_are_by_name_with_their_status() {
-        let app = App::new(Default::default()).unwrap();
+        let app = App::new(crate::settings::Settings::busy()).unwrap();
         {
             let mut st = app.st();
             for (i, n) in [("5", "bob"), ("6", "Ann"), ("7", "zoe")] {

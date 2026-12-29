@@ -387,7 +387,7 @@ pub fn refake(b: &mut Value, id: &str, s: &Settings, st: &State) {
 mod tests {
     use super::*;
     fn nitro() -> Settings {
-        Settings { plugins: crate::settings::Plugins { fake_nitro: true, ..Default::default() }, ..Default::default() }
+        Settings { plugins: crate::settings::Plugins { fake_nitro: true, ..crate::settings::Settings::busy().plugins }, ..crate::settings::Settings::busy() }
     }
     #[test]
     fn replies_do_not_ping_unless_allowed() {
@@ -729,7 +729,7 @@ mod tests {
         assert_eq!(replace("Teh teh", &[r("/teh/gi", "[$&]$x", true, "")]), "[Teh]$x [teh]$x");
         assert_eq!(replace("a1 b1", &[r(r"(?<=b)(\d)", r"$10\nx", true, "")]), "a1 b10\nx");
         // Only on new messages, and not where rules are shared.
-        let s = Settings { text_replace: vec![r("teh", "the", false, "")], ..Default::default() };
+        let s = Settings { text_replace: vec![r("teh", "the", false, "")], ..Settings::busy() };
         let sent = |ch: &str, editing| {
             let mut b = json!({ "content": "teh" });
             message(&mut b, ch, editing, &s, &State::default());

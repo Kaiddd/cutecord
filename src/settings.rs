@@ -11,11 +11,11 @@ pub struct Info {
 }
 
 macro_rules! plugins {
-    ($($id:ident $name:literal [$($tag:literal),*] $default:literal $($restart:ident)? $about:literal;)*) => {
+    ($($id:ident $name:literal [$($tag:literal),*] $($restart:ident)? $about:literal;)*) => {
         #[derive(Serialize, Deserialize, Clone, Debug)]
         #[serde(default)]
         pub struct Plugins { $(pub $id: bool),* }
-        impl Default for Plugins { fn default() -> Self { Self { $($id: $default),* } } }
+        impl Default for Plugins { fn default() -> Self { Self { $($id: ON.contains(&stringify!($id))),* } } }
         pub const PLUGINS: &[Info] = &[$(Info { id: stringify!($id), name: $name, tags: &[$($tag),*], restart: !stringify!($($restart)?).is_empty(), about: $about }),*];
         impl Plugins {
             pub fn get(&self, id: &str) -> Option<bool> { match id { $(stringify!($id) => Some(self.$id),)* _ => None } }
@@ -26,57 +26,60 @@ macro_rules! plugins {
 
 // Names, descriptions and tags as in Vencord, where the plugin comes from there. `restart`: takes effect when Discord starts.
 plugins! {
-    anonymise_file_names "AnonymiseFileNames" ["Privacy", "Utility"] false "Anonymise uploaded file names";
-    call_timer "CallTimer" ["Voice", "Utility"] true "Adds a timer to vcs";
-    clear_urls "ClearURLs" ["Privacy", "Utility"] false "Automatically removes tracking elements from URLs you send";
-    color_sighted "ColorSighted" ["Appearance", "Accessibility"] true restart "Removes the colorblind-friendly icons from statuses, just like 2015-2017 Discord";
-    copy_file_contents "CopyFileContents" ["Utility"] true restart "Adds a button to text file attachments to copy their contents";
-    copy_user_urls "CopyUserURLs" ["Utility", "Friends"] true "Adds a 'Copy User URL' option to the user context menu.";
-    disable_call_idle "DisableCallIdle" ["Voice", "Utility"] true restart "Disables automatically getting kicked from a DM voice call after 3 minutes and being moved to an AFK voice channel.";
-    disable_hardware_acceleration "DisableHardwareAcceleration" ["Client"] false restart "Decode videos and screenshares on the CPU. Discord removed this setting in its native client.";
-    edit_messages "EditMessages" ["Chat", "Fun"] true "Edit what other people's messages say, only on your screen. Right-click a message to do it. Gone when Discord restarts.";
-    experiments "Experiments" ["Developers", "Utility"] true restart "Enable Access to Experiments & other dev-only features in Discord!";
-    fake_nitro "FakeNitro" ["Emotes", "Appearance", "Customisation", "Chat"] false "Allows you to send fake emojis/stickers, use nitro themes, and stream in nitro quality";
-    favorite_emoji_first "FavoriteEmojiFirst" ["Emotes", "Customisation"] true restart "Puts your favorite emoji first in the emoji autocomplete.";
-    fix_images_quality "FixImagesQuality" ["Media", "Appearance"] true "Improves quality of images by loading them at their original resolution";
-    force_owner_crown "ForceOwnerCrown" ["Roles", "Appearance", "Servers"] true restart "Force the owner crown next to usernames even if the server is large.";
-    i_love_spam "iLoveSpam" ["Utility", "Chat"] false "Do not hide messages from 'likely spammers'";
-    keep_current_channel "KeepCurrentChannel" ["Utility", "Organisation"] true "Attempt to navigate to the channel you were in before switching accounts or loading Discord.";
-    loading_quotes "LoadingQuotes" ["Appearance", "Fun", "Customisation"] true restart "Replace Discords loading quotes";
-    member_count "MemberCount" ["Servers", "Utility"] true "Shows the number of online members, total members, and users in voice channels on the server — in the member list and tooltip.";
-    message_click_actions "MessageClickActions" ["Chat", "Shortcuts"] true "Hold Backspace and click to delete, double click to edit/reply";
-    message_logger "MessageLogger" ["Chat", "Utility"] true "Temporarily logs deleted and edited messages.";
-    no_f1 "NoF1" ["Utility"] true restart "Disables F1 help bind.";
-    no_onboarding_delay "NoOnboardingDelay" ["Utility", "Servers"] true restart "Skips the slow and annoying onboarding delay";
-    no_profile_themes "NoProfileThemes" ["Appearance"] false "Completely removes Nitro profile themes from everyone but yourself";
-    no_reply_mention "NoReplyMention" ["Chat", "Notifications"] true "Disables reply pings by default";
-    no_track "NoTrack" [] true restart "Disable Discord's tracking (analytics/'science'), metrics and Sentry crash reporting";
-    no_unblock_to_jump "NoUnblockToJump" ["Utility"] true restart "Allows you to jump to messages of blocked or ignored users and likely spammers without unblocking them";
-    override_forum_defaults "OverrideForumDefaults" ["Servers", "Organisation", "Customisation"] false "Allows you to override default forum layout/sort order. you can still change it on a per-channel basis";
-    permission_free_will "PermissionFreeWill" ["Servers", "Roles"] true restart "Disables the client-side restrictions for channel permission management.";
-    phoenix_access "PhoenixAccess" ["Client"] true restart "Opens the native client on accounts outside its rollout. Changes nothing if yours is in it.";
-    platform_indicators "PlatformIndicators" ["Appearance"] true "Adds platform indicators (Desktop, Mobile, Web...) to users";
-    role_color_everywhere "RoleColorEverywhere" ["Roles", "Appearance"] false restart "Adds the top role color anywhere possible";
-    server_info "ServerInfo" ["Servers", "Utility"] true "Allows you to view info about a server";
-    show_hidden_channels "ShowHiddenChannels" ["Servers", "Utility"] true "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings.";
-    show_hidden_things "ShowHiddenThings" ["Servers", "Utility"] true restart "Displays various hidden & moderator-only things regardless of permissions.";
-    show_me_your_name "ShowMeYourName" ["Appearance", "Customisation"] true restart "Display usernames next to nicks, or no nicks at all";
-    silent_typing "SilentTyping" ["Chat", "Privacy"] false "Hide that you are typing";
-    sort_friend_requests "SortFriendRequests" ["Friends", "Organisation"] true "Sorts friend requests by date of receipt";
-    text_replace "TextReplace" ["Chat", "Customisation", "Utility"] true "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server";
-    typing_indicator "TypingIndicator" ["Notifications", "Appearance", "Servers"] true "Adds an indicator if someone is typing on a channel.";
-    unindent "Unindent" ["Chat", "Utility"] false "Trims leading indentation from codeblocks";
-    unsuppress_embeds "UnsuppressEmbeds" ["Chat", "Utility"] false "Allows you to unsuppress embeds in messages";
-    user_voice_show "UserVoiceShow" ["Voice", "Appearance", "Friends"] true "Shows an indicator when a user is in a Voice Channel";
-    valid_reply "ValidReply" ["Chat", "Utility"] true "Fixes \"Message could not be loaded\" upon hovering over the reply";
-    valid_user "ValidUser" ["Chat", "Utility"] true "Fix mentions for unknown users showing up as '@unknown-user' (hover over a mention to fix it)";
-    view_icons "ViewIcons" ["Media", "Servers", "Appearance"] true "Makes avatars and banners in user profiles clickable, adds View Icon/Banner/Avatar Decoration entries in the user, server and group channel context menu.";
-    view_raw "ViewRaw" ["Chat", "Developers"] true restart "Copy and view the raw content/data of any message, channel or guild";
-    voice_download "VoiceDownload" ["Voice", "Media"] true restart "Adds a download to voice messages.";
-    voice_messages "VoiceMessages" ["Voice"] true restart "Allows you to send voice messages like on mobile. To do so, click the plus button next to the message box and click Record Voice Message";
-    volume_booster "VolumeBooster" ["Voice", "Utility"] true restart "Allows you to set the user and stream volume above the default maximum";
-    who_reacted "WhoReacted" ["Reactions", "Chat", "Appearance"] true "Renders the avatars of users who reacted to a message";
+    anonymise_file_names "AnonymiseFileNames" ["Privacy", "Utility"] "Anonymise uploaded file names";
+    call_timer "CallTimer" ["Voice", "Utility"] "Adds a timer to vcs";
+    clear_urls "ClearURLs" ["Privacy", "Utility"] "Automatically removes tracking elements from URLs you send";
+    color_sighted "ColorSighted" ["Appearance", "Accessibility"] restart "Removes the colorblind-friendly icons from statuses, just like 2015-2017 Discord";
+    copy_file_contents "CopyFileContents" ["Utility"] restart "Adds a button to text file attachments to copy their contents";
+    copy_user_urls "CopyUserURLs" ["Utility", "Friends"] "Adds a 'Copy User URL' option to the user context menu.";
+    disable_call_idle "DisableCallIdle" ["Voice", "Utility"] restart "Disables automatically getting kicked from a DM voice call after 3 minutes and being moved to an AFK voice channel.";
+    disable_hardware_acceleration "DisableHardwareAcceleration" ["Client"] restart "Decode videos and screenshares on the CPU. Discord removed this setting in its native client.";
+    edit_messages "EditMessages" ["Chat", "Fun"] "Edit what other people's messages say, only on your screen. Right-click a message to do it. Gone when Discord restarts.";
+    experiments "Experiments" ["Developers", "Utility"] restart "Enable Access to Experiments & other dev-only features in Discord!";
+    fake_nitro "FakeNitro" ["Emotes", "Appearance", "Customisation", "Chat"] "Allows you to send fake emojis/stickers, use nitro themes, and stream in nitro quality";
+    favorite_emoji_first "FavoriteEmojiFirst" ["Emotes", "Customisation"] restart "Puts your favorite emoji first in the emoji autocomplete.";
+    fix_images_quality "FixImagesQuality" ["Media", "Appearance"] "Improves quality of images by loading them at their original resolution";
+    force_owner_crown "ForceOwnerCrown" ["Roles", "Appearance", "Servers"] restart "Force the owner crown next to usernames even if the server is large.";
+    i_love_spam "iLoveSpam" ["Utility", "Chat"] "Do not hide messages from 'likely spammers'";
+    keep_current_channel "KeepCurrentChannel" ["Utility", "Organisation"] "Attempt to navigate to the channel you were in before switching accounts or loading Discord.";
+    loading_quotes "LoadingQuotes" ["Appearance", "Fun", "Customisation"] restart "Replace Discords loading quotes";
+    member_count "MemberCount" ["Servers", "Utility"] "Shows the number of online members, total members, and users in voice channels on the server — in the member list and tooltip.";
+    message_click_actions "MessageClickActions" ["Chat", "Shortcuts"] "Hold Backspace and click to delete, double click to edit/reply";
+    message_logger "MessageLogger" ["Chat", "Utility"] "Temporarily logs deleted and edited messages.";
+    no_f1 "NoF1" ["Utility"] restart "Disables F1 help bind.";
+    no_onboarding_delay "NoOnboardingDelay" ["Utility", "Servers"] restart "Skips the slow and annoying onboarding delay";
+    no_profile_themes "NoProfileThemes" ["Appearance"] "Completely removes Nitro profile themes from everyone but yourself";
+    no_reply_mention "NoReplyMention" ["Chat", "Notifications"] "Disables reply pings by default";
+    no_track "NoTrack" [] restart "Disable Discord's tracking (analytics/'science'), metrics and Sentry crash reporting";
+    no_unblock_to_jump "NoUnblockToJump" ["Utility"] restart "Allows you to jump to messages of blocked or ignored users and likely spammers without unblocking them";
+    override_forum_defaults "OverrideForumDefaults" ["Servers", "Organisation", "Customisation"] "Allows you to override default forum layout/sort order. you can still change it on a per-channel basis";
+    permission_free_will "PermissionFreeWill" ["Servers", "Roles"] restart "Disables the client-side restrictions for channel permission management.";
+    phoenix_access "PhoenixAccess" ["Client"] restart "Opens the native client on accounts outside its rollout. Changes nothing if yours is in it.";
+    platform_indicators "PlatformIndicators" ["Appearance"] "Adds platform indicators (Desktop, Mobile, Web...) to users";
+    role_color_everywhere "RoleColorEverywhere" ["Roles", "Appearance"] restart "Adds the top role color anywhere possible";
+    server_info "ServerInfo" ["Servers", "Utility"] "Allows you to view info about a server";
+    show_hidden_channels "ShowHiddenChannels" ["Servers", "Utility"] "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings.";
+    show_hidden_things "ShowHiddenThings" ["Servers", "Utility"] restart "Displays various hidden & moderator-only things regardless of permissions.";
+    show_me_your_name "ShowMeYourName" ["Appearance", "Customisation"] restart "Display usernames next to nicks, or no nicks at all";
+    silent_typing "SilentTyping" ["Chat", "Privacy"] "Hide that you are typing";
+    sort_friend_requests "SortFriendRequests" ["Friends", "Organisation"] "Sorts friend requests by date of receipt";
+    text_replace "TextReplace" ["Chat", "Customisation", "Utility"] "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server";
+    typing_indicator "TypingIndicator" ["Notifications", "Appearance", "Servers"] "Adds an indicator if someone is typing on a channel.";
+    unindent "Unindent" ["Chat", "Utility"] "Trims leading indentation from codeblocks";
+    unsuppress_embeds "UnsuppressEmbeds" ["Chat", "Utility"] "Allows you to unsuppress embeds in messages";
+    user_voice_show "UserVoiceShow" ["Voice", "Appearance", "Friends"] "Shows an indicator when a user is in a Voice Channel";
+    valid_reply "ValidReply" ["Chat", "Utility"] "Fixes \"Message could not be loaded\" upon hovering over the reply";
+    valid_user "ValidUser" ["Chat", "Utility"] "Fix mentions for unknown users showing up as '@unknown-user' (hover over a mention to fix it)";
+    view_icons "ViewIcons" ["Media", "Servers", "Appearance"] "Makes avatars and banners in user profiles clickable, adds View Icon/Banner/Avatar Decoration entries in the user, server and group channel context menu.";
+    view_raw "ViewRaw" ["Chat", "Developers"] restart "Copy and view the raw content/data of any message, channel or guild";
+    voice_download "VoiceDownload" ["Voice", "Media"] restart "Adds a download to voice messages.";
+    voice_messages "VoiceMessages" ["Voice"] restart "Allows you to send voice messages like on mobile. To do so, click the plus button next to the message box and click Record Voice Message";
+    volume_booster "VolumeBooster" ["Voice", "Utility"] restart "Allows you to set the user and stream volume above the default maximum";
+    who_reacted "WhoReacted" ["Reactions", "Chat", "Appearance"] "Renders the avatars of users who reacted to a message";
 }
+/// On before anybody changed anything. Like in Vencord that's only what's needed: without PhoenixAccess an account outside Discord's rollout
+/// doesn't get to the settings to turn it on.
+const ON: &[&str] = &["no_track", "phoenix_access"];
 /// Always on, like in Vencord.
 pub const REQUIRED: &[&str] = &["no_track"];
 pub fn info(id: &str) -> Option<&'static Info> {
@@ -491,6 +494,19 @@ pub fn dir() -> PathBuf {
     }))
 }
 
+#[cfg(test)]
+impl Settings {
+    /// Most plugins at work, for tests of how they behave together.
+    pub fn busy() -> Self {
+        let mut s = Self::default();
+        for p in PLUGINS {
+            let off = ["anonymise_file_names", "clear_urls", "disable_hardware_acceleration", "fake_nitro", "i_love_spam", "no_profile_themes"];
+            let too = ["override_forum_defaults", "role_color_everywhere", "silent_typing", "unindent", "unsuppress_embeds"];
+            s.plugins.set(p.id, !off.contains(&p.id) && !too.contains(&p.id))
+        }
+        s
+    }
+}
 impl Settings {
     fn value(&self, id: &str) -> Option<toml::Value> {
         toml::Table::try_from(self).ok()?.remove(id)
@@ -661,7 +677,7 @@ mod tests {
     use super::*;
     #[test]
     fn round_trips_and_tolerates_missing_or_unknown_keys() {
-        let s: Settings = toml::from_str(&toml::to_string_pretty(&Settings::default()).unwrap()).unwrap();
+        let s: Settings = toml::from_str(&toml::to_string_pretty(&Settings::busy()).unwrap()).unwrap();
         assert!(s.plugins.message_logger);
         let s: Settings = toml::from_str("future_option = 1\n[plugins]\nmessage_logger = false\ngone = true\n").unwrap();
         assert!(!s.plugins.message_logger && s.plugins.no_track);
@@ -673,9 +689,19 @@ mod tests {
         assert!(s.plugins.no_track && !s.disable_analytics);
     }
     #[test]
+    fn plugins_start_off() {
+        let s = Settings::default();
+        let on: Vec<_> = PLUGINS.iter().map(|p| p.id).filter(|p| s.plugins.get(p) == Some(true)).collect();
+        assert_eq!(on, ["no_track", "phoenix_access"]);
+        assert!(s.disable_analytics && !s.update_without_asking);
+        // Whoever has a file keeps what's in it.
+        assert!(toml::from_str::<Settings>("[plugins]\nmessage_logger = true").unwrap().plugins.message_logger)
+    }
+    #[test]
     fn import_only_takes_our_files() {
         assert!(Settings::import("a = 1").is_err() && Settings::import("not toml").is_err());
-        assert!(!Settings::import("[plugins]\nvalid_user = false").unwrap().plugins.valid_user);
+        let on = |v: &str| Settings::import(&format!("[plugins]\nvalid_user = {v}")).unwrap().plugins.valid_user;
+        assert!(on("true") && !on("false"));
     }
     #[test]
     fn every_option_exists_and_can_change() {
@@ -738,7 +764,7 @@ mod tests {
     }
     #[test]
     fn restart_only_when_it_matters() {
-        let (a, mut b) = (Settings::default(), Settings::default());
+        let (a, mut b) = (Settings::busy(), Settings::busy());
         b.plugins.valid_user = false;
         assert!(!b.needs_restart(&a));
         b.free_will_lockout = false;
