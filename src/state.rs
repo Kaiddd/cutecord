@@ -107,6 +107,8 @@ pub struct Guild {
     pub roles: HashMap<String, Value>,
     /// Channels exactly as Discord sent them.
     pub channels: HashMap<String, Value>,
+    /// Don't send old channels back to a client with a newer copy.
+    pub channels_current: bool,
     pub my_roles: Vec<String>,
     /// Whether Discord said which those are.
     pub knows_me: bool,
@@ -208,6 +210,8 @@ pub struct State {
     /// The hidden ones that are in the list anyway, what the settings were then, and whether somebody moved between voice channels since.
     pub listed: HashSet<String>,
     pub listed_by: (bool, String),
+    /// The forum defaults the client last saw.
+    pub forums_by: Option<(u64, u64)>,
     /// Voice channels that can't be joined.
     pub closed: HashSet<String>,
     pub moved: bool,
@@ -636,6 +640,7 @@ impl State {
             }
         }
         if g.get("channels").is_some() {
+            e.channels_current = g["channels"].is_array() && g["data_mode"] != "partial" && g["unavailable"] != true;
             e.channels = g.list("channels").iter().filter_map(|c| Some((c.s("id")?.to_string(), c.clone()))).collect();
             for t in g.list("threads") {
                 self.note_thread(t, id)

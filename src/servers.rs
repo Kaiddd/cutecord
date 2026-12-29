@@ -245,15 +245,18 @@ fn good(g: &Value) -> bool {
 }
 
 impl Servers {
+    pub fn stamp_channel(&self, c: &mut Value) {
+        let Some((m, p)) = c.s("id").and_then(|i| self.last.get(i)) else { return };
+        if m.is_some() && newer(m, &c.s("last_message_id").map(Into::into)) {
+            c["last_message_id"] = json!(m)
+        }
+        if p.is_some() {
+            c["last_pin_timestamp"] = json!(p)
+        }
+    }
     fn stamp(&self, g: &mut Value) {
         for c in g.get_mut("channels").and_then(Value::as_array_mut).into_iter().flatten() {
-            let Some((m, p)) = c.s("id").and_then(|i| self.last.get(i)) else { continue };
-            if m.is_some() && newer(m, &c.s("last_message_id").map(Into::into)) {
-                c["last_message_id"] = json!(m)
-            }
-            if p.is_some() {
-                c["last_pin_timestamp"] = json!(p)
-            }
+            self.stamp_channel(c)
         }
     }
     /// The server as it is now, and whether every event was understood.

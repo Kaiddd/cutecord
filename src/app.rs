@@ -270,6 +270,15 @@ impl App {
         // Without cutecord's part of the card there would be nothing on it.
         self.cards.lock().unwrap().set(pid, s.times_on_cards());
         let mut events = channels::recheck_hidden(s, &mut self.st());
+        let mut forums = channels::recheck_forums(s, &mut self.st());
+        if !forums.is_empty() {
+            // Activity can be newer than the last channel update.
+            let servers = crate::servers::lock(&self.servers);
+            for e in &mut forums {
+                servers.stamp_channel(&mut e["d"])
+            }
+            events.extend(forums);
+        }
         self.fill_icons(s, &mut events);
         // Only now, when what the client draws again is up to date.
         self.emit_all(events);
@@ -1391,6 +1400,14 @@ fn api_response(app: &App, s: &Settings, method: &str, segs: &[&str], query: &st
                 }
                 badges::profile(&mut v, id)
             }
+            ["channels", id] if method == "GET" && v.s("id") == Some(id) => channels::forum(&mut v, s),
+            ["guilds", _, "channels"] if method == "GET" => {
+                if let Some(l) = v.as_array_mut() {
+                    for c in l {
+                        channels::forum(c, s)
+                    }
+                }
+            }
             ["users", "@me", "settings-proto", ..] if s.plugins.volume_booster => volume::incoming(&mut v["settings"], &app.s().boosted_volumes),
             _ => {}
         }
@@ -1477,6 +1494,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> 
         gone: old.gone,
         ..Default::default()
     };
+    st.forums_by = channels::forum_defaults(s);
     st.me = d["user"].s("id").unwrap_or("").into();
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") {
@@ -1511,18 +1529,21 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> 
         .map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).filter(|m| m["roles"].is_array()).map(role_ids))
         .collect();
     if let Some(gs) = d.get_mut("guilds").and_then(Value::as_array_mut) {
-        for (i, g) in gs.iter_mut().enumerate() {
-            let mut old = crate::servers::lock(&app.servers).arrived(g);
+        for (i, payload) in gs.iter_mut().enumerate() {
+            let mut old = crate::servers::lock(&app.servers).arrived(payload);
             if old.is_some() {
-                through.extend(g.s("id").map(Into::into))
+                through.extend(payload.s("id").map(Into::into))
             }
-            let g = old.as_mut().unwrap_or(g);
+            let g = old.as_mut().unwrap_or(payload);
             st.partly |= g["data_mode"] == "partial";
             st.note_guild(g);
             if let (Some(Some(r)), Some(e)) = (mine.get(i), g.s("id").and_then(|id| st.guilds.get_mut(id))) {
                 (e.my_roles, e.knows_me) = (r.clone(), true)
             }
             channels::guild(g, s, st);
+            if payload["data_mode"] == "partial" || payload["unavailable"] == true {
+                channels::forum_changes(payload, s, st)
+            }
         }
     }
     // The same account again: how many are online was asked and heard already.
@@ -1655,10 +1676,13 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "GUILD_CREATE" => {
                 let mut old = crate::servers::lock(&app.servers).arrived(d);
                 let through = old.is_some();
-                let d = old.as_mut().unwrap_or(d);
-                st.partly |= d["data_mode"] == "partial";
-                st.note_guild(d);
-                channels::guild(d, s, st);
+                let g = old.as_mut().unwrap_or(d);
+                st.partly |= g["data_mode"] == "partial";
+                st.note_guild(g);
+                channels::guild(g, s, st);
+                if d["data_mode"] == "partial" || d["unavailable"] == true {
+                    channels::forum_changes(d, s, st)
+                }
                 if let (true, Some(g)) = (through, d.s("id")) {
                     after = {
                         let early = std::mem::take(&mut st.early);
@@ -1673,16 +1697,17 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             // It may have another owner now.
             "GUILD_UPDATE" => {
                 st.note_guild(d);
+                channels::forum_changes(d, s, st);
                 if let Some(g) = d.s("id") {
                     after = channels::refresh(g, s, st)
                 }
             }
             "GUILD_DELETE" => {
-                if d["unavailable"] != true {
-                    if let Some(id) = d.s("id") {
-                        st.guilds.remove(id);
-                        st.forget_emojis(id)
-                    }
+                if d["unavailable"] == true {
+                    channels::forum_changes(d, s, st)
+                } else if let Some(id) = d.s("id") {
+                    st.guilds.remove(id);
+                    st.forget_emojis(id)
                 }
             }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" if gid.is_none() => {
@@ -2216,6 +2241,61 @@ mod tests {
         hear("RELATIONSHIP_ADD", asks("12"));
         hear("RELATIONSHIP_REMOVE", json!({ "id": "12", "type": 3 }));
         assert!(!behind(12));
+    }
+
+    #[tokio::test]
+    async fn forum_choices_stay_here_and_changes_are_reversible() {
+        use link::Side;
+        let mut s = quiet();
+        s.plugins.override_forum_defaults = true;
+        let app = App::new(s.clone()).unwrap();
+        let raw = json!({ "id": "7", "name": "Forum", "type": 15, "default_forum_layout": 2, "default_sort_order": 1 });
+        let guild = json!({ "id": "9", "version": 1, "channels": [raw], "properties": { "owner_id": "5" }, "roles": [{ "id": "9", "permissions": "1024" }] });
+        let mine = json!({ "channel_id": "7", "forum_layout": 2, "forum_sort_order": 1 });
+        let hear = |s: &Settings, t: &str, d: Value| dispatch(&app, s, json!({ "op": 0, "t": t, "d": d }))[0]["d"].clone();
+        let ready =
+            hear(&s, "READY", json!({ "user": { "id": "5" }, "guilds": [guild], "user_guild_settings": [{ "guild_id": "9", "channel_overrides": [mine] }] }));
+        let choices = |c: &Value| (c["default_forum_layout"].as_u64(), c["default_sort_order"].as_u64());
+        let list = (Some(1), Some(0));
+        assert_eq!(choices(&ready["guilds"][0]["channels"][0]), list);
+        assert_eq!(ready["user_guild_settings"][0]["channel_overrides"][0], mine);
+        assert_eq!(app.st().guilds["9"].channels["7"], raw);
+        let updates = |s: &Settings| {
+            app.show_icons(s);
+            std::mem::take(&mut *app.told.lock().unwrap())
+        };
+        assert!(updates(&s).is_empty());
+        s.default_layout = 2;
+        let changed = updates(&s);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(choices(&changed[0]["d"]), (Some(2), Some(0)));
+        assert!(updates(&s).is_empty());
+        let mut latest = raw.clone();
+        latest["guild_id"] = "9".into();
+        latest["default_forum_layout"] = 1.into();
+        for t in ["CHANNEL_CREATE", "CHANNEL_UPDATE"] {
+            assert_eq!(choices(&hear(&s, t, latest.clone())), (Some(2), Some(0)))
+        }
+        let sync = json!({ "guild_id": "9", "channels": [latest], "integrity_check": true });
+        assert_eq!(hear(&s, "CHANNEL_SYNC", sync.clone()), sync);
+        assert_eq!(choices(&hear(&s, "CHANNEL_SYNC", json!({ "guild_id": "9", "channels": [latest] }))["channels"][0]), (Some(2), Some(0)));
+        hear(&s, "CHANNEL_UNREAD_UPDATE", json!({ "guild_id": "9", "channel_unread_updates": [{ "id": "7", "last_message_id": "21" }] }));
+        hear(&s, "CHANNEL_PINS_UPDATE", json!({ "guild_id": "9", "channel_id": "7", "last_pin_timestamp": "2026-01-03T00:00:00Z" }));
+        s.plugins.override_forum_defaults = false;
+        latest["last_message_id"] = "21".into();
+        latest["last_pin_timestamp"] = "2026-01-03T00:00:00Z".into();
+        assert_eq!(updates(&s)[0]["d"], latest);
+        assert!(matches!(app.clone().request(req("PATCH", "/channels/7", json!({ "default_forum_layout": 2 }))).await, Reply::Pass(_)));
+        s.plugins.override_forum_defaults = true;
+        assert_eq!(choices(&updates(&s)[0]["d"]), (Some(2), Some(0)));
+        // Only changes came through. Don't send back any channels from the older copy.
+        let part = json!({ "id": "9", "data_mode": "partial", "partial_updates": { "channels": [raw] } });
+        assert_eq!(choices(&hear(&s, "GUILD_CREATE", part)["partial_updates"]["channels"][0]), (Some(2), Some(0)));
+        s.default_layout = 1;
+        assert!(updates(&s).is_empty());
+        let get = |at: &[&str], data| api_response(&app, &s, "GET", at, "", data).unwrap();
+        assert_eq!(choices(&get(&["channels", "7"], raw.clone())), list);
+        assert_eq!(choices(&get(&["guilds", "9", "channels"], json!([raw]))[0]), list);
     }
 
     #[tokio::test]
