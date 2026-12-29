@@ -179,7 +179,7 @@ impl App {
         if let Some(t) = self.icons.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             for (id, icons) in channels::first(&known, s) { t.set(id.parse().unwrap_or(0), &icons, None, 0) }
         }
-        self.st().early.extend(channels::unseen(&known));
+        { let mut st = self.st(); st.early.extend(channels::unseen(&known)); st.marked.extend(channels::first(&known, s).into_iter().map(|x| x.0)); }
         *self.hidden.lock().unwrap() = known;
     }
     /// Writes those down for the next start, if they're others now.
@@ -886,7 +886,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> 
         let (id, me) = (g.s("id"), m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))));
         if let (Some(g), Some(m)) = (id, me) { let me = st.me.clone(); st.note_member(g, &me, m) }
     }
-    let mine: Vec<Vec<String>> = d.list("merged_members").iter().map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).map(role_ids).unwrap_or_default()).collect();
+    let mine: Vec<Option<Vec<String>>> = d.list("merged_members").iter().map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).filter(|m| m["roles"].is_array()).map(role_ids)).collect();
     if let Some(gs) = d.get_mut("guilds").and_then(Value::as_array_mut) {
         for (i, g) in gs.iter_mut().enumerate() {
             let mut old = crate::servers::lock(&app.servers).arrived(g);
@@ -894,7 +894,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> 
             let g = old.as_mut().unwrap_or(g);
             st.partly |= g["data_mode"] == "partial";
             st.note_guild(g);
-            if let (Some(r), Some(e)) = (mine.get(i), g.s("id").and_then(|id| st.guilds.get_mut(id))) { if !r.is_empty() { e.my_roles = r.clone() } }
+            if let (Some(Some(r)), Some(e)) = (mine.get(i), g.s("id").and_then(|id| st.guilds.get_mut(id))) { (e.my_roles, e.knows_me) = (r.clone(), true) }
             channels::guild(g, s, st);
         }
     }
@@ -947,8 +947,10 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "READY" => {
                 let was = st.me.clone();
                 let early = std::mem::take(&mut st.early);
+                // What the rows have from before the login may not be so anymore.
+                let marked: Vec<String> = std::mem::take(&mut st.marked).into_iter().chain(std::mem::take(&mut st.listed)).chain(std::mem::take(&mut st.closed)).collect();
                 let through = ready(app, s, d, st);
-                st.changed.extend(early.iter().cloned());
+                st.changed.extend(early.iter().cloned().chain(marked));
                 // Discord has some servers as the plugins left them the last time, not as they are now.
                 for g in through { after.extend(channels::again(&g, &early, s, st)) }
                 // Nothing is known about these, except that this account couldn't see them.
@@ -973,7 +975,8 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 let State { early, channel_guild, .. } = &mut *st;
                 early.retain(|c| !channel_guild.contains_key(c));
             }
-            "GUILD_UPDATE" => st.note_guild(d),
+            // It may have another owner now.
+            "GUILD_UPDATE" => { st.note_guild(d); if let Some(g) = d.s("id") { after = channels::refresh(g, s, st) } }
             "GUILD_DELETE" => { if d["unavailable"] != true { if let Some(id) = d.s("id") { st.guilds.remove(id); st.forget_emojis(id) } } }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" if gid.is_none() => if let Some(id) = d.s("id") { st.dms.insert(id.into()); st.with.extend(other(&d)); if d["type"] == 3 { st.groups.insert(id.into(), d.clone()); } },
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" => if let (Some(g), Some(id)) = (&gid, d.s("id").map(str::to_string)) {
@@ -1008,7 +1011,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 after = channels::refresh(g, s, st);
             },
             "GUILD_ROLE_DELETE" => if let Some(g) = &gid { if let (Some(x), Some(id)) = (st.guilds.get_mut(g), d.s("role_id")) { x.roles.remove(id); } st.recolor.insert((g.clone(), String::new())); after = channels::refresh(g, s, st) },
-            "GUILD_MEMBER_UPDATE" if d["user"].s("id") == Some(&st.me) => if let Some(g) = &gid { if let Some(x) = st.guilds.get_mut(g) { x.my_roles = role_ids(d) } after = channels::refresh(g, s, st) },
+            "GUILD_MEMBER_UPDATE" if d["user"].s("id") == Some(&st.me) && d["roles"].is_array() => if let Some(g) = &gid { if let Some(x) = st.guilds.get_mut(g) { (x.my_roles, x.knows_me) = (role_ids(d), true) } after = channels::refresh(g, s, st) },
             "GUILD_MEMBER_LIST_UPDATE" => channels::member_list(d, st),
             "THREAD_MEMBER_LIST_UPDATE" => channels::thread_list(d, st),
             "GUILD_EMOJIS_UPDATE" => if let Some(g) = &gid { st.note_emojis(d.list("emojis"), g) },
@@ -1273,7 +1276,7 @@ mod tests {
         let app = App::new(quiet()).unwrap();
         // Nothing can be started from there.
         *app.root.write().unwrap() = "Z:\\there is no such folder".into();
-        let mut g = crate::state::Guild { owner_id: "5".into(), ..Default::default() };
+        let mut g = crate::state::Guild { owner_id: "5".into(), knows_me: true, ..Default::default() };
         g.roles.insert("9".into(), json!({ "permissions": "1049600" }));
         for c in ["7", "8"] { g.channels.insert(c.into(), json!({ "id": c, "type": 2, "name": format!("Room {c}"), "permission_overwrites": if c == "8" { json!([{ "id": "9", "type": 0, "allow": "0", "deny": "1048576" }]) } else { json!([]) } })); }
         { let mut st = app.st(); st.guilds.insert("9".into(), g); for c in ["7", "8"] { st.channel_guild.insert(c.into(), "9".into()); } for (u, c) in [("2", "7"), ("3", "8")] { st.note_voice(&json!({ "user_id": u, "channel_id": c })) } }
@@ -1504,6 +1507,45 @@ mod tests {
         assert_eq!((answer(other.clone()), update(other.clone())), (other.clone(), other));
         app.settings.write().unwrap().plugins.fake_nitro = false;
         assert_eq!((ready(user(0, list("0"))), answer(user(0, list("0")))), (user(0, list("0")), user(0, list("0"))));
+    }
+    #[tokio::test]
+    async fn voice_channels_that_can_be_joined_are_joined_with_a_click() {
+        const V: &str = "175928847299117201";
+        let ow = |id: &str, allow: u64, deny: u64| json!({ "id": id, "type": 0, "allow": allow.to_string(), "deny": deny.to_string() });
+        // Everybody sees it, only role 8 may join.
+        let channel = json!({ "id": V, "guild_id": "50", "type": 2, "name": "v", "permission_overwrites": [ow("50", 1 << 10, 1 << 20), ow("8", 1 << 20, 0)] });
+        let server = json!({ "id": "50", "version": 1, "data_mode": "full", "properties": { "name": "S", "owner_id": "2" }, "roles": [{ "id": "50", "permissions": "1049600" }, { "id": "8", "permissions": "0" }], "channels": [channel], "threads": [] });
+        let new = || {
+            let app = App::new(Settings { plugins: crate::settings::Plugins { show_hidden_channels: true, ..Default::default() }, ..Default::default() }).unwrap();
+            *app.icons.lock().unwrap() = Some(crate::cave::Table::locks(vec![0u8; crate::cave::LEN].leak().as_ptr() as usize));
+            app
+        };
+        let hear = |app: &Shared, t: &str, d: Value| { let s = app.s(); dispatch(app, &s, json!({ "op": 0, "s": 1, "t": t, "d": d })); app.show_icons(&s); };
+        let ready = |app: &Shared, me: &str, members: Value| hear(app, "READY", json!({ "user": { "id": me, "username": "x" }, "guilds": [server], "merged_members": [members] }));
+        let is = |me: &str, roles: Value| json!([{ "user_id": me, "roles": roles }]);
+        let opens = |app: &Shared| app.icons.lock().unwrap().as_ref().unwrap().opens(V.parse().unwrap());
+        // It couldn't be joined the last time, and can be now.
+        let app = new();
+        let (was, s) = (format!("{V} 0 1\n"), app.s());
+        for (id, i) in channels::first(&was, &s) { app.icons.lock().unwrap().as_mut().unwrap().set(id.parse().unwrap(), &i, None, 0); app.st().marked.insert(id); }
+        assert!(opens(&app));
+        ready(&app, "1", is("1", json!(["8"])));
+        assert!(!opens(&app));
+        // Another account, or the same one with another role.
+        ready(&app, "3", is("3", json!([])));
+        assert!(opens(&app));
+        ready(&app, "1", is("1", json!(["8"])));
+        assert!(!opens(&app));
+        hear(&app, "GUILD_MEMBER_UPDATE", json!({ "guild_id": "50", "user": { "id": "1" }, "nick": "a" }));
+        assert!(!opens(&app));
+        hear(&app, "GUILD_MEMBER_UPDATE", json!({ "guild_id": "50", "user": { "id": "1" }, "roles": [] }));
+        assert!(opens(&app));
+        hear(&app, "GUILD_UPDATE", json!({ "id": "50", "guild_id": "50", "owner_id": "1", "roles": null }));
+        assert!(!opens(&app));
+        // Which roles the account has isn't known.
+        let app = new();
+        ready(&app, "1", json!([]));
+        assert!(!opens(&app) && !app.st().hidden.contains(V));
     }
     #[tokio::test]
     async fn ready_and_delete_flow() {

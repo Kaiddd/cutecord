@@ -35,7 +35,7 @@ const ROW: usize = 128;
 const SLOTS: usize = TABLE + ROWS * ROW;
 const TEXTS: usize = 1 << 12;
 const HALF: usize = 1 << 19;
-const LEN: usize = SLOTS + TEXTS * 4 + HALF * 2;
+pub const LEN: usize = SLOTS + TEXTS * 4 + HALF * 2;
 /// The first texts: those of the platforms' icons, in the order of `shapes::PLATFORMS`, and that of a hidden channel.
 const FIXED: [&str; 6] = ["Desktop", "Web", "Mobile", "Embedded (Console or Game)", "VR", "Hidden Channel"];
 /// The thread message of a click on somebody's voice channel (0), avatar (1) or banner (2) on their profile, with who. For those two
@@ -4823,6 +4823,11 @@ impl Table {
     /// One in this process with a place for dates.
     #[cfg(test)]
     pub fn dated(at: usize) -> Self { Self::new(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() }, if at != 0 { at } else { vec![0u8; LEN].leak().as_ptr() as usize }, &Cave { values: vec![(0x1000, 0)], ..Default::default() }) }
+    /// One in this process that can mark channels, and whether a click on one opens it instead of joining.
+    #[cfg(test)]
+    pub fn locks(at: usize) -> Self { Self::new(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() }, at, &Cave { numbers: [("Lock".to_string(), 1u16)].into(), ..Default::default() }) }
+    #[cfg(test)]
+    pub fn opens(&self, id: u64) -> bool { self.rows.get(&id).is_some_and(|r| unsafe { std::slice::from_raw_parts((self.at + r * ROW) as *const u8, ROW) }[8..112].chunks(8).any(|c| c[0] != 0 && c[4] == CLOSED as u8)) }
     /// One in this process that can open conversations.
     #[cfg(test)]
     pub fn talking() -> Self { Self::new(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() }, vec![0u8; LEN].leak().as_ptr() as usize, &Cave { functions: vec![(0x8b0, 1)], ..Default::default() }) }

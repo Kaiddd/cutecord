@@ -424,6 +424,7 @@ mod tests {
     fn a_voice_channel_that_can_be_seen_but_not_joined_is_locked() {
         let (mut s, mut st, _) = setup();
         let v = "175928847299117201";
+        st.guilds.get_mut(G).unwrap().knows_me = true;
         st.channel_guild.insert(v.into(), G.into());
         let with = |st: &mut State, kind: u64, deny: u64| st.guilds.get_mut(G).unwrap().channels.insert(v.into(), json!({ "id": v, "type": kind, "name": "v", "permission_overwrites": [{ "id": G, "type": 0, "allow": "1048576", "deny": "0" }, { "id": "5", "type": 1, "allow": "0", "deny": deny.to_string() }] }));
         let about = |s: &Settings, st: &State| page(v, s, st, |_| String::new()).map(|p| p.about);

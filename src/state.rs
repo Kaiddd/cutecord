@@ -74,6 +74,8 @@ pub struct Guild {
     /// Channels exactly as Discord sent them.
     pub channels: HashMap<String, Value>,
     pub my_roles: Vec<String>,
+    /// Whether Discord said which those are.
+    pub knows_me: bool,
     pub members: u64,
     pub online: u64,
     /// Online members in the member list on screen.
@@ -93,6 +95,8 @@ pub struct Guild {
 impl Guild {
     /// How many are online, as far as Discord said.
     pub fn online(&self) -> Option<u64> { self.listed.or(Some(self.online).filter(|n| *n > 0)) }
+    /// Whether everything `permissions` goes by is there.
+    pub fn known(&self, guild_id: &str, me: &str) -> bool { self.owner_id == me || self.roles.contains_key(guild_id) && (self.knows_me || !self.my_roles.is_empty()) }
     pub fn permissions(&self, guild_id: &str, me: &str, ch: &Value) -> u64 {
         if self.owner_id == me { return u64::MAX }
         let role = |id: &str| bits(self.roles.get(id).and_then(|r| r.get("permissions")));
@@ -154,6 +158,8 @@ pub struct State {
     pub recount: HashSet<String>,
     /// Channels this account couldn't see or join the last time, until the login says what's so now.
     pub early: HashSet<String>,
+    /// All channels that have something in their row from the last time.
+    pub marked: HashSet<String>,
     /// The voice channels where somebody came or went.
     pub rooms: HashSet<String>,
     /// Who in voice is deafened (true) or only muted (false).
@@ -396,13 +402,13 @@ impl State {
         if let Some(n) = num("premium_tier") { e.tier = n }
         if let Some(t) = g.s("joined_at") { e.joined = Some(t.into()) }
         if props.get("features").is_some() { e.features = props.list("features").iter().filter_map(|f| f.as_str().map(Into::into)).collect() }
-        if g.get("roles").is_some() { e.roles = g.list("roles").iter().filter_map(|r| Some((r.s("id")?.to_string(), r.clone()))).collect() }
+        if g["roles"].is_array() { e.roles = g.list("roles").iter().filter_map(|r| Some((r.s("id")?.to_string(), r.clone()))).collect() }
         if g.get("emojis").is_some() {
             e.emojis = g.list("emojis").len();
         }
         if g.get("stickers").is_some() { e.stickers = g.list("stickers").len(); }
         for m in g.list("members") {
-            if m.get("user").and_then(|u| u.s("id")).or(m.s("user_id")) == Some(&self.me) { e.my_roles = role_ids(m) }
+            if m.get("user").and_then(|u| u.s("id")).or(m.s("user_id")) == Some(&self.me) && m["roles"].is_array() { (e.my_roles, e.knows_me) = (role_ids(m), true) }
         }
         if g.get("channels").is_some() {
             e.channels = g.list("channels").iter().filter_map(|c| Some((c.s("id")?.to_string(), c.clone()))).collect();

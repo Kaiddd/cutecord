@@ -123,9 +123,9 @@ fn hidden(c: &str, st: &State) -> bool {
     st.channel_guild.get(c).and_then(|g| { let x = st.guilds.get(g)?; Some(x.permissions(g, &st.me, x.channels.get(c)?) & VIEW_CHANNEL == 0) }) == Some(true)
 }
 
-/// Whether it's a server's channel that you can't join.
+/// Whether it's a server's channel that you can't join. No where that isn't known: Discord says so itself then.
 pub fn locked(c: &str, st: &State) -> bool {
-    st.channel_guild.get(c).and_then(|g| { let x = st.guilds.get(g)?; Some(x.permissions(g, &st.me, x.channels.get(c)?) & (VIEW_CHANNEL | CONNECT) != VIEW_CHANNEL | CONNECT) }) == Some(true)
+    st.channel_guild.get(c).and_then(|g| { let x = st.guilds.get(g).filter(|x| x.known(g, &st.me))?; Some(x.permissions(g, &st.me, x.channels.get(c)?) & (VIEW_CHANNEL | CONNECT) != VIEW_CHANNEL | CONNECT) }) == Some(true)
 }
 
 /// UserVoiceShow: what the icon of somebody in a voice channel says about it. Empty when nobody is there anymore.
@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn a_voice_icon_says_where_somebody_is() {
         let (mut s, mut st) = (Settings::default(), st());
-        let mut g = crate::state::Guild { name: "Server".into(), ..Default::default() };
+        let mut g = crate::state::Guild { name: "Server".into(), knows_me: true, ..Default::default() };
         g.roles.insert("9".into(), json!({ "permissions": "1049600" }));
         g.channels.insert("7".into(), json!({ "id": "7", "type": 2, "name": "General" }));
         st.guilds.insert("9".into(), g);
