@@ -7,6 +7,7 @@ use crate::{
 use serde_json::Value;
 
 pub const ME: &str = "Kaede";
+const TANISH: &str = "BSTaipan";
 /// A plugin's authors; Vencord shows the first six.
 pub fn of(plugin: &str) -> &'static [&'static str] {
     match plugin {
@@ -33,7 +34,7 @@ pub fn of(plugin: &str) -> &'static [&'static str] {
         "no_reply_mention" => &["DustyAngel47", "rae", "pylix", "outfoxxed"],
         "no_track" => &["Cynosphere", ME, "Nuckyz", "arrow", "Cramber"],
         "no_unblock_to_jump" => &["rini"],
-        "override_forum_defaults" => &["Inbestigator"],
+        "override_forum_defaults" => &["Inbestigator", TANISH],
         "platform_indicators" => &["kemo", "sunnie", "Nuckyz", ME],
         "role_color_everywhere" => &["King Fish", "lewisakura", "AutumnVN", "Kyuuhachi", "jamesbt365"],
         "server_info" => &[ME, "Nuckyz"],
@@ -43,7 +44,7 @@ pub fn of(plugin: &str) -> &'static [&'static str] {
         "sort_friend_requests" => &["Megumin"],
         "text_replace" => &["AutumnVN", "TheKodeToad"],
         "typing_indicator" => &["Nuckyz", "fawn", "Sqaaakoi"],
-        "unsuppress_embeds" => &["rad", "HypedDomi"],
+        "unsuppress_embeds" => &["rad", "HypedDomi", TANISH],
         "user_voice_show" => &["Nuckyz", "LordElias"],
         "valid_reply" => &["newwares"],
         "valid_user" => &[ME, "Dolfies"],
@@ -65,6 +66,7 @@ pub fn only(author: &str) -> &'static [&'static str] {
 pub fn id(author: &str) -> Option<u64> {
     Some(match author {
         ME => 1492642701320126504,
+        TANISH => 439355779401646081,
         "botato" => 440990343899643943,
         "nyako" => 118437263754395652,
         "Im_Banana" => 635250116688871425,
@@ -164,7 +166,7 @@ pub fn plugins(author: &str) -> Vec<&'static Info> {
 }
 /// Whether that's one of Vencord's.
 pub fn vencord(author: &str) -> bool {
-    author != ME
+    ![ME, TANISH].contains(&author)
 }
 
 #[cfg(test)]
@@ -193,5 +195,7 @@ mod tests {
                 && !mine.contains(&"no_f1")
         );
         assert_eq!(plugins("Cynosphere").iter().map(|p| p.id).collect::<Vec<_>>(), ["no_f1", "no_track"]);
+        assert_eq!(plugins(TANISH).iter().map(|p| p.id).collect::<Vec<_>>(), ["override_forum_defaults", "unsuppress_embeds"]);
+        assert!(!vencord(TANISH) && vencord("Inbestigator"));
     }
 }
