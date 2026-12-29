@@ -64,6 +64,14 @@ pub enum Block {
     Banner(usize),
     Info(Vec<(String, String, Option<usize>)>),
     Users(Vec<Person>),
+    /// Rows that open a commit.
+    Commits(Vec<Commit>),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Commit {
+    pub hash: String,
+    pub text: String,
+    pub url: String,
 }
 #[derive(Clone)]
 pub struct Person {
@@ -1148,6 +1156,19 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
                     }
                     y += l.len() as f32 * 50. + 12.;
                 }
+                Block::Commits(l) => {
+                    const ROW: f32 = 32.;
+                    for (i, Commit { hash, text, url }) in l.iter().enumerate() {
+                        let fy = y + i as f32 * ROW;
+                        it.push(item(Shape::Lit, Some(Act::Press(c.buttons.len() + more.len())), None, x - 8., fy, cw + 16., ROW));
+                        more.push(Press::Open(url.clone()));
+                        let (a, _, h) = d.text(hash, 14., 500, 64., 1)?;
+                        it.push(item(Shape::Text(Ink::Link), None, Some(a), x, fy + (ROW - h) / 2., 64., h));
+                        let (b, _, h) = d.text(text, 14., 400, cw - 72., 1)?;
+                        it.push(item(Shape::Text(Ink::Text), None, Some(b), x + 72., fy + (ROW - h) / 2., cw - 72., h));
+                    }
+                    y += l.len() as f32 * ROW + 12.
+                }
             }
         }
         let fh = if c.buttons.is_empty() { 0. } else { 68. };
@@ -1818,6 +1839,51 @@ mod tests {
                 unsafe { label.layout.as_ref().unwrap().GetLineMetrics(Some(&mut lines), &mut count).unwrap() }
                 assert!(count > 0 && lines[..count as usize].iter().all(|l| !l.isTrimmed.as_bool()));
             }
+        }
+    }
+    /// The commits of an update, off-screen: every row opens its own, and the button stays below however many there are.
+    #[test]
+    fn update_dialog() {
+        let Some(out) = std::env::var_os("CUTECORD_TEST_SHOTS") else { return };
+        unsafe { std::env::set_var("CUTECORD_SANDBOX", "1") };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let app = crate::app::App::new(Default::default()).unwrap();
+        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
+            *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect()
+        }
+        unsafe {
+            let owner =
+                CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 900, 700, None, None, None, None).unwrap();
+            for n in [3, 60] {
+                let (d, answer) = crate::update::example(n);
+                dialog(&app, owner, d).unwrap();
+                POPS.with(|p| {
+                    let mut p = p.borrow_mut();
+                    let p = p.iter_mut().find(|p| p.kind == Kind::Dialog).unwrap();
+                    let mut bi = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: p.w, biHeight: -p.h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+                        ..Default::default()
+                    };
+                    let mut px = vec![0u8; (p.w * p.h * 4) as usize];
+                    GetDIBits(p.dc, p.bmp, 0, p.h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+                    std::fs::write(std::path::Path::new(&out).join(format!("update{n}_{}x{}.bgra", p.w, p.h)), px).unwrap();
+                    let rows: Vec<_> = p.body.items.iter().filter(|i| i.shape == Shape::Lit).map(|i| i.act).collect();
+                    assert_eq!(rows.len(), n);
+                    for (i, a) in rows.iter().enumerate() {
+                        let Some(Act::Press(at)) = a else { panic!() };
+                        assert!(matches!(&p.press[*at], Press::Open(u) if u.ends_with(&format!("/commit/{i:040x}"))))
+                    }
+                    assert!(p.foot.y + p.foot.view <= p.h as f32 / p.d.scale);
+                    let b = &p.foot.items[0];
+                    let at = LPARAM((((p.foot.y + b.y + b.h / 2.) * p.d.scale) as isize) << 16 | ((p.foot.x + b.x + b.w / 2.) * p.d.scale) as isize);
+                    p.event(WM_LBUTTONDOWN, WPARAM(0), at);
+                    assert!(matches!(p.event(WM_LBUTTONUP, WPARAM(0), at), Some(After::Close)));
+                });
+                assert_eq!(rt.block_on(answer).unwrap(), Answer::Yes);
+                close_all()
+            }
+            let _ = DestroyWindow(owner);
         }
     }
     /// ServerInfo's dialog, off-screen: tabs fill once they're opened, and pictures open over it.

@@ -350,7 +350,8 @@ pub struct Settings {
     pub loading_discord_quotes: bool,
     pub loading_quotes: Vec<String>,
     pub loading_delimiter: String,
-    pub auto_update: bool,
+    /// Not `auto_update`: that was on by default in 1.0.0 and 1.0.1, so files have it without anybody having chosen it.
+    pub update_without_asking: bool,
     pub disable_analytics: bool,
     /// On in Vencord. Off here until somebody asks for it, since it sends something again.
     pub allow_badge_tracking: bool,
@@ -470,7 +471,7 @@ impl Default for Settings {
             loading_discord_quotes: false,
             loading_quotes: vec![],
             loading_delimiter: "|".into(),
-            auto_update: true,
+            update_without_asking: false,
             disable_analytics: true,
             allow_badge_tracking: false,
             free_will_lockout: true,

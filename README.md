@@ -16,7 +16,7 @@ Quit Discord from the tray, then open it as usual. Your plugins are under **cute
 
 To remove it, run `cutecord.exe uninstall`.
 
-cutecord updates itself from this repository's releases when Discord starts, like Vencord. To be asked first, turn off **Automatically update** in cutecord Settings.
+When Discord starts, cutecord looks for a new release of this repository. If there's one, it shows what changed and an **Update Now** button. To have updates installed without being asked, turn on **Automatically update** in cutecord Settings.
 
 ### Build it yourself
 

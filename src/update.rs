@@ -1,9 +1,10 @@
-//! Updates like Vencord's: the latest release on GitHub is downloaded and installed, and used from the next start of Discord.
+//! Updates like Vencord's: if GitHub has a newer release, its commits are shown, and it's installed when the user says so (or right away with
+//! "Automatically update"). It's used from the next start of Discord.
 //! A release only comes out when the version in Cargo.toml goes up (`.github/workflows/release.yml`), and only a higher one is installed.
 use crate::{
     app::App,
     install,
-    pop::{self, Answer, Block, Dialog, Press, Show},
+    pop::{self, Answer, Block, Commit, Dialog, Press, Show},
 };
 use anyhow::{ensure, Context, Result};
 use ring::digest::{digest, SHA256};
@@ -98,23 +99,51 @@ fn put(b: &[u8], exe: &Path) -> Result<()> {
     r
 }
 
-fn changes(tag: &str) -> Press {
-    Press::Open(format!("https://github.com/{REPO}/releases/tag/{tag}"))
+/// What's new since this version, oldest first like in Vencord.
+fn commits(compared: &Value) -> Vec<Commit> {
+    let of = |c: &Value| {
+        let id = c["sha"].as_str().filter(|id| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        let name = c["commit"]["message"].as_str()?.lines().next()?;
+        let author = c["author"]["login"].as_str().or(c["commit"]["author"]["name"].as_str()).unwrap_or("Unknown Author");
+        Some(Commit { hash: id[..7].into(), text: format!("{name} - {author}"), url: format!("https://github.com/{REPO}/commit/{id}") })
+    };
+    compared["commits"].as_array().into_iter().flatten().filter_map(of).collect()
 }
-fn offer(u: &Update) -> (Dialog, tokio::sync::oneshot::Receiver<Answer>) {
+async fn since(repo: &str, current: &str, tag: &str) -> Result<Vec<Commit>> {
+    let b = get(format!("https://api.github.com/repos/{repo}/compare/{current}...{tag}"), Duration::from_secs(15)).await?;
+    Ok(commits(&serde_json::from_slice(&b)?))
+}
+
+fn offer(u: &Update, new: Vec<Commit>) -> (Dialog, tokio::sync::oneshot::Receiver<Answer>) {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let dialog = Dialog {
         title: "A cutecord update is available!".into(),
-        width: 440.,
+        width: 560.,
         about: Some(format!("{} → {}", env!("CARGO_PKG_VERSION"), u.tag)),
+        // Without them there's still the release.
+        blocks: if new.is_empty() { vec![] } else { vec![Block::Commits(new)] },
         buttons: vec![
             ("Update Now".into(), Press::Answer(Arc::new(Mutex::new(Some(tx))), Answer::Yes)),
             ("Not now".into(), Press::Close),
-            ("View changes".into(), changes(&u.tag)),
+            ("View release".into(), Press::Open(format!("https://github.com/{REPO}/releases/tag/{}", u.tag))),
         ],
         ..Default::default()
     };
     (dialog, rx)
+}
+#[cfg(test)]
+pub fn example(n: usize) -> (Dialog, tokio::sync::oneshot::Receiver<Answer>) {
+    let l: Vec<_> = (0..n)
+        .map(|i| {
+            let name = if i == 1 {
+                "A name that's much longer than the dialog is wide, so that it has to end in dots somewhere before the edge"
+            } else {
+                "Fix something"
+            };
+            serde_json::json!({ "sha": format!("{i:040x}"), "commit": { "message": format!("{name}\n\nMore about it") }, "author": { "login": "ann" } })
+        })
+        .collect();
+    offer(&Update { tag: "9.0.0".into(), size: 1, sha256: String::new() }, commits(&serde_json::json!({ "commits": l })))
 }
 fn done() -> Dialog {
     Dialog {
@@ -185,8 +214,12 @@ async fn run(app: &App, automatic: bool) -> Result<()> {
         }
         return Ok(());
     };
-    if !automatic || !app.s().auto_update {
-        let (dialog, answer) = offer(&next);
+    if !automatic || !app.s().update_without_asking {
+        let new = since(REPO, env!("CARGO_PKG_VERSION"), &next.tag).await.unwrap_or_else(|e| {
+            eprintln!("the update's commits: {e:#}");
+            vec![]
+        });
+        let (dialog, answer) = offer(&next, new);
         pop::send(app, Show::Update(dialog));
         if !matches!(answer.await, Ok(Answer::Yes)) {
             return Ok(());
@@ -230,6 +263,19 @@ mod tests {
     }
 
     #[test]
+    fn commits_have_a_name_and_a_link() {
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        let l = commits(&json!({ "commits": [
+            { "sha": id, "commit": { "message": "Fix it\n\nWhy", "author": { "name": "Ann" } }, "author": { "login": "ann" } },
+            { "sha": id, "commit": { "message": "Again", "author": { "name": "Ann" } }, "author": null },
+            { "sha": "../../x", "commit": { "message": "Bad" } }
+        ] }));
+        assert_eq!(l.iter().map(|c| (&*c.hash, &*c.text)).collect::<Vec<_>>(), [("0123456", "Fix it - ann"), ("0123456", "Again - Ann")]);
+        assert_eq!(l[0].url, format!("https://github.com/Kaiddd/cutecord/commit/{id}"));
+        assert!(commits(&json!({ "message": "Not Found" })).is_empty())
+    }
+
+    #[test]
     fn a_damaged_download_is_refused() {
         let u = Update { tag: "2.0.0".into(), size: 3, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into() };
         assert!(verify(&u, b"abc").is_ok());
@@ -259,14 +305,16 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_but_update_now_is_a_yes() {
-        assert!(crate::settings::Settings::default().auto_update);
+        assert!(!crate::settings::Settings::default().update_without_asking);
+        // What 1.0.1 may have saved without being asked to.
+        assert!(!toml::from_str::<crate::settings::Settings>("auto_update = true").unwrap().update_without_asking);
         let u = Update { tag: "2.0.0".into(), size: 1, sha256: String::new() };
-        let (d, answer) = offer(&u);
-        assert!(matches!(&d.buttons[1].1, Press::Close));
+        let (d, answer) = offer(&u, vec![]);
+        assert!(d.blocks.is_empty() && matches!(&d.buttons[1].1, Press::Close));
         assert!(matches!(&d.buttons[2].1, Press::Open(url) if url.ends_with("/tag/2.0.0")));
         drop(d);
         assert!(answer.await.is_err());
-        let (d, answer) = offer(&u);
+        let (d, answer) = offer(&u, vec![]);
         let Press::Answer(tx, choice) = &d.buttons[0].1 else { panic!() };
         tx.lock().unwrap().take().unwrap().send(*choice).unwrap();
         assert_eq!(answer.await.unwrap(), Answer::Yes)
@@ -280,6 +328,13 @@ mod tests {
         let u = latest(repo, "0.0.1", file).await.unwrap().unwrap();
         println!("{u:?}");
         assert_eq!(download(repo, &u, file).await.unwrap().len() as u64, u.size);
-        assert_eq!(latest(repo, "9999.0.0", file).await.unwrap(), None)
+        assert_eq!(latest(repo, "9999.0.0", file).await.unwrap(), None);
+        if repo == REPO {
+            let l = since(repo, "1.0.0", "1.0.1").await.unwrap();
+            assert_eq!(
+                l.iter().map(|c| &*c.text).collect::<Vec<_>>(),
+                ["Credit BSTaipan for OverrideForumDefaults and UnsuppressEmbeds - Kaiddd", "1.0.1 - Kaiddd"]
+            )
+        }
     }
 }

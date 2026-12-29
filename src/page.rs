@@ -1380,8 +1380,8 @@ impl Build<'_> {
                 self.heading("Settings")?;
                 self.text("Hint: every plugin is on the Plugins page. These are about the client itself.", 14., 400, Ink::Muted, 20.)?;
                 self.toggle(
-                    Some(Act::Option("auto_update")),
-                    self.s.auto_update,
+                    Some(Act::Option("update_without_asking")),
+                    self.s.update_without_asking,
                     "Automatically update",
                     "Automatically update cutecord without confirmation prompt",
                     8.,
