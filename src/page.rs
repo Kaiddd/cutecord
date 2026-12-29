@@ -378,15 +378,12 @@ impl Page {
             self.dialog = Some((id, l));
         }
         self.d.set_pictures(self.pictures.borrow().clone());
-        match self.menu.take() {
-            // Several tags can be picked in a row.
-            Some((Act::TagMenu, l)) => {
-                self.drop_down(Act::TagMenu)?;
-                if let Some((_, n)) = &mut self.menu {
-                    n.scroll = l.scroll
-                }
+        // Several tags can be picked in a row.
+        if let Some((Act::TagMenu, l)) = self.menu.take() {
+            self.drop_down(Act::TagMenu)?;
+            if let Some((_, n)) = &mut self.menu {
+                n.scroll = l.scroll
             }
-            _ => {}
         }
         self.lift();
         Ok(())

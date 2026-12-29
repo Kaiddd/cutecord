@@ -155,7 +155,7 @@ struct Record {
 }
 fn record(pe: &Pe, rva: usize) -> Option<Record> {
     let v: Vec<usize> = (0..8).map(|i| q(pe, rva + i * 8)).collect::<Option<_>>()?;
-    let text = |p: usize, n: usize| Some(String::from_utf8(pe.bytes(p.checked_sub(pe.base)?, (1..=80).contains(&n).then_some(n)?)?.to_vec()).ok()?);
+    let text = |p: usize, n: usize| String::from_utf8(pe.bytes(p.checked_sub(pe.base)?, (1..=80).contains(&n).then_some(n)?)?.to_vec()).ok();
     let key = text(v[1], v[2])?;
     if v[0] > 1 || !key.bytes().all(|c| c.is_ascii_uppercase() || c == b'_') || !(1..=40).contains(&v[7]) {
         return None;

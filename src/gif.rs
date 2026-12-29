@@ -393,7 +393,7 @@ pub mod tests {
     #[test]
     fn many_colors_become_few_and_long_ones_fit() {
         // More colours than a GIF has, and enough of them for the codes to run out several times.
-        let px: Vec<[u8; 4]> = (0..200u32).flat_map(|y| (0..200u32).map(move |x| [x as u8, y as u8, (x * 7 + y * 13 & 63) as u8, 255])).collect();
+        let px: Vec<[u8; 4]> = (0..200u32).flat_map(|y| (0..200u32).map(move |x| [x as u8, y as u8, ((x * 7 + y * 13) & 63) as u8, 255])).collect();
         let gif = from_sticker(&sticker(200, 200, &[([0, 0, 200, 200], [1, 10], 0, 0, &px)]), 200).unwrap();
         let off: f64 =
             seen(&gif, 0).iter().zip(&px).map(|(a, b)| (0..4).map(|i| (a[i] as f64 - b[i] as f64).abs()).sum::<f64>()).sum::<f64>() / px.len() as f64;

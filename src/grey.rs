@@ -422,8 +422,8 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     // mov rcx, rsi; mov rdx, [rbp + ..]; call
     for m in Regex::new(r"(?s-u)\x48\x89\xf1\x48\x8b\x95....\xe8")?.find_iter(d) {
         let (w, d) = body(to(made + m.end())?)?;
-        for c in Regex::new(r"(?s-u)\xe8")?.find_iter(d) {
-            let Ok((f, d)) = to(w + c.end()).and_then(body) else { continue };
+        for c in memchr::memchr_iter(0xe8, d) {
+            let Ok((f, d)) = to(w + c + 1).and_then(body) else { continue };
             for c in table.captures_iter(d) {
                 tables.push(to(f + c.get(1).unwrap().start())?)
             }

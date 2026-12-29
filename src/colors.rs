@@ -586,10 +586,11 @@ impl<'a> Look<'a> {
     fn own(&self, text: usize) -> Result<usize> {
         let (a, d) = self.body(text)?;
         let mut v: Vec<usize> = vec![];
+        // mov eax, [rdx + kind]; inc eax; lea rcx, [table]; movsxd rax, [rcx + rax * 4]; add rax, rcx; mov rcx, rdx; jmp rax
+        let jump = Regex::new(r"(?s-u)\x8b\x42(.)\xff\xc0\x48\x8d\x0d(....)\x48\x63\x04\x81\x48\x01\xc8\x48\x89\xd1\xff\xe0")?;
         for i in memchr::memchr_iter(0xe8, d).filter(|i| i + 5 <= d.len()) {
             let Ok((b, x)) = self.target(a + i).and_then(|t| self.body(t)) else { continue };
-            // mov eax, [rdx + kind]; inc eax; lea rcx, [table]; movsxd rax, [rcx + rax * 4]; add rax, rcx; mov rcx, rdx; jmp rax
-            let Some(m) = Regex::new(r"(?s-u)\x8b\x42(.)\xff\xc0\x48\x8d\x0d(....)\x48\x63\x04\x81\x48\x01\xc8\x48\x89\xd1\xff\xe0")?.captures(x) else {
+            let Some(m) = jump.captures(x) else {
                 continue;
             };
             let table = (b + m.get(2).unwrap().end()).wrapping_add(number(&m[2]) as i32 as isize as usize);
@@ -1381,14 +1382,14 @@ mod tests {
             }
             // In the message box r12 is the person, and Discord's function for roles gets the colour in memory.
             for part in [10, 11] {
-                let a = x.run(part, [1, 9, 3, 4, 5], 5 as *const u64);
+                let a = x.run(part, [1, 9, 3, 4, 5], std::ptr::without_provenance(5));
                 if on == 1 && guild == G {
                     assert_eq!((a[0], a[2], a[3]), (1, part as u64 - 10, 9));
                     assert!(a[1] > 0x10000)
                 } else {
                     assert_eq!(a[..2], [1, 9])
                 }
-                assert_eq!(x.run(part, [1, 9, 3, 4, 5], 6 as *const u64)[..2], [1, 9]);
+                assert_eq!(x.run(part, [1, 9, 3, 4, 5], std::ptr::without_provenance(6))[..2], [1, 9]);
             }
         }
     }
@@ -1543,7 +1544,7 @@ mod tests {
         assert_eq!(calls(), [one.clone(), ("copy", vec![]), ("text", vec![member(5, G), 0x7000, 0, 0x10, 18, 3, 0, 1]), ("put", vec![1, 2, 0xe0, 0xe3])]);
         who(&x, 14, 6, 1);
         assert_eq!(x.run(16, [1, 2, 0x7000, 4, 5], &0)[..3], [1, 2, 0x7000]);
-        assert_eq!(calls(), [one.clone()]);
+        assert_eq!(calls(), std::slice::from_ref(&one));
         // Somebody without a colour, no server, and a name in a call after one in the list.
         for (part, user, server) in [(14, 9, 1), (14, 5, 0), (15, 5, 1)] {
             who(&x, 14, 5, 1);
@@ -1555,7 +1556,7 @@ mod tests {
             let x = Code::new(&room).without(slot);
             who(&x, 14, 5, 1);
             assert_eq!(x.run(16, [1, 2, 0x7000, 4, 5], &0)[..3], [1, 2, 0x7000]);
-            assert_eq!(calls(), [one.clone()]);
+            assert_eq!(calls(), std::slice::from_ref(&one));
         }
     }
     #[test]

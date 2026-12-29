@@ -224,6 +224,10 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     // Both lists are made the same way: call; mov ecx, 38h; mov edx, 8; call alloc; .. mov byte [part + 18h], ff; mov byte [part + 30h], 0; mov eax, 1;
     // mov [out], 1; mov [out + 8], part; mov [out + 16], 1
     let (alloc, free) = link::allocator(pe).context(WHAT)?;
+    let part = Regex::new(r"(?s-u)\xb9\x38\x00\x00\x00\xba\x08\x00\x00\x00\xe8(....)\x48\x85\xc0")?;
+    let list = Regex::new(
+        r"(?s-u)\xc6[\x40\x41]\x18\xff\xc6[\x40\x41]\x30\x00[\xb8\xb9]\x01\x00\x00\x00\x48\x89[\x06\x0e]\x48\x89[\x46\x4e]\x08\x48\x89[\x46\x4e]\x10",
+    )?;
     for f in [emoji, sticker] {
         let (a, z) = pe.function_range(f)?;
         let d = pe.bytes(a, z - a).context("code")?;
@@ -231,15 +235,11 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         for i in memchr::memchr_iter(0xe8, d) {
             let Ok((a, z)) = to(a + i + 1).and_then(|t| pe.function_range(t)) else { continue };
             let Some(d) = pe.bytes(a, z - a).filter(|d| d.len() < 0x400) else { continue };
-            let Some(m) = Regex::new(r"(?s-u)\xb9\x38\x00\x00\x00\xba\x08\x00\x00\x00\xe8(....)\x48\x85\xc0")?.captures(d) else { continue };
+            let Some(m) = part.captures(d) else { continue };
             if to(a + m.get(1).unwrap().start())? != alloc {
                 bail!("{WHAT}: another allocator")
             }
-            if Regex::new(
-                r"(?s-u)\xc6[\x40\x41]\x18\xff\xc6[\x40\x41]\x30\x00[\xb8\xb9]\x01\x00\x00\x00\x48\x89[\x06\x0e]\x48\x89[\x46\x4e]\x08\x48\x89[\x46\x4e]\x10",
-            )?
-            .is_match(d)
-            {
+            if list.is_match(d) {
                 makes += 1
             }
         }

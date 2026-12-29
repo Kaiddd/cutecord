@@ -33,6 +33,17 @@ windows-sys = { version = "0.61", features = [
 ] }
 fancy-regex = "0.22.0"
 
+[lints.clippy]
+# Types and functions here are used once or twice, and names for them wouldn't explain more.
+type_complexity = "allow"
+too_many_arguments = "allow"
+# Several lists are gone through with one number.
+needless_range_loop = "allow"
+# Tests read `static mut`, which needs exactly this.
+deref_addrof = "allow"
+# The other way is too new for older compilers.
+chunks_exact_to_as_chunks = "allow"
+
 [profile.release]
 lto = "thin"
 strip = true

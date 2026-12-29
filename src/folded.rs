@@ -172,11 +172,11 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     // Both functions that make a line leave the kind and how many there are as they are for it: movzx edx, dl first in one, and nothing but the way out before the call.
     let uses = pe.callers(text)?;
     let mut lines = vec![];
+    // No move into r8 or rdx, and no call.
+    let touched = Regex::new(r"(?s-u)[\x4c\x4d][\x89\x8b\x8d][\xc0-\xc7\x00-\x07\x40-\x47\x80-\x87]|[\x44\x45][\x89\x8b\x31][\xc0-\xc7]|\xe8....")?;
     for c in &uses {
         let (a, _) = pe.function_range(*c)?;
         let b = pe.bytes(a, c - a).context("code")?;
-        // No move into r8 or rdx, and no call.
-        let touched = Regex::new(r"(?s-u)[\x4c\x4d][\x89\x8b\x8d][\xc0-\xc7\x00-\x07\x40-\x47\x80-\x87]|[\x44\x45][\x89\x8b\x31][\xc0-\xc7]|\xe8....")?;
         if b.len() > 0x60 || touched.is_match(b) {
             bail!("{WHAT}: a different way to write a line")
         }
@@ -249,7 +249,7 @@ mod tests {
                 assert_eq!(f(7, [9, 9, id, was].as_ptr(), 1), is, "{id}")
             }
             type Line = extern "win64" fn(u64, u64, u64, u64, u64) -> u64;
-            let (a, b): (Line, Line) = (std::mem::transmute(at.add(l)), std::mem::transmute(at.add(o)));
+            let (a, b) = (std::mem::transmute::<*mut u8, Line>(at.add(l)), std::mem::transmute::<*mut u8, Line>(at.add(o)));
             let many = 1 << 40 | 5;
             assert_eq!((a(1, 2, 5, 4, 6), *LINE.lock().unwrap()), (70, (1, 1, 2, 5, 4, 6)));
             assert_eq!((a(1, DELETED as u64, 5, 4, 6), *LINE.lock().unwrap()), (70, (1, 1, 1, many, 4, 6)));

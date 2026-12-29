@@ -504,8 +504,7 @@ impl Servers {
         if h["format"] != FORMAT {
             return None;
         }
-        let mut s = Self::default();
-        s.last = serde_json::from_value(h["last"].clone()).ok()?;
+        let mut s = Self { last: serde_json::from_value(h["last"].clone()).ok()?, ..Default::default() };
         while let (Some(a), Some(b)) = (l.next(), l.next()) {
             let a: Value = serde_json::from_str(a).ok()?;
             if a["size"] != b.len() {
@@ -581,7 +580,8 @@ pub fn unguarded(store: &Path, dir: &Path) {
 }
 /// When cutecord is removed: Discord's cache has what the plugins made of the servers, so it's emptied and the copies go. Whether that worked for all.
 pub fn forget(store: &Path, dir: &Path) -> bool {
-    let all = caches(store).iter().fold(true, |all, c| empty(&c.1).is_ok() && all);
+    // Each is tried, also after one that failed.
+    let all = caches(store).iter().filter(|c| empty(&c.1).is_err()).count() == 0;
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         if ours(&f.file_name().to_string_lossy()) || f.file_name() == "hidden.txt" {
             let _ = std::fs::remove_file(f.path());

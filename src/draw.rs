@@ -367,7 +367,7 @@ fn fonts(dw: &IDWriteFactory, files: &[Vec<u8>]) -> Result<IDWriteFontCollection
         for b in files {
             set.AddFontFile(&loader.CreateInMemoryFontFileReference(&f, b.as_ptr() as _, b.len() as u32, None)?)?;
         }
-        Ok(f.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()?)
+        f.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()
     }
 }
 

@@ -4835,8 +4835,8 @@ impl Cave {
         }
         // Where each is put into its box: lea rdx, its name; .. mov rcx, rsi; call
         let mut found = vec![];
+        let adds = Regex::new(r"(?s-u)^\x48\x8d\x15.{4,60}?\x48\x8d\x95....\x48\x89\xf1(\xe8)")?;
         for (name, place) in [(&b"profile-avatar-face"[..], 1), (b"profile-banner-art", 2)] {
-            let adds = Regex::new(r"(?s-u)^\x48\x8d\x15.{4,60}?\x48\x8d\x95....\x48\x89\xf1(\xe8)")?;
             let v: Vec<usize> = pe
                 .lea_refs_any(pe.find_rdata(name)?)?
                 .into_iter()
@@ -5024,11 +5024,11 @@ impl Cave {
         let mono = monos.first().copied().flatten().filter(|m| monos.iter().all(|x| *x == Some(*m))).unwrap_or(12);
         // mov di, r8w; ..; mov r8d, 88h; ..; mov r8d, edi; mov r9d, eax; call
         let style = Regex::new(r"(?s-u)\x66\x44\x89\xc7.*\x41\xb8\x88\x00\x00\x00.*\x41\x89\xf8\x41\x89\xc1(\xe8)")?;
+        // It says so in the box's text style: call; nop; mov dword [rax + ..], 0; movss [rax + ..], xmm6
+        let says = Regex::new(r"(?s-u)(\xe8)....\x90\xc7\x40.\x00\x00\x00\x00\xf3\x0f\x11\x70")?;
         let mut styles = vec![];
         for (at, _) in pe.lea_refs_any(names)? {
             let by = pe.function_start(at)?;
-            // It says so in the box's text style: call; nop; mov dword [rax + ..], 0; movss [rax + ..], xmm6
-            let says = Regex::new(r"(?s-u)(\xe8)....\x90\xc7\x40.\x00\x00\x00\x00\xf3\x0f\x11\x70")?;
             let Some(says) = says.captures(body(by)?).map(|c| c.get(1).unwrap().start() + by).and_then(|at| Some(calls(pe, at, at + 5).first()?.1)) else {
                 continue;
             };
@@ -5311,7 +5311,7 @@ impl Cave {
             bail!("{WHAT}: tooltips, colours or corners not found")
         };
         let one = |p: &str| -> Result<regex::bytes::Captures> {
-            Ok(Regex::new(p)?.captures(pe.bytes(only(pe, p, "colours of mentions")?, 128).context("code")?).context(LOOKS)?)
+            Regex::new(p)?.captures(pe.bytes(only(pe, p, "colours of mentions")?, 128).context("code")?).context(LOOKS)
         };
         let to = |at: usize| calls(pe, at, at + 5).first().map(|c| c.1);
         // The text of a mention: mov edx, [rdi + colour]; lea rdi, ..; mov rcx, rdi; call; lea rax, ..; cmp byte [rax - 4], 0 (whether it has one of its own); cmovne rdi, rax

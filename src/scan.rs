@@ -899,7 +899,7 @@ impl Pe {
         // mov dil, [own]; mov eax, esi; or al, dil; test al, 1; jne none; cmp [server], 1; jne no server
         let v = self.code_matches(&regex::bytes::Regex::new(r"(?s-u)\x40\x8a\xb9....\x89\xf0\x40\x08\xf8\xa8\x01\x0f\x85....\x41\x83\x7d\x00\x01\x0f\x85")?)?;
         let [at] = v[..] else { bail!("{WHAT}: found {} checks", v.len()) };
-        let to = |i: usize| Some((at + i + 4).checked_add_signed(i32::from_le_bytes(self.bytes(at + i, 4)?.try_into().ok()?) as isize)?);
+        let to = |i: usize| (at + i + 4).checked_add_signed(i32::from_le_bytes(self.bytes(at + i, 4)?.try_into().ok()?) as isize);
         let (Some(none), Some(no_server)) = (to(16), to(27)) else { bail!("{WHAT}: no code") };
         // Without a server: xor edi, edi; xor esi, esi; then what `none` does, [the button] = 0.
         if none != no_server + 4 || self.bytes(no_server, 6) != Some(&[0x31, 0xff, 0x31, 0xf6, 0xc7, 0x85]) {

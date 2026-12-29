@@ -297,7 +297,7 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let v = pe
         .callers(last)?
         .into_iter()
-        .filter(|c| [b'+', b':'].iter().all(|l| pe.function_start(*c).and_then(|f| has(f, &[0x41, 0xb8, *l, 0, 0, 0])).unwrap_or(false)))
+        .filter(|c| b"+:".iter().all(|l| pe.function_start(*c).and_then(|f| has(f, &[0x41, 0xb8, *l, 0, 0, 0])).unwrap_or(false)))
         .collect();
     let react = one(v, "reactions by text")?;
 

@@ -126,7 +126,7 @@ fn dimmed(old: &str, mark: &str) -> String {
     let fences = old.matches("```").count();
     let (mut out, mut open) = (vec![], false);
     for l in old.lines() {
-        let n = if fences % 2 == 0 { l.matches("```").count() } else { 0 };
+        let n = if fences.is_multiple_of(2) { l.matches("```").count() } else { 0 };
         let (t, heading) = (l.trim(), l.trim_start_matches('#'));
         if open || n > 0 {
             out.push((l.to_string(), false))

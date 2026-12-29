@@ -1123,7 +1123,7 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
 
     // Discord's client doesn't know about channels this account can't see, so nothing about one goes out, whatever it is. Before the
     // login that goes by what was so the last time.
-    if app.st().unseen_in(&segs) {
+    if app.st().unseen_in(segs) {
         return if method == "GET" { said(&json!([])) } else { NOTHING };
     }
     if let (true, "POST", ["channels", ch, "typing"]) = (s.plugins.silent_typing, method, segs) {
@@ -1483,7 +1483,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> 
         st.note_user(u)
     }
     let g = &d["user_guild_settings"];
-    for e in g.as_array().unwrap_or(&g["entries"].as_array().unwrap_or(&vec![])) {
+    for e in g.as_array().unwrap_or(g["entries"].as_array().unwrap_or(&vec![])) {
         channels::note_muted(e, st)
     }
     // Friends may have lost their nicknames meanwhile.
@@ -1688,7 +1688,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" if gid.is_none() => {
                 if let Some(id) = d.s("id") {
                     st.dms.insert(id.into());
-                    st.with.extend(other(&d));
+                    st.with.extend(other(d));
                     if d["type"] == 3 {
                         st.groups.insert(id.into(), d.clone());
                     }
