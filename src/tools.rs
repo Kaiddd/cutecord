@@ -32,6 +32,10 @@ pub enum Do {
     Decoration,
     Banner,
     ServerInfo,
+    Embeds {
+        suppress: bool,
+        account: u64,
+    },
     /// Only in cutecord's own menu for somebody.
     Profile,
     Message,
@@ -46,6 +50,7 @@ impl Do {
             Do::CopyFile => ("\u{E8C8}", "Copy File Contents"),
             Do::SaveVoice => ("\u{E896}", "Download Voice Message"),
             Do::Edit => ("\u{E70F}", "Edit Locally"),
+            Do::Embeds { suppress, .. } => ("", if suppress { "Suppress Embeds" } else { "Unsuppress Embeds" }),
             Do::Highlight => ("\u{E7B3}", "Toggle Deleted Highlight"),
             Do::History => ("\u{E8BC}", "Message Edit History"),
             Do::Forget => ("\u{E81C}", "Clear Message History"),
@@ -360,7 +365,14 @@ pub fn most(s: &crate::settings::Settings) -> usize {
     let p = &s.plugins;
     let n = |l: &[(bool, usize)]| l.iter().filter(|e| e.0).map(|e| e.1).sum::<usize>();
     // A message has text or a voice message, hardly ever a file of each.
-    let message = n(&[(p.copy_file_contents || p.voice_download, 1), (p.view_raw, 1), (p.edit_messages, 1), (p.message_logger, 2), (s.red_deletes(), 1)]);
+    let message = n(&[
+        (p.copy_file_contents || p.voice_download, 1),
+        (p.view_raw, 1),
+        (p.edit_messages, 1),
+        (p.message_logger, 2),
+        (s.red_deletes(), 1),
+        (p.unsuppress_embeds, 1),
+    ]);
     let user = n(&[(p.view_icons, 4), (p.copy_user_urls, 1), (p.message_logger, 1), (p.view_raw, 1)]);
     message.max(user).max(n(&[(p.server_info, 1), (p.view_icons, 2), (p.view_raw, 1)]))
 }
@@ -371,9 +383,9 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
     let (s, st) = (app.s(), app.st());
     let p = &s.plugins;
     let list = match t {
-        Target::Message { id, .. } => {
+        Target::Message { channel, id } => {
             let Some(m) = st.messages.get(id).map(|c| &c.msg) else { return vec![] };
-            vec![
+            let mut entries = vec![
                 (p.copy_file_contents && text_file(m).is_some(), Do::CopyFile),
                 (p.voice_download && app.voice.load(Ordering::Relaxed) == 0 && voice_file(m).is_some(), Do::SaveVoice),
                 (p.view_raw && (s.raw_message_menu || !crate::rawbar::shown(app)), Do::Raw),
@@ -381,7 +393,13 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
                 (st.red && s.red_deletes() && st.deleted.contains_key(id), Do::Highlight),
                 (st.edits.contains_key(id), Do::History),
                 (st.has_history(id), Do::Forget),
-            ]
+            ];
+            if p.unsuppress_embeds {
+                if let (Some((suppress, _)), Ok(account)) = (crate::plugins::messages::embed_change(&st, channel, id), st.me.parse()) {
+                    entries.push((true, Do::Embeds { suppress, account }))
+                }
+            }
+            entries
         }
         Target::User(id) | Target::Member(_, id) => {
             let u = st.users.get(id);
@@ -436,7 +454,15 @@ fn chat<'a>(who: &str, st: &'a State) -> Option<&'a String> {
 }
 /// Those that Vencord adds to a menu, of all for what it's for.
 pub fn only<'a>(list: &mut Vec<Do>, of: Of, ids: impl IntoIterator<Item = &'a str>, st: &State) {
+    if of != Of::Message {
+        list.retain(|e| !matches!(e, Do::Embeds { .. }))
+    }
     match of {
+        Of::Message => {
+            if !ids.into_iter().any(|i| i.starts_with("cm") && i.ends_with("-root-delete")) {
+                list.retain(|e| !matches!(e, Do::Embeds { .. }))
+            }
+        }
         Of::Header => list.retain(|e| *e == Do::ServerInfo),
         Of::Editor => {
             // Only a profile for a server with an avatar of its own can be reset to the usual one. The menu doesn't say which server
@@ -449,7 +475,7 @@ pub fn only<'a>(list: &mut Vec<Do>, of: Of, ids: impl IntoIterator<Item = &'a st
 }
 /// Whether it's red in the menu, like in Vencord.
 pub fn danger(d: Do) -> bool {
-    matches!(d, Do::Forget | Do::ForgetAll)
+    matches!(d, Do::Forget | Do::ForgetAll | Do::Embeds { suppress: true, .. })
 }
 /// A channel, thread or group as Discord described it.
 fn channel<'a>(st: &'a State, id: &str) -> Option<&'a Value> {
@@ -591,6 +617,13 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
                 input: Some((channel.clone(), id.clone(), fake.map(String::as_str).or(m.msg.s("content")).unwrap_or("").into())),
                 ..Default::default()
             })
+        }
+        (Do::Embeds { suppress, account }, Target::Message { channel, id }) => {
+            if app.set_embeds(channel, id, account, suppress).await {
+                Show::Nothing
+            } else {
+                say("Couldn't change embeds")
+            }
         }
         (Do::Highlight, Target::Message { channel, id }) => {
             app.toggle_highlight(channel, id);

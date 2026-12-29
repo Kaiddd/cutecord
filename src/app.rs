@@ -413,6 +413,40 @@ impl App {
         plain && st.can(ch, SEND_MESSAGES) && st.can(ch, READ_MESSAGE_HISTORY) && !st.deleted.contains_key(id)
     }
 
+    /// UnsuppressEmbeds: check again when the click reaches the front of the queue.
+    pub async fn set_embeds(&self, ch: &str, id: &str, account: u64, suppress: bool) -> bool {
+        let who = account.to_string();
+        self.pace
+            .once(&who, || async {
+                if !self.s().plugins.unsuppress_embeds {
+                    return None;
+                }
+                let flags = {
+                    let st = self.st();
+                    if st.me != who {
+                        return None;
+                    }
+                    let (next, flags) = messages::embed_change(&st, ch, id)?;
+                    if next != suppress {
+                        return None;
+                    }
+                    flags
+                };
+                let (code, reply) =
+                    self.fetch("PATCH", &format!("/channels/{ch}/messages/{id}"), &json!({ "flags": flags }).to_string(), Some(account)).await?;
+                // The reply can come before or after the gateway update.
+                if ok(code) && reply.s("id") == Some(id) && reply.s("channel_id") == Some(ch) && reply["flags"] == flags {
+                    let mut st = self.st();
+                    if st.me == who && messages::embed_change(&st, ch, id) == Some((suppress, flags)) {
+                        messages::embed_update(&mut st, &reply)
+                    }
+                }
+                Some((code, reply))
+            })
+            .await
+            .is_some_and(|r| ok(r.0))
+    }
+
     /// MessageClickActions: only messages you may delete, exactly like Discord's own button.
     pub fn delete_message(self: &Arc<Self>, ch: &str, id: &str) {
         {
@@ -863,16 +897,16 @@ impl App {
                 if self.st().me != who {
                     return None;
                 }
-                self.fetch(method, path, body).await
+                self.fetch(method, path, body, None).await
             })
             .await
     }
-    async fn fetch(&self, method: &str, path: &str, body: &str) -> Option<(u16, Value)> {
+    async fn fetch(&self, method: &str, path: &str, body: &str, account: Option<u64>) -> Option<(u16, Value)> {
         #[cfg(test)]
         if let Some(d) = &*self.discord.lock().unwrap() {
             return Some(d(method, format!("{path} {body}").trim_end()));
         }
-        self.link()?.fetch(method, path, body).await
+        self.link()?.fetch(method, path, body, account).await
     }
     pub async fn lookup_json(&self, path: &str) -> Option<Value> {
         self.ask(path).await.filter(|r| ok(r.0)).map(|r| r.1)
@@ -1074,7 +1108,7 @@ impl link::Side for App {
         self.show_icons(&s);
         // From now on the client takes what cutecord has for it.
         if let (Some("READY" | "RESUMED"), Some(l)) = (t.as_deref(), self.link()) {
-            l.runs(t.as_deref() == Some("READY"))
+            l.runs(t.as_deref() == Some("READY"), before["d"]["user"].s("id").and_then(|i| i.parse().ok()))
         }
         first.filter(|e| *e != before).map(|e| e.to_string())
     }
@@ -1686,7 +1720,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 }
             }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" if gid.is_none() => {
-                if let Some(id) = d.s("id") {
+                if let Some(id) = d.s("id").filter(|_| matches!(d["type"].as_u64(), Some(1 | 3))) {
                     st.dms.insert(id.into());
                     st.with.extend(other(d));
                     if d["type"] == 3 {
@@ -1836,6 +1870,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "VOICE_STATE_UPDATE" => st.note_voice(d),
             "SESSIONS_REPLACE" => people::sessions(d.as_array().map_or(&[], |a| a), st),
             "TYPING_START" => channels::typing_start(d, st),
+            "MESSAGE_UPDATE" if !messages::is_message(d) => messages::embed_update(st, d),
             "MESSAGE_CREATE" => {
                 if s.plugins.message_logger {
                     messages::nonce(d, st)
@@ -1844,7 +1879,15 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                     channels::typing_stop(c, u, st)
                 }
             }
-            "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" if s.plugins.message_logger => {
+            "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" => {
+                for id in d.s("id").into_iter().chain(d.list("ids").iter().filter_map(Value::as_str)) {
+                    if let Some(c) = st.messages.get_mut(id) {
+                        c.removed = true
+                    }
+                }
+                if !s.plugins.message_logger {
+                    return vec![v];
+                }
                 let (keep, gone) = messages::deleted(d, s, st);
                 // Before Discord draws them again.
                 for marks in [&app.logged, &app.kept, &app.folded, &app.grey, &app.embeds] {
@@ -1894,6 +1937,71 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn embeds_change_only_on_a_matching_click() {
+        use crate::tools::{self, Do, Of, Target};
+        let app = App::new(quiet()).unwrap();
+        let sent = Arc::new(Mutex::new(vec![]));
+        let log = sent.clone();
+        *app.discord.lock().unwrap() = Some(Box::new(move |method, at| {
+            let mut l = log.lock().unwrap();
+            l.push(format!("{method} {at}"));
+            if l.len() == 1 {
+                (200, json!({ "id": "1", "channel_id": "9", "flags": 4100 }))
+            } else {
+                (429, json!({ "retry_after": 0.1 }))
+            }
+        }));
+        app.st().me = "5".into();
+        app.st().dms.insert("9".into());
+        let target = Target::Message { channel: "9".into(), id: "1".into() };
+        let hear = |t, d| {
+            dispatch(&app, &app.s(), json!({ "op": 0, "t": t, "d": d }));
+        };
+        let menu = |entry| {
+            let mut l = tools::entries(&app, &target);
+            tools::only(&mut l, Of::Message, [entry], &app.st());
+            l.into_iter().find(|e| matches!(e, Do::Embeds { .. }))
+        };
+        let item = || menu("cm3-root-delete");
+        hear("MESSAGE_CREATE", json!({ "id": "1", "channel_id": "9", "author": { "id": "5" }, "content": "", "flags": 4096, "embeds": [{}] }));
+        assert_eq!(item(), None);
+        app.settings.write().unwrap().plugins.unsuppress_embeds = true;
+        assert_eq!(menu("cm3-root-edit"), None);
+        let hide = item().unwrap();
+        app.st().dms.clear();
+        hear("CHANNEL_UPDATE", json!({ "id": "9" }));
+        tools::run(&app, hide, &target).await;
+        assert!(sent.lock().unwrap().is_empty());
+        hear("CHANNEL_CREATE", json!({ "id": "9", "type": 1 }));
+        assert!(tools::danger(hide) && hide.label().1 == "Suppress Embeds");
+        assert!(sent.lock().unwrap().is_empty());
+        assert!(matches!(tools::run(&app, hide, &target).await, Show::Nothing));
+        assert_ne!(item(), Some(hide));
+        hear("MESSAGE_UPDATE", json!({ "id": "1", "channel_id": "9", "embeds": [] }));
+        let show = item().unwrap();
+        assert!(!tools::danger(show) && show.label().1 == "Unsuppress Embeds");
+        // A stale menu, a rate limit, a different account and a disabled plugin.
+        tools::run(&app, hide, &target).await;
+        assert!(matches!(tools::run(&app, show, &target).await, Show::Sorry(_)));
+        app.st().me = "6".into();
+        tools::run(&app, show, &target).await;
+        app.st().me = "5".into();
+        app.settings.write().unwrap().plugins.unsuppress_embeds = false;
+        tools::run(&app, show, &target).await;
+        assert_eq!(*sent.lock().unwrap(), [r#"PATCH /channels/9/messages/1 {"flags":4100}"#, r#"PATCH /channels/9/messages/1 {"flags":4096}"#]);
+        assert_eq!(app.st().messages["1"].msg["flags"], 4100);
+        hear("MESSAGE_UPDATE", json!({ "id": "1", "channel_id": "9", "flags": 0, "embeds": [{}] }));
+        hear("MESSAGE_UPDATE", json!({ "id": "1", "channel_id": "9", "author": { "id": "5" }, "content": "edit" }));
+        app.settings.write().unwrap().plugins.unsuppress_embeds = true;
+        assert_eq!(item(), Some(hide));
+        app.settings.write().unwrap().plugins.message_logger = false;
+        hear("MESSAGE_DELETE_BULK", json!({ "channel_id": "9", "ids": ["1"] }));
+        assert_eq!(item(), None);
+        tools::run(&app, hide, &target).await;
+        assert_eq!(sent.lock().unwrap().len(), 2);
+    }
+
     #[tokio::test]
     async fn clicks_answer_and_delete_what_vencord_does() {
         let app = App::new(quiet()).unwrap();

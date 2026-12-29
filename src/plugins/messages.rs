@@ -1,4 +1,4 @@
-//! MessageLogger, ValidReply and ValidUser.
+//! MessageLogger, UnsuppressEmbeds, ValidReply and ValidUser.
 use crate::{
     dimmed::{EDITED, MARK},
     settings::Settings,
@@ -31,6 +31,75 @@ fn logged(m: &Value, s: &Settings, st: &State) -> bool {
             let parent = guild.and_then(|g| st.guilds.get(g)?.channels.get(c).or(st.threads.get(c))?.s("parent_id"));
             s.logger_ignore_channels.iter().any(|x| x == c || Some(&**x) == parent) || guild.is_some_and(|g| s.logger_ignore_servers.contains(g))
         })
+}
+
+/// UnsuppressEmbeds: whether to suppress or restore, and the flags to send. The menu also has to offer Delete.
+pub fn embed_change(st: &State, ch: &str, id: &str) -> Option<(bool, u64)> {
+    const SUPPRESSED: u64 = 1 << 2;
+    let m = &st.messages.get(id).filter(|c| !c.removed)?.msg;
+    if ch.parse::<u64>().is_err()
+        || id.parse::<u64>().is_err()
+        || m.s("channel_id") != Some(ch)
+        || st.me.is_empty()
+        || st.unseen(&[ch])
+        || st.deleted.contains_key(id)
+        || st.gone.contains(id)
+    {
+        return None;
+    }
+    let flags = match m.get("flags") {
+        None => 0,
+        Some(f) => f.as_u64()?,
+    };
+    let suppress = flags & SUPPRESSED == 0;
+    if suppress && m.list("embeds").is_empty() && !m.list("message_snapshots").iter().any(|x| !x["message"].list("embeds").is_empty()) {
+        return None;
+    }
+    let parent = match st.threads.get(ch) {
+        Some(t) => t.s("parent_id")?,
+        None => ch,
+    };
+    if st.unseen(&[parent]) {
+        return None;
+    }
+    if m["author"].s("id")? == st.me && !may_embed(st, parent)? {
+        return None;
+    }
+    Some((suppress, flags ^ SUPPRESSED))
+}
+
+/// Unknown permissions wait for ordinary channel data. Never look anything up for a menu.
+fn may_embed(st: &State, ch: &str) -> Option<bool> {
+    let Some(g) = st.channel_guild.get(ch) else { return st.dms.contains(ch).then_some(true) };
+    let guild = st.guilds.get(g)?;
+    let channel = guild.channels.get(ch)?;
+    if guild.owner_id == st.me {
+        return Some(true);
+    }
+    let bits = |p: &Value| p.is_u64() || p.as_str().is_some_and(|p| p.parse::<u64>().is_ok());
+    let known = |r: &String| guild.roles.get(r).is_some_and(|v| bits(&v["permissions"]));
+    if !guild.knows_me || !known(g) || !guild.my_roles.iter().all(known) {
+        return None;
+    }
+    for o in channel["permission_overwrites"].as_array()? {
+        if o.s("id").is_none() || !bits(&o["allow"]) || !bits(&o["deny"]) {
+            return None;
+        }
+    }
+    Some(guild.permissions(g, &st.me, channel) & crate::state::EMBED_LINKS != 0)
+}
+
+/// Flags and previews often arrive without the author or content.
+pub fn embed_update(st: &mut State, d: &Value) {
+    let Some(m) = d.s("id").and_then(|i| st.messages.get_mut(i)) else { return };
+    if m.msg.s("channel_id") != d.s("channel_id") {
+        return;
+    }
+    for k in ["flags", "embeds", "message_snapshots"] {
+        if let Some(v) = d.get(k) {
+            m.msg[k] = v.clone()
+        }
+    }
 }
 
 /// Every message that reaches the client, live or from history.
@@ -427,6 +496,45 @@ mod tests {
     fn msg(id: u64, content: &str, edited: bool) -> Value {
         json!({ "id": id.to_string(), "channel_id": "9", "content": content, "author": { "id": "2", "username": "bob" }, "edited_timestamp": if edited { json!("x") } else { Value::Null }, "attachments": [], "mentions": [] })
     }
+    #[test]
+    fn embeds_in_forwards_and_channels() {
+        let mut st = State { me: "5".into(), ..Default::default() };
+        let change = |st: &State| embed_change(st, "9", "1");
+        let mut m = json!({ "id": "1", "channel_id": "9", "author": { "id": "5" }, "embeds": [] });
+        st.dms.insert("9".into());
+        st.cache_message(&m);
+        assert_eq!(change(&st), None);
+        m["message_snapshots"] = json!([{ "message": {} }, { "message": { "embeds": [{}] } }]);
+        st.cache_message(&m);
+        assert_eq!(change(&st), Some((true, 4)));
+        assert_eq!(embed_change(&st, "8", "1"), None);
+        st.dms.clear();
+        assert_eq!(may_embed(&st, "9"), None);
+        st.note_guild(&json!({ "id": "3", "channels": [{ "id": "9", "permission_overwrites": [] }], "roles": [{ "id": "3", "permissions": "1024" }] }));
+        assert_eq!(may_embed(&st, "9"), None);
+        assert_eq!(change(&st), None);
+        st.guilds.get_mut("3").unwrap().knows_me = true;
+        assert_eq!(may_embed(&st, "9"), Some(false));
+        assert_eq!(change(&st), None);
+        st.guilds.get_mut("3").unwrap().my_roles.push("8".into());
+        assert_eq!(may_embed(&st, "9"), None);
+        st.guilds.get_mut("3").unwrap().roles.insert("8".into(), json!({ "permissions": "16384" }));
+        assert_eq!(change(&st), Some((true, 4)));
+        st.guilds.get_mut("3").unwrap().my_roles.clear();
+        m["author"]["id"] = "6".into();
+        st.cache_message(&m);
+        assert_eq!(change(&st), Some((true, 4)));
+        st.hidden.insert("9".into());
+        assert_eq!(change(&st), None);
+        st.hidden.clear();
+        st.note_thread(&json!({ "id": "9", "parent_id": "8" }), "3");
+        st.hidden.insert("8".into());
+        assert_eq!(change(&st), None);
+        st.hidden.clear();
+        st.deleted.insert("1".into(), 1);
+        assert_eq!(change(&st), None);
+    }
+
     #[test]
     fn deleted_and_edited_messages_stay_and_come_back_in_history() {
         let (s, mut st) = (Settings::default(), State { me: "1".into(), ..Default::default() });

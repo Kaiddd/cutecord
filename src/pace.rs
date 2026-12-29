@@ -25,36 +25,30 @@ fn wait(code: u16, body: &Value) -> Duration {
 impl Pace {
     /// Makes a request for this account when it's its turn. `None`: it didn't go out, or nothing came back. If it was too early twice, that's the answer.
     pub async fn send<F: Future<Output = Option<(u16, Value)>>>(&self, who: &str, make: impl Fn() -> F) -> Option<(u16, Value)> {
-        // Nobody is logged in.
+        let first = self.once(who, &make).await?;
+        if first.0 != 429 {
+            return Some(first);
+        }
+        eprintln!("Discord asked cutecord to slow down");
+        self.once(who, make).await.or(Some(first))
+    }
+    /// One turn in the same queue, without retrying a write.
+    pub async fn once<F: Future<Output = Option<(u16, Value)>>>(&self, who: &str, make: impl FnOnce() -> F) -> Option<(u16, Value)> {
         if who.is_empty() {
             return None;
         }
-        let mut said = None;
-        // A second time only when the first was too early.
-        for again in [true, false] {
-            let mut next = self.next.lock().await;
-            if let Some(t) = *next {
-                if t.saturating_duration_since(Instant::now()) > PATIENCE {
-                    return said;
-                }
-                tokio::time::sleep_until(t).await;
+        let mut next = self.next.lock().await;
+        if let Some(t) = *next {
+            if t.saturating_duration_since(Instant::now()) > PATIENCE {
+                return None;
             }
-            // Also if this is given up on halfway.
-            *next = Some(Instant::now() + GAP);
-            let r = make().await;
-            *next = Some(Instant::now() + GAP);
-            let Some((code, body)) = r else { return said };
-            *next = Some(Instant::now() + wait(code, &body));
-            if code != 429 {
-                return Some((code, body));
-            }
-            eprintln!("Discord asked cutecord to slow down");
-            said = Some((code, body));
-            if !again {
-                break;
-            }
+            tokio::time::sleep_until(t).await;
         }
-        said
+        // Also if this is given up on halfway.
+        *next = Some(Instant::now() + GAP);
+        let r = make().await;
+        *next = Some(Instant::now() + r.as_ref().map_or(GAP, |(code, body)| wait(*code, body)));
+        r
     }
 }
 

@@ -224,6 +224,8 @@ struct Pop {
     popout: bool,
     /// That was closed by the click that isn't over yet.
     pressed: bool,
+    /// Changing a message needs both the press and the release on its entry.
+    down: Option<Act>,
     /// The menu for somebody in ServerInfo's dialog, inside this window, and who that is.
     menu: Option<(Layer, Target)>,
 }
@@ -433,6 +435,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
             lock: None,
             popout: false,
             pressed: false,
+            down: None,
             menu: None,
         })
     }
@@ -536,7 +539,10 @@ fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
         let (t, _, th) = d.text(tools::name(*e, &m.target), 14., 500, w - left - EDGE, 1)?;
         let red = tools::danger(*e);
         items.push(item(Shape::Text(if red { Ink::Danger } else { Ink::Text }), None, Some(t), left, y + (row - th) / 2., w - left - EDGE, th));
-        if m.icons && red {
+        if let Do::Embeds { suppress, .. } = e {
+            let icon = if *suppress { Svg::ImageInvisible } else { Svg::ImageVisible };
+            items.push(item(Shape::Svg(icon), None, None, 18., y + (row - 18.) / 2., 18., 18.))
+        } else if m.icons && red {
             let (t, tw, th) = d.text(e.label().0, -17., 400, 24., 1)?;
             items.push(item(Shape::Text(Ink::Danger), None, Some(t), 27. - tw / 2., y + (row - th) / 2., tw, th))
         } else if m.icons {
@@ -1445,7 +1451,10 @@ impl Pop {
                     self.point_at(h);
                 }
             }
-            WM_MOUSELEAVE => self.point_at(None),
+            WM_MOUSELEAVE => {
+                self.down = None;
+                self.point_at(None)
+            }
             WM_RBUTTONUP if self.kind == Kind::Dialog => {
                 self.menu = None;
                 self.menu = match self.hit(x, y) {
@@ -1493,6 +1502,10 @@ impl Pop {
                 return Some(After::Handled);
             }
             WM_LBUTTONUP if std::mem::take(&mut self.pressed) => return Some(After::Handled),
+            WM_LBUTTONDOWN if self.kind == Kind::Menu => {
+                self.down = self.hit(x, y);
+                return Some(After::Handled);
+            }
             WM_LBUTTONDOWN => {
                 if l.thumb().is_some() && x > l.x + l.w - 16. && x <= l.x + l.w && y >= l.y && y <= l.y + l.view {
                     self.drag = Some((y, l.scroll));
@@ -1526,7 +1539,9 @@ impl Pop {
                     return Some(After::Handled);
                 }
                 let whole = self.body.view + self.foot.view;
+                let down = self.down.take();
                 return Some(match self.hit(x, y) {
+                    hit @ Some(Act::Tool(Do::Embeds { .. })) if down != hit => After::Handled,
                     Some(Act::Tool(d)) if self.menu.is_some() => {
                         let t = self.menu.take()?.1;
                         let Target::Member(_, id) = &t else { return None };

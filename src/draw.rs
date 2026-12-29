@@ -46,6 +46,8 @@ pub enum Svg {
     Raw,
     History,
     Next,
+    ImageVisible,
+    ImageInvisible,
 }
 const COG_PATH: &str = "M10.56 1.1c-.46.05-.7.53-.64.98.18 1.16-.19 2.2-.98 2.53-.8.33-1.79-.15-2.49-1.1-.27-.36-.78-.52-1.14-.24-.77.59-1.45 1.27-2.04 2.04-.28.36-.12.87.24 1.14.96.7 1.43 1.7 1.1 2.49-.33.8-1.37 1.16-2.53.98-.45-.07-.93.18-.99.64a11.1 11.1 0 0 0 0 2.88c.06.46.54.7.99.64 1.16-.18 2.2.19 2.53.98.33.8-.14 1.79-1.1 2.49-.36.27-.52.78-.24 1.14.59.77 1.27 1.45 2.04 2.04.36.28.87.12 1.14-.24.7-.95 1.7-1.43 2.49-1.1.8.33 1.16 1.37.98 2.53-.07.45.18.93.64.99a11.1 11.1 0 0 0 2.88 0c.46-.06.7-.54.64-.99-.18-1.16.19-2.2.98-2.53.8-.33 1.79.14 2.49 1.1.27.36.78.52 1.14.24.77-.59 1.45-1.27 2.04-2.04.28-.36.12-.87-.24-1.14-.96-.7-1.43-1.7-1.1-2.49.33-.8 1.37-1.16 2.53-.98.45.07.93-.18.99-.64a11.1 11.1 0 0 0 0-2.88c-.06-.46-.54-.7-.99-.64-1.16.18-2.2-.19-2.53-.98-.33-.8.14-1.79 1.1-2.49.36-.27.52-.78.24-1.14a11.07 11.07 0 0 0-2.04-2.04c-.36-.28-.87-.12-1.14.24-.7.96-1.7 1.43-2.49 1.1-.8-.33-1.16-1.37-.98-2.53.07-.45-.18-.93-.64-.99a11.1 11.1 0 0 0-2.88 0ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z";
 const NEXT_PATH: &str = "M9.3 5.3a1 1 0 0 0 0 1.4l5.29 5.3-5.3 5.3a1 1 0 1 0 1.42 1.4l6-6a1 1 0 0 0 0-1.4l-6-6a1 1 0 0 0-1.42 0Z";
@@ -58,6 +60,9 @@ const WEBSITE_PATH: &str = "M12 2C6.486 2 2 6.486 2 12s4.486 10 10 10 10-4.486 1
 const RESTART_PATH: &str = "M4 12a8 8 0 0 1 14.93-4H15a1 1 0 1 0 0 2h6a1 1 0 0 0 1-1V3a1 1 0 1 0-2 0v3a9.98 9.98 0 0 0-18 6 10 10 0 0 0 16.29 7.78 1 1 0 0 0-1.26-1.56A8 8 0 0 1 4 12Z";
 const FOLDER_PATH: &str = "M2 5a3 3 0 0 1 3-3h3.93a2 2 0 0 1 1.66.9L12 5h7a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V5Z";
 const LOG_PATH: &str = "M3.11 8H6v10.82c0 .86.37 1.68 1 2.27.46.43 1.02.71 1.63.84A1 1 0 0 0 9 22h10a4 4 0 0 0 4-4v-1a2 2 0 0 0-2-2h-1V5a3 3 0 0 0-3-3H4.67c-.87 0-1.7.32-2.34.9-.63.6-1 1.42-1 2.28 0 .71.3 1.35.52 1.75a5.35 5.35 0 0 0 .48.7l.01.01h.01L3.11 7l-.76.65a1 1 0 0 0 .76.35Zm1.56-4c-.38 0-.72.14-.97.37-.24.23-.37.52-.37.81a1.69 1.69 0 0 0 .3.82H6v-.83c0-.29-.13-.58-.37-.8C5.4 4.14 5.04 4 4.67 4Zm5 13a3.58 3.58 0 0 1 0 3H19a2 2 0 0 0 2-2v-1H9.66ZM3.86 6.35ZM11 8a1 1 0 1 0 0 2h5a1 1 0 1 0 0-2h-5Zm-1 5a1 1 0 0 1 1-1h5a1 1 0 1 1 0 2h-5a1 1 0 0 1-1-1Z";
+// Vencord's ImageVisible and ImageInvisible.
+const IMAGE_VISIBLE: &str = "M5 21q-.825 0-1.413-.587Q3 19.825 3 19V5q0-.825.587-1.413Q4.175 3 5 3h14q.825 0 1.413.587Q21 4.175 21 5v14q0 .825-.587 1.413Q19.825 21 19 21Zm0-2h14V5H5v14Zm1-2h12l-3.75-5-3 4L9 13Zm-1 2V5v14Z";
+const IMAGE_INVISIBLE: &str = "m21 18.15-2-2V5H7.85l-2-2H19q.825 0 1.413.587Q21 4.175 21 5Zm-1.2 4.45L18.2 21H5q-.825 0-1.413-.587Q3 19.825 3 19V5.8L1.4 4.2l1.4-1.4 18.4 18.4ZM6 17l3-4 2.25 3 .825-1.1L5 7.825V19h11.175l-2-2Zm7.425-6.425ZM10.6 13.4Z";
 impl Svg {
     fn path(self) -> &'static str {
         match self {
@@ -73,6 +78,8 @@ impl Svg {
             Svg::Raw => RAW_PATH,
             Svg::History => crate::shapes::HISTORY.4,
             Svg::Next => NEXT_PATH,
+            Svg::ImageVisible => IMAGE_VISIBLE,
+            Svg::ImageInvisible => IMAGE_INVISIBLE,
         }
     }
 }
@@ -415,7 +422,7 @@ fn commands(path: &str) -> Vec<(char, Vec<f32>)> {
         let takes = match c.to_ascii_uppercase() {
             'H' | 'V' => 1,
             'C' => 6,
-            'S' => 4,
+            'S' | 'Q' => 4,
             'A' => 7,
             _ => 2,
         };
@@ -429,6 +436,17 @@ fn commands(path: &str) -> Vec<(char, Vec<f32>)> {
         }
     }
     out
+}
+
+#[test]
+fn embed_icons_have_a_frame_and_a_slash_only_when_hidden() {
+    let d = Draw::new(&[]).unwrap();
+    for icon in [Svg::ImageVisible, Svg::ImageInvisible] {
+        let shape = d.outline(icon.path()).unwrap();
+        let at = |x, y| unsafe { shape.FillContainsPoint(Vector2 { X: x, Y: y }, None, 0.1).unwrap().as_bool() };
+        assert!(at(4., 10.) && at(15., 4.) && !at(11., 8.));
+        assert_eq!(at(11., 12.4), icon == Svg::ImageInvisible);
+    }
 }
 
 /// A decoded picture: size, and premultiplied BGRA.
@@ -678,6 +696,10 @@ impl Draw {
                         at[1] = n[0] + if rel { at[1] } else { 0. };
                         s.AddLine(v(at))
                     }
+                    'Q' => {
+                        at = p(2);
+                        s.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: v(p(0)), point2: v(at) })
+                    }
                     'C' | 'S' => {
                         let (a, b, end) =
                             if n.len() == 6 { (p(0), p(2), p(4)) } else { (last.map_or(at, |l: [f32; 2]| [2. * at[0] - l[0], 2. * at[1] - l[1]]), p(0), p(2)) };
@@ -775,6 +797,7 @@ impl Draw {
         unsafe {
             let light = self.light();
             let ink = if light { [0.16, 0.16, 0.19] } else { [0.94, 0.94, 0.95] };
+            let danger = [0.941, 0.278, 0.278];
             let brush = |c: [f32; 3], a: f32| rt.CreateSolidColorBrush(&col(c, a), None);
             let (blurple, link) = ([0.345, 0.396, 0.949], if light { [0., 0.4, 0.85] } else { [0.48, 0.66, 1.] });
             rt.PushAxisAlignedClip(&rect(l.x, l.y, l.w, l.view), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -839,7 +862,7 @@ impl Draw {
                                     Ink::Muted => brush(ink, 0.7 * fade)?,
                                     Ink::Hovered => brush(ink, if on { 0.7 } else { 0. })?,
                                     Ink::Link => brush(link, fade)?,
-                                    Ink::Danger => brush([0.941, 0.278, 0.278], 1.)?,
+                                    Ink::Danger => brush(danger, 1.)?,
                                 },
                             );
                             for r in hidden {
@@ -900,6 +923,7 @@ impl Draw {
                             put(t, x + 41., y + (i.h - size(t).1) / 2., &brush(ink, 0.95)?)
                         }
                     }
+                    Shape::Svg(g @ Svg::ImageInvisible) => self.glyph(rt, g, x, y, i.w, &brush(danger, fade)?)?,
                     Shape::Svg(g) => self.glyph(rt, g, x, y, i.w, &brush(ink, fade * if on { 1. } else { 0.6 })?)?,
                     Shape::Round(g) => {
                         let r = i.w / 2.;
