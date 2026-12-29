@@ -39,6 +39,7 @@ struct Click {
     when: Instant,
     backspace: bool,
     modifier: bool,
+    right: bool,
     down: bool,
 }
 
@@ -54,6 +55,7 @@ extern "system" fn on_event(_: HWINEVENTHOOK, e: u32, h: HWND, obj: i32, _: i32,
                     when: Instant::now(),
                     backspace: at.2,
                     modifier: unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 || GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 },
+                    right: unsafe { GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 },
                     down: e == EVENT_SYSTEM_CAPTURESTART,
                 });
             }
@@ -232,6 +234,15 @@ impl Tree {
     }
     fn menu(&self) -> Option<RECT> {
         unsafe { self.root.FindFirst(TreeScope_Descendants, &self.of(UIA_MenuControlTypeId)?).ok()?.CurrentBoundingRectangle().ok() }
+    }
+    /// Once a menu is open only the ids matter. Don't fetch every label and rectangle again.
+    fn menu_ids(&self) -> Option<Vec<String>> {
+        unsafe {
+            let c = self.uia.CreateCacheRequest().ok()?;
+            c.AddProperty(UIA_AutomationIdPropertyId).ok()?;
+            let all = self.root.FindAllBuildCache(TreeScope_Descendants, &self.uia.CreateTrueCondition().ok()?, &c).ok()?;
+            Some((0..all.Length().ok()?).filter_map(|i| Some(all.GetElement(i).ok()?.CachedAutomationId().ok()?.to_string())).collect())
+        }
     }
     /// The text field of the chat on screen or one of its messages, the largest thing around that which starts right under the channel's
     /// header, and the channel, if a message says which.
@@ -414,48 +425,58 @@ fn under_header(r: RECT, window: RECT, dpi: i32) -> bool {
 /// Discord's open context menu, and what it was opened on.
 #[derive(Default)]
 struct Menus {
-    /// The screen as it was before a menu.
     before: Vec<Node>,
-    shown: Option<RECT>,
     at: (i32, i32),
+    shown: Option<RECT>,
+    /// Discord can expose a menu's bounds before its entries.
+    sent: bool,
 }
 impl Menus {
-    fn remember(&mut self, app: &App, t: &Tree) {
-        let Some(n) = t.nodes().filter(|n| !n.iter().any(|n| n.kind == Role::Menu)) else { return };
+    /// A new click can reopen a menu at exactly the same place, without a frame in between.
+    fn press(&mut self, at: POINT, right: bool) -> bool {
+        if !right && self.shown.is_some_and(|r| at.x >= r.left && at.x < r.right && at.y >= r.top && at.y < r.bottom) {
+            return false;
+        }
+        self.at = (at.x, at.y);
+        self.shown = None;
+        self.sent = false;
+        true
+    }
+    fn remember(&mut self, app: &App, n: Vec<Node>) -> bool {
+        // A tree in transition may already have lost its rows.
+        if n.is_empty() || n.iter().any(|n| n.kind == Role::Menu || n.id.starts_with("cm") && n.id.contains("-root-")) {
+            return false;
+        }
         if let Some((ch, _)) = n.iter().find_map(|n| n.id.strip_prefix("chat-messages-")?.split_once('-')) {
             app.note_open(ch)
         }
         self.before = n;
+        true
     }
-    fn check(&mut self, app: &App, t: &Tree) {
-        let now = t.menu();
-        if now == self.shown {
-            return;
+    fn update(&mut self, app: &App, now: Option<RECT>, retry: bool, read: impl FnOnce() -> Option<Vec<String>>) -> Option<Show> {
+        if now == self.shown && (now.is_none() || self.sent || !retry) {
+            return None;
         }
-        let was = std::mem::replace(&mut self.shown, now);
-        let more = || {
-            let open = t.nodes()?;
-            let of = tools::menu_of(open.iter().map(|n| n.id.as_str()))?;
+        self.shown = now;
+        let more = |at| {
+            let open = read()?;
+            let ids = || open.iter().map(String::as_str);
+            let of = tools::menu_of(ids())?;
             let target = {
                 let st = app.st();
-                tools::exact(open.iter().map(|n| n.id.as_str()), of, &st).or_else(|| tools::target(of, &self.before, self.at, &st))?
+                tools::menu_target(&open, of, &self.before, self.at, &st)?
             };
             let mut entries = tools::entries(app, &target);
-            tools::only(&mut entries, of, open.iter().map(|n| n.id.as_str()), &app.st());
-            (!entries.is_empty()).then(|| pop::Menu {
-                at: now.unwrap_or_default(),
-                icons: matches!(of, tools::Of::Message | tools::Of::Header),
-                target,
-                entries,
-            })
+            tools::only(&mut entries, of, ids(), &app.st());
+            (!entries.is_empty()).then_some(pop::Menu { at, icons: matches!(of, tools::Of::Message | tools::Of::Header), target, entries })
         };
-        match now.and_then(|_| more()) {
-            Some(m) => pop::send(app, Show::Menu(m)),
-            None => {
-                if was.is_some() {
-                    pop::send(app, Show::NoMenu)
-                }
-            }
+        let menu = now.and_then(more);
+        let was = std::mem::replace(&mut self.sent, menu.is_some());
+        menu.map(Show::Menu).or_else(|| was.then_some(Show::NoMenu))
+    }
+    fn check(&mut self, app: &App, t: &Tree, retry: bool) {
+        if let Some(show) = self.update(app, t.menu(), retry, || t.menu_ids()) {
+            pop::send(app, show)
         }
     }
 }
@@ -727,7 +748,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
         let tree = || uia.ElementFromHandle(hwnd).ok().map(|root| Tree { hwnd, uia: uia.clone(), root });
         let sandbox = std::env::var_os("CUTECORD_SANDBOX").is_some();
         let (mut shown, mut until) = (None::<(usize, RECT)>, Instant::now());
-        let (mut last, mut down) = (None::<Click>, POINT::default());
+        let (mut last, mut down, mut context) = (None::<Click>, POINT::default(), false);
         let mut menus = Menus::default();
         // Discord's settings are open, on whichever page, and when to look at them next.
         let (mut settings, mut next) = (false, Instant::now());
@@ -736,6 +757,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
         loop {
             let busy = shown.is_some() || menus.shown.is_some() || Instant::now() < until;
             let front = sandbox || GetForegroundWindow() == hwnd;
+            let mut checked = false;
             match rx.recv_timeout(Duration::from_millis(if busy {
                 40
             } else if front {
@@ -745,18 +767,24 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
             })) {
                 Ok(c) if c.down => {
                     until = Instant::now() + Duration::from_millis(900);
-                    down = c.at;
-                    match menus.shown {
-                        // Next to an open menu closes it. In it, it depends on the entry.
-                        Some(r) if !(c.at.x >= r.left && c.at.x < r.right && c.at.y >= r.top && c.at.y < r.bottom) => {
-                            pop::send(app, Show::NoMenu);
-                            menus.shown = None
+                    (down, context) = (c.at, c.right || menus.shown.is_some());
+                    let was = menus.sent;
+                    if menus.press(c.at, c.right) {
+                        if was {
+                            pop::send(app, Show::NoMenu)
                         }
-                        Some(_) => {}
-                        None => {
-                            menus.at = (c.at.x, c.at.y);
-                            if let Some(t) = tree() {
-                                menus.remember(app, &t)
+                        if let Some(nodes) = tree().and_then(|t| t.nodes()) {
+                            // Sometimes the first tree after the press is already the menu.
+                            if let Some(n) = nodes.iter().find(|n| n.kind == Role::Menu) {
+                                let [left, top, right, bottom] = n.r;
+                                if !was && right > left && bottom > top {
+                                    let at = RECT { left, top, right, bottom };
+                                    if let Some(show) = menus.update(app, Some(at), true, || Some(nodes.into_iter().map(|n| n.id).collect())) {
+                                        pop::send(app, show)
+                                    }
+                                }
+                            } else {
+                                menus.remember(app, nodes);
                             }
                         }
                     }
@@ -765,6 +793,13 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 Ok(c) => {
                     until = Instant::now() + Duration::from_millis(900);
                     let Some(t) = tree() else { continue };
+                    // Give the context menu priority over edited marks, double clicks and settings.
+                    menus.check(app, &t, true);
+                    if context || c.right || menus.shown.is_some() {
+                        last = None;
+                        continue;
+                    }
+                    checked = true;
                     // As in Vencord, a click on "(edited)" shows what a message said before. With a menu open there's nothing but that in the tree.
                     if app.s().plugins.message_logger
                         && shown.is_none()
@@ -820,12 +855,9 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                         let p = crate::win::cursor();
                         if (p.0, p.1) != mouse {
                             (mouse, moved) = ((p.0, p.1), true)
-                        } else if std::mem::take(&mut moved) {
-                            if let Some(t) = tree() {
-                                menus.remember(app, &t);
-                                if let Some((ch, id, on)) = tools::pointed(&menus.before, mouse) {
-                                    app.rest_on(ch, id, on)
-                                }
+                        } else if std::mem::take(&mut moved) && tree().and_then(|t| t.nodes()).is_some_and(|n| menus.remember(app, n)) {
+                            if let Some((ch, id, on)) = tools::pointed(&menus.before, mouse) {
+                                app.rest_on(ch, id, on)
                             }
                         }
                     }
@@ -833,10 +865,20 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
             if front {
-                app.check_tooltip();
+                if menus.shown.is_none() {
+                    app.check_tooltip()
+                }
                 // Ctrl+, opens the settings too.
                 if GetAsyncKeyState(VK_OEM_COMMA.0 as i32) < 0 && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 {
                     until = Instant::now() + Duration::from_millis(900)
+                }
+            }
+            // The arrow keys and a slow PC open a page long after the last click.
+            let busy = shown.is_some() || menus.shown.is_some() || Instant::now() < until || settings && Instant::now() > next;
+            let t = (busy && !IsIconic(hwnd).as_bool()).then(tree).flatten();
+            if !checked {
+                if let Some(t) = &t {
+                    menus.check(app, t, Instant::now() < until)
                 }
             }
             join.check(app, hwnd, tree);
@@ -844,15 +886,10 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 timer.check(app, tree, shown.is_some() || menus.shown.is_some());
                 locked.check(app, hwnd, tree, shown.is_some(), Instant::now() < until)
             }
-            // The arrow keys and a slow PC open a page long after the last click.
-            if !(shown.is_some() || menus.shown.is_some() || Instant::now() < until || settings && Instant::now() > next) {
+            if !busy || menus.shown.is_some() {
                 continue;
             }
             next = Instant::now() + Duration::from_millis(250);
-            let t = if IsIconic(hwnd).as_bool() { None } else { tree() };
-            if let Some(t) = &t {
-                menus.check(app, t)
-            }
             let now = t.and_then(|t| {
                 let title = t.by_id("settings-page-title");
                 settings = title.is_some();
@@ -882,6 +919,43 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn reopening_a_deleted_message_menu_does_not_need_a_new_rectangle() {
+        use crate::tools::{Do, Target};
+        use serde_json::json;
+        let mut s = crate::settings::Settings::default();
+        s.plugins.keep_current_channel = false;
+        s.plugins.view_raw = false;
+        let app = App::new(s).unwrap();
+        let mut menus = Menus::default();
+        let node = |id: &str, y| Node { kind: Role::Other, id: id.into(), name: String::new(), r: [0, y, 600, y + 50] };
+        let at = Some(RECT { left: 100, top: 20, right: 300, bottom: 240 });
+        let open = || Some(vec!["cm3-root-copy-text".into(), "cm3-root-copy-link".into()]);
+        {
+            let mut st = app.st();
+            st.red = true;
+            for id in ["7", "8"] {
+                st.cache_message(&json!({ "id": id, "channel_id": "5", "author": { "id": "2" } }));
+                st.deleted.insert(id.into(), 1);
+            }
+        }
+        assert!(menus.remember(&app, vec![node("chat-messages-5-7", 0), node("chat-messages-5-8", 50)]));
+        // A failed tree read and a menu with no items yet both used to suppress all later attempts.
+        for i in 0..16 {
+            let (id, y) = if i % 4 < 2 { ("7", 20) } else { ("8", 70) };
+            assert!(menus.press(POINT { x: 100, y }, true));
+            assert!(menus.update(&app, at, true, || None).is_none());
+            assert!(menus.update(&app, at, true, || Some(vec![])).is_none());
+            assert!(!menus.remember(&app, vec![node("cm3-root-copy-text", 0)]));
+            let Some(Show::Menu(m)) = menus.update(&app, at, true, open) else { panic!("missing entries on click {i}") };
+            assert_eq!(m.target, Target::Message { channel: "5".into(), id: id.into() });
+            assert_eq!(m.entries, [Do::Edit, Do::Highlight, Do::Forget]);
+            assert!(!menus.press(POINT { x: 110, y: 50 }, false));
+            assert!(menus.update(&app, at, true, || panic!("already shown")).is_none());
+        }
+        assert!(matches!(menus.update(&app, None, false, || panic!()), Some(Show::NoMenu)));
+        assert!(menus.update(&app, None, false, || panic!()).is_none());
+    }
     #[test]
     fn pressed_keys_become_text() {
         unsafe {

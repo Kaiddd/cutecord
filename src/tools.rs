@@ -118,7 +118,9 @@ pub fn menu_of<'a>(ids: impl IntoIterator<Item = &'a str>) -> Option<Of> {
                     }
                     // What stays in the menu of a deleted picture.
                     "copy-link" => {
-                        channel = channel.or(Some(Of::Message));
+                        if channel != Some(Of::Channel) {
+                            channel = Some(Of::Message)
+                        }
                         None
                     }
                     "copy-role-id" | "view-as-role" => Some(Of::Role),
@@ -140,12 +142,22 @@ const COPY_ID: &str = "devmode-copy-id-";
 pub fn exact<'a>(ids: impl IntoIterator<Item = &'a str>, of: Of, st: &State) -> Option<Target> {
     let id = ids.into_iter().find_map(|i| i.split_once(COPY_ID)).map(|(_, i)| i.to_string())?;
     match of {
+        Of::Message if st.messages.contains_key(&id) => Some(Target::Message { channel: st.messages[&id].msg.s("channel_id")?.into(), id }),
         Of::User | Of::Profile if st.users.contains_key(&id) => Some(if of == Of::User { Target::User(id) } else { Target::Profile(id) }),
         Of::Guild if st.guilds.contains_key(&id) => Some(Target::Guild(id)),
         Of::Channel if channel(st, &id).is_some() => Some(Target::Channel(id)),
         Of::Role => st.guilds.iter().find(|(_, g)| g.roles.contains_key(&id)).map(|(g, _)| Target::Role { guild: g.clone(), id: id.clone() }),
         _ => None,
     }
+}
+
+/// A menu that identifies its message must never fall back to an older row under the mouse.
+pub fn menu_target(ids: &[String], of: Of, before: &[Node], at: (i32, i32), st: &State) -> Option<Target> {
+    let exact = exact(ids.iter().map(String::as_str), of, st);
+    if of == Of::Message && ids.iter().any(|i| i.contains(COPY_ID)) {
+        return exact;
+    }
+    exact.or_else(|| target(of, before, at, st))
 }
 
 /// One element of Discord's accessibility tree.
@@ -221,7 +233,11 @@ pub fn target(of: Of, nodes: &[Node], (x, y): (i32, i32), st: &State) -> Option<
     let row = || nodes.iter().filter(|n| n.kind == Role::Row && n.has(x, y)).min_by_key(|n| n.area());
     match (of, msg) {
         (Of::Message, Some((_, (channel, id)))) => Some(Target::Message { channel: channel.into(), id: id.into() }),
-        (Of::Message, None) => None,
+        (Of::Message, None) => {
+            // Some rows expose just their text while the rest of the tree is being built.
+            let id = nodes.iter().filter(|n| n.has(x, y)).find_map(|n| n.id.strip_prefix("message-content-"))?;
+            Some(Target::Message { channel: st.messages.get(id)?.msg.s("channel_id")?.into(), id: id.into() })
+        }
         (Of::User, Some((n, (_, id)))) => {
             let m = &st.messages.get(id)?.msg;
             let author = m["author"].s("id")?;
@@ -367,7 +383,7 @@ pub fn most(s: &crate::settings::Settings) -> usize {
 
 /// The entries for something, empty when none apply.
 pub fn entries(app: &App, t: &Target) -> Vec<Do> {
-    let can_message = app.can_message();
+    let can_message = matches!(t, Target::Member(..)) && app.can_message();
     let (s, st) = (app.s(), app.st());
     let p = &s.plugins;
     let list = match t {
@@ -898,6 +914,10 @@ mod tests {
         assert_eq!(menu_of(["cm3-root-mark-channel-read", "cm3-root-user-profile"]), Some(Of::User));
         assert_eq!(menu_of(["rail-home", "cm1-root-premium-subscribe"]), Some(Of::Header));
         assert_eq!(menu_of(["cm3-root-copy-link", "cm3-root-copy-id"]), Some(Of::Message));
+        for ids in [["cm3-root-devmode-copy-id-77", "cm3-root-copy-link"], ["cm3-root-copy-link", "cm3-root-devmode-copy-id-77"]] {
+            assert_eq!(menu_of(ids), Some(Of::Message));
+            assert_eq!(exact(ids, Of::Message, &state()), Some(Target::Message { channel: "5".into(), id: "77".into() }));
+        }
         assert_eq!(menu_of(["cm3-root-something", "rail-home"]), None);
         assert_eq!(menu_of(["cm3-root-devmode-copy-id-1", "cm3-root-user-profile"]), Some(Of::User));
         for l in [&["cm3-root-duplicate-role", "cm3-root-view-as-role"][..], &["cm3-root-devmode-copy-id-1"]] {
@@ -960,6 +980,8 @@ mod tests {
             (Some(Target::User("2".into())), Some(Target::User("2".into())), Some(Target::User("3".into())))
         );
         assert_eq!(target(Of::Message, &chat, (200, 90), &st), None);
+        assert_eq!(menu_target(&["cm3-root-devmode-copy-id-99".into()], Of::Message, &chat, (200, 40), &st), None);
+        assert_eq!(target(Of::Message, &chat[4..], (200, 40), &st), target(Of::Message, &chat, (200, 40), &st));
         // The author's names as ShowMeYourName draws them, while somebody else is called like that.
         let mut st = state();
         st.note_shown("Boss", "2");

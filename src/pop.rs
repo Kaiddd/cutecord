@@ -308,9 +308,8 @@ pub fn close_all() {
         close(k)
     }
 }
-/// Discord's window moved: a menu goes away like Discord's, the rest moves along.
+/// Follow the owner. Only the menu watcher knows whether Discord closed its menu.
 pub fn follow() {
-    close(Kind::Menu);
     POPS.with(|p| {
         for p in p.borrow().iter() {
             unsafe {
@@ -464,7 +463,10 @@ fn present(p: Pop) -> Result<()> {
     Ok(())
 }
 fn drawing(app: &App, owner: HWND) -> Result<Draw> {
-    let mut d = Draw::new(&app.fonts.read().unwrap())?;
+    let mut d = match crate::page::with(|p| p.another()) {
+        Some(d) => d,
+        None => Draw::new(&app.fonts.read().unwrap())?,
+    };
     d.scale = unsafe { GetDpiForWindow(owner) } as f32 / 96.;
     Ok(d)
 }

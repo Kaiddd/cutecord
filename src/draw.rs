@@ -513,6 +513,18 @@ impl Draw {
             })
         }
     }
+    /// Another window on the same UI thread can reuse the fonts. Bitmaps belong to their own target.
+    pub fn another(&self) -> Self {
+        Self {
+            d2: self.d2.clone(),
+            dw: self.dw.clone(),
+            fonts: self.fonts.clone(),
+            scale: 1.,
+            bg: [0.125, 0.125, 0.141],
+            shapes: Default::default(),
+            pictures: Default::default(),
+        }
+    }
     pub fn set_pictures(&self, p: Vec<Picture>) {
         *self.pictures.borrow_mut() = p.into_iter().map(|p| (p, None)).collect()
     }
