@@ -4,7 +4,7 @@
 //! servers are found by the name they're shown under. If that isn't certain, nothing is added.
 use crate::{
     app::App,
-    draw::Picture,
+    draw::{Picture, Svg},
     pop::{Block, Dialog, Press, Show},
     settings::Settings,
     state::*,
@@ -39,26 +39,26 @@ pub enum Do {
 }
 
 impl Do {
-    /// Icon and name. Only message menus have icons in Discord.
-    pub fn label(self) -> (&'static str, &'static str) {
+    /// Icon and name. Only message and server header menus have icons.
+    pub fn label(self) -> (Option<Svg>, &'static str) {
         match self {
-            Do::Raw => ("\u{E943}", "View Raw"),
-            Do::CopyFile => ("\u{E8C8}", "Copy File Contents"),
-            Do::SaveVoice => ("\u{E896}", "Download Voice Message"),
-            Do::Edit => ("\u{E70F}", "Edit Locally"),
-            Do::Highlight => ("\u{E7B3}", "Toggle Deleted Highlight"),
-            Do::History => ("\u{E8BC}", "Message Edit History"),
-            Do::Forget => ("\u{E81C}", "Clear Message History"),
-            Do::ForgetAll => ("\u{E81C}", "Clear Message Log"),
-            Do::CopyUrl => ("\u{E71B}", "Copy User URL"),
-            Do::Avatar => ("\u{E91B}", "View Avatar"),
-            Do::ServerAvatar => ("\u{E91B}", "View Server Avatar"),
-            Do::Decoration => ("\u{E91B}", "View Avatar Decoration"),
-            Do::Banner => ("\u{E91B}", "View Banner"),
-            Do::ServerInfo => ("\u{E946}", "Server Info"),
-            Do::Profile => ("\u{E77B}", "Profile"),
-            Do::Message => ("\u{E8BD}", "Message"),
-            Do::CopyId => ("\u{E8C8}", "Copy User ID"),
+            Do::Raw => (Some(Svg::Raw), "View Raw"),
+            Do::CopyFile => (Some(Svg::Copy), "Copy File Contents"),
+            Do::SaveVoice => (Some(Svg::Download), "Download Voice Message"),
+            Do::Edit => (Some(Svg::Pencil), "Edit Locally"),
+            Do::Highlight => (Some(Svg::Eye), "Toggle Deleted Highlight"),
+            Do::History => (Some(Svg::History), "Message Edit History"),
+            Do::Forget => (Some(Svg::History), "Clear Message History"),
+            Do::ForgetAll => (None, "Clear Message Log"),
+            Do::CopyUrl => (None, "Copy User URL"),
+            Do::Avatar => (None, "View Avatar"),
+            Do::ServerAvatar => (None, "View Server Avatar"),
+            Do::Decoration => (None, "View Avatar Decoration"),
+            Do::Banner => (None, "View Banner"),
+            Do::ServerInfo => (Some(Svg::Info), "Server Info"),
+            Do::Profile => (None, "Profile"),
+            Do::Message => (None, "Message"),
+            Do::CopyId => (None, "Copy User ID"),
         }
     }
 }

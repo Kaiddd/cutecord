@@ -46,6 +46,10 @@ pub enum Svg {
     Raw,
     History,
     Next,
+    Eye,
+    Pencil,
+    Copy,
+    Download,
 }
 const COG_PATH: &str = "M10.56 1.1c-.46.05-.7.53-.64.98.18 1.16-.19 2.2-.98 2.53-.8.33-1.79-.15-2.49-1.1-.27-.36-.78-.52-1.14-.24-.77.59-1.45 1.27-2.04 2.04-.28.36-.12.87.24 1.14.96.7 1.43 1.7 1.1 2.49-.33.8-1.37 1.16-2.53.98-.45-.07-.93.18-.99.64a11.1 11.1 0 0 0 0 2.88c.06.46.54.7.99.64 1.16-.18 2.2.19 2.53.98.33.8-.14 1.79-1.1 2.49-.36.27-.52.78-.24 1.14.59.77 1.27 1.45 2.04 2.04.36.28.87.12 1.14-.24.7-.95 1.7-1.43 2.49-1.1.8.33 1.16 1.37.98 2.53-.07.45.18.93.64.99a11.1 11.1 0 0 0 2.88 0c.46-.06.7-.54.64-.99-.18-1.16.19-2.2.98-2.53.8-.33 1.79.14 2.49 1.1.27.36.78.52 1.14.24.77-.59 1.45-1.27 2.04-2.04.28-.36.12-.87-.24-1.14-.96-.7-1.43-1.7-1.1-2.49.33-.8 1.37-1.16 2.53-.98.45.07.93-.18.99-.64a11.1 11.1 0 0 0 0-2.88c-.06-.46-.54-.7-.99-.64-1.16.18-2.2-.19-2.53-.98-.33-.8.14-1.79 1.1-2.49.36-.27.52-.78.24-1.14a11.07 11.07 0 0 0-2.04-2.04c-.36-.28-.87-.12-1.14.24-.7.96-1.7 1.43-2.49 1.1-.8-.33-1.16-1.37-.98-2.53.07-.45-.18-.93-.64-.99a11.1 11.1 0 0 0-2.88 0ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z";
 const NEXT_PATH: &str = "M9.3 5.3a1 1 0 0 0 0 1.4l5.29 5.3-5.3 5.3a1 1 0 1 0 1.42 1.4l6-6a1 1 0 0 0 0-1.4l-6-6a1 1 0 0 0-1.42 0Z";
@@ -58,6 +62,10 @@ const WEBSITE_PATH: &str = "M12 2C6.486 2 2 6.486 2 12s4.486 10 10 10 10-4.486 1
 const RESTART_PATH: &str = "M4 12a8 8 0 0 1 14.93-4H15a1 1 0 1 0 0 2h6a1 1 0 0 0 1-1V3a1 1 0 1 0-2 0v3a9.98 9.98 0 0 0-18 6 10 10 0 0 0 16.29 7.78 1 1 0 0 0-1.26-1.56A8 8 0 0 1 4 12Z";
 const FOLDER_PATH: &str = "M2 5a3 3 0 0 1 3-3h3.93a2 2 0 0 1 1.66.9L12 5h7a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V5Z";
 const LOG_PATH: &str = "M3.11 8H6v10.82c0 .86.37 1.68 1 2.27.46.43 1.02.71 1.63.84A1 1 0 0 0 9 22h10a4 4 0 0 0 4-4v-1a2 2 0 0 0-2-2h-1V5a3 3 0 0 0-3-3H4.67c-.87 0-1.7.32-2.34.9-.63.6-1 1.42-1 2.28 0 .71.3 1.35.52 1.75a5.35 5.35 0 0 0 .48.7l.01.01h.01L3.11 7l-.76.65a1 1 0 0 0 .76.35Zm1.56-4c-.38 0-.72.14-.97.37-.24.23-.37.52-.37.81a1.69 1.69 0 0 0 .3.82H6v-.83c0-.29-.13-.58-.37-.8C5.4 4.14 5.04 4 4.67 4Zm5 13a3.58 3.58 0 0 1 0 3H19a2 2 0 0 0 2-2v-1H9.66ZM3.86 6.35ZM11 8a1 1 0 1 0 0 2h5a1 1 0 1 0 0-2h-5Zm-1 5a1 1 0 0 1 1-1h5a1 1 0 1 1 0 2h-5a1 1 0 0 1-1-1Z";
+const EYE_PATH: &str = "M22.89 11.7c.07.2.07.4 0 .6C22.27 13.9 19.1 21 12 21c-7.11 0-10.27-7.11-10.89-8.7a.83.83 0 0 1 0-.6C1.73 10.1 4.9 3 12 3c7.11 0 10.27 7.11 10.89 8.7Zm-4.5-3.62A15.11 15.11 0 0 1 20.85 12c-.38.88-1.18 2.47-2.46 3.92C16.87 17.62 14.8 19 12 19c-2.8 0-4.87-1.38-6.39-3.08A15.11 15.11 0 0 1 3.15 12c.38-.88 1.18-2.47 2.46-3.92C7.13 6.38 9.2 5 12 5c2.8 0 4.87 1.38 6.39 3.08ZM15.56 11.77c.2-.1.44.02.44.23a4 4 0 1 1-4-4c.21 0 .33.25.23.44a2.5 2.5 0 0 0 3.32 3.32Z";
+const PENCIL_PATH: &str = "m13.96 5.46 4.58 4.58a1 1 0 0 0 1.42 0l1.38-1.38a2 2 0 0 0 0-2.82l-3.18-3.18a2 2 0 0 0-2.82 0l-1.38 1.38a1 1 0 0 0 0 1.42ZM2.11 20.16l.73-4.22a3 3 0 0 1 .83-1.61l7.87-7.87a1 1 0 0 1 1.42 0l4.58 4.58a1 1 0 0 1 0 1.42l-7.87 7.87a3 3 0 0 1-1.6.83l-4.23.73a1.5 1.5 0 0 1-1.73-1.73Z";
+const COPY_PATH: &str = "M3 16a1 1 0 0 1-1-1v-5a8 8 0 0 1 8-8h5a1 1 0 0 1 1 1v.5a.5.5 0 0 1-.5.5H10a6 6 0 0 0-6 6v5.5a.5.5 0 0 1-.5.5H3Z M6 18a4 4 0 0 0 4 4h8a4 4 0 0 0 4-4v-4h-3a5 5 0 0 1-5-5V6h-4a4 4 0 0 0-4 4v8Z M21.73 12a3 3 0 0 0-.6-.88l-4.25-4.24a3 3 0 0 0-.88-.61V9a3 3 0 0 0 3 3h2.73Z";
+const DOWNLOAD_PATH: &str = "M12 2a1 1 0 0 1 1 1v10.59l3.3-3.3a1 1 0 1 1 1.4 1.42l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.42l3.3 3.3V3a1 1 0 0 1 1-1ZM3 20a1 1 0 1 0 0 2h18a1 1 0 1 0 0-2H3Z";
 impl Svg {
     fn path(self) -> &'static str {
         match self {
@@ -73,6 +81,10 @@ impl Svg {
             Svg::Raw => RAW_PATH,
             Svg::History => crate::shapes::HISTORY.4,
             Svg::Next => NEXT_PATH,
+            Svg::Eye => EYE_PATH,
+            Svg::Pencil => PENCIL_PATH,
+            Svg::Copy => COPY_PATH,
+            Svg::Download => DOWNLOAD_PATH,
         }
     }
 }
@@ -168,6 +180,7 @@ pub enum Shape {
     Pill(Svg),
     New,
     Svg(Svg),
+    DangerIcon(Svg),
     Round(Svg),
     /// Something to slide along `n` steps, at step `.1`. / Where a dragged rule goes.
     Slider(usize, usize),
@@ -754,13 +767,35 @@ impl Draw {
             y,
             w,
             b,
-        )
+        )?;
+        // The clock hands, separate from the arrow in Discord's icon.
+        if i == Svg::History {
+            self.svg(rt, "M9.75 8a1.25 1.25 0 0 1 2.5 0v3.75H16a1.25 1.25 0 0 1 0 2.5h-5A1.25 1.25 0 0 1 9.75 13Z", (0., 24.), x, y, w, b)?
+        }
+        Ok(())
     }
 
     /// The lines of a message being edited.
     pub fn lines(&self, e: &Edit, w: f32) -> Result<(IDWriteTextLayout, f32)> {
         let (t, _, h) = self.text(&e.text(), 16., 400, w, 0)?;
         Ok((t, h))
+    }
+
+    /// Render a layer to pixels without a window or a screen capture.
+    #[cfg(test)]
+    pub fn snapshot(&self, l: &Layer) -> Result<Picture> {
+        unsafe {
+            let (w, h) = (l.w as u32, l.view as u32);
+            let bmp = imaging()?.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
+            let rt = self.d2.CreateWicBitmapRenderTarget(&bmp, &D2D1_RENDER_TARGET_PROPERTIES { dpiX: 96., dpiY: 96., ..Default::default() })?;
+            rt.BeginDraw();
+            rt.Clear(Some(&col(self.bg, 1.)));
+            self.layer(&rt, l, None, None)?;
+            rt.EndDraw(None, None)?;
+            let mut px = vec![0; (w * h * 4) as usize];
+            bmp.CopyPixels(std::ptr::null(), w * 4, &mut px)?;
+            Ok(Picture { w, h, px })
+        }
     }
 
     pub fn light(&self) -> bool {
@@ -787,6 +822,7 @@ impl Draw {
         unsafe {
             let light = self.light();
             let ink = if light { [0.16, 0.16, 0.19] } else { [0.94, 0.94, 0.95] };
+            let danger = [0.941, 0.278, 0.278];
             let brush = |c: [f32; 3], a: f32| rt.CreateSolidColorBrush(&col(c, a), None);
             let (blurple, link) = ([0.345, 0.396, 0.949], if light { [0., 0.4, 0.85] } else { [0.48, 0.66, 1.] });
             rt.PushAxisAlignedClip(&rect(l.x, l.y, l.w, l.view), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -851,7 +887,7 @@ impl Draw {
                                     Ink::Muted => brush(ink, 0.7 * fade)?,
                                     Ink::Hovered => brush(ink, if on { 0.7 } else { 0. })?,
                                     Ink::Link => brush(link, fade)?,
-                                    Ink::Danger => brush([0.941, 0.278, 0.278], 1.)?,
+                                    Ink::Danger => brush(danger, 1.)?,
                                 },
                             );
                             for r in hidden {
@@ -912,6 +948,7 @@ impl Draw {
                             put(t, x + 41., y + (i.h - size(t).1) / 2., &brush(ink, 0.95)?)
                         }
                     }
+                    Shape::DangerIcon(g) => self.glyph(rt, g, x, y, i.w, &brush(danger, fade)?)?,
                     Shape::Svg(g) => self.glyph(rt, g, x, y, i.w, &brush(ink, fade * if on { 1. } else { 0.6 })?)?,
                     Shape::Round(g) => {
                         let r = i.w / 2.;

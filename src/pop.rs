@@ -514,6 +514,27 @@ fn menu_colour(owner: HWND, at: (i32, i32)) -> [f32; 3] {
     })
 }
 
+fn menu_items(d: &Draw, m: &Menu, w: f32) -> Result<Vec<Item>> {
+    let row = row(m.icons);
+    let mut items = vec![item(Shape::Line, None, None, EDGE, 8., w - 2. * EDGE, 1.)];
+    for (n, &e) in m.entries.iter().enumerate() {
+        let y = GAP + n as f32 * row;
+        items.push(item(Shape::Entry(false), Some(Act::Tool(e)), None, EDGE, y, w - 2. * EDGE, row));
+        let icon = e.label().0.filter(|_| m.icons);
+        let left = if icon.is_some() { 45. } else { 17. };
+        let (name, width) = (tools::name(e, &m.target), w - left - EDGE);
+        // Keep the same row and click area even on a narrow menu.
+        let label = d.text(name, 14., 500, width, 0)?;
+        let (t, _, th) = if label.2 > row { d.text(name, 12., 500, width, 2)? } else { label };
+        let red = tools::danger(e);
+        items.push(item(Shape::Text(if red { Ink::Danger } else { Ink::Text }), None, Some(t), left, y + (row - th) / 2., width, th));
+        if let Some(i) = icon {
+            items.push(item(if red { Shape::DangerIcon(i) } else { Shape::Svg(i) }, None, None, 18., y + (row - 18.) / 2., 18., 18.))
+        }
+    }
+    Ok(items)
+}
+
 fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
     let mut d = drawing(app, owner)?;
     let (row, k) = (row(m.icons), d.scale);
@@ -529,25 +550,7 @@ fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
     let r = place(m.at, (h * k).round() as i32, (EDGE * k).round() as i32, room);
     let probe = (m.at.left + (4. * k) as i32, (m.at.top + m.at.bottom) / 2);
     d.bg = menu_colour(owner, probe);
-    let mut items = vec![];
-    items.push(item(Shape::Line, None, None, EDGE, 8., w - 2. * EDGE, 1.));
-    for (n, e) in m.entries.iter().enumerate() {
-        let y = GAP + n as f32 * row;
-        items.push(item(Shape::Entry(false), Some(Act::Tool(*e)), None, EDGE, y, w - 2. * EDGE, row));
-        let left = if m.icons { 45. } else { 17. };
-        let (t, _, th) = d.text(tools::name(*e, &m.target), 14., 500, w - left - EDGE, 1)?;
-        let red = tools::danger(*e);
-        items.push(item(Shape::Text(if red { Ink::Danger } else { Ink::Text }), None, Some(t), left, y + (row - th) / 2., w - left - EDGE, th));
-        if m.icons && red {
-            let (t, tw, th) = d.text(e.label().0, -17., 400, 24., 1)?;
-            items.push(item(Shape::Text(Ink::Danger), None, Some(t), 27. - tw / 2., y + (row - th) / 2., tw, th))
-        } else if m.icons {
-            let (t, ..) = d.text(e.label().0, -17., 400, 24., 1)?;
-            let mut i = item(Shape::Icon, None, Some(t), 15., y + (row - 24.) / 2., 24., 24.);
-            i.dim = true;
-            items.push(i)
-        }
-    }
+    let items = menu_items(&d, &m, w)?;
     let mut p = open(app, owner, Kind::Menu, r, d)?;
     p.body = Layer { items, height: h, scroll: 0., x: 0., y: 0., w, view: h };
     (p.target, p.probe) = (Some(m.target), probe);
@@ -1740,6 +1743,39 @@ mod tests {
         let (room, r) = (RECT { left: 0, top: 0, right: 1000, bottom: 800 }, |top, bottom| RECT { left: 100, top, right: 300, bottom });
         assert_eq!(place(r(100, 300), 60, 9, room), RECT { left: 100, top: 291, right: 300, bottom: 351 });
         assert_eq!(place(r(10, 795), 60, 9, room), RECT { left: 299, top: 735, right: 499, bottom: 795 });
+    }
+    #[test]
+    fn menu_icons_and_labels() {
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+        let entries = vec![Do::Edit, Do::Highlight, Do::Forget, Do::History, Do::CopyFile, Do::SaveVoice, Do::Raw, Do::ServerInfo];
+        let m = Menu { at: RECT::default(), target: Target::Message { channel: "1".into(), id: "2".into() }, icons: true, entries };
+        let mut fonts = vec![];
+        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
+            fonts = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect();
+        }
+        for (w, d) in [(158., Draw::new(&[]).unwrap()), (158., Draw::new(&fonts).unwrap()), (196., Draw::new(&fonts).unwrap())] {
+            let items = menu_items(&d, &m, w).unwrap();
+            let h = EDGE + GAP + row(true) * m.entries.len() as f32;
+            let layer = Layer { items, w, height: h, view: h, ..Default::default() };
+            let pic = d.snapshot(&layer).unwrap();
+            if let Some(out) = std::env::var_os("CUTECORD_TEST_SHOTS") {
+                std::fs::write(std::path::Path::new(&out).join(format!("menu_{w}x{h}.bgra")), &pic.px).unwrap()
+            }
+            let mut icons = std::collections::HashSet::new();
+            for (n, &e) in m.entries.iter().enumerate() {
+                let y = GAP as usize + n * row(true) as usize + 9;
+                let icon: Vec<_> = pic.px.chunks_exact(w as usize * 4).skip(y).take(18).flat_map(|line| line[18 * 4..36 * 4].chunks_exact(4)).collect();
+                assert!(icon.iter().filter(|p| p[2] > 110).count() > 20, "{e:?}");
+                assert_eq!(icon.iter().any(|p| p[2] > 180 && p[1] < 100), tools::danger(e));
+                assert!(icons.insert(icon), "duplicate icon for {e:?}");
+            }
+            for label in layer.items.iter().filter(|i| i.layout.is_some()) {
+                assert!(label.h <= row(true));
+                let (mut lines, mut count) = ([DWRITE_LINE_METRICS::default(); 2], 0);
+                unsafe { label.layout.as_ref().unwrap().GetLineMetrics(Some(&mut lines), &mut count).unwrap() }
+                assert!(count > 0 && lines[..count as usize].iter().all(|l| !l.isTrimmed.as_bool()));
+            }
+        }
     }
     /// ServerInfo's dialog, off-screen: tabs fill once they're opened, and pictures open over it.
     #[test]
