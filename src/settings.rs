@@ -52,6 +52,7 @@ plugins! {
     no_reply_mention "NoReplyMention" ["Chat", "Notifications"] true "Disables reply pings by default";
     no_track "NoTrack" [] true restart "Disable Discord's tracking (analytics/'science'), metrics and Sentry crash reporting";
     no_unblock_to_jump "NoUnblockToJump" ["Utility"] true restart "Allows you to jump to messages of blocked or ignored users and likely spammers without unblocking them";
+    override_forum_defaults "OverrideForumDefaults" ["Servers", "Organisation", "Customisation"] false "Allows you to override default forum layout/sort order. you can still change it on a per-channel basis";
     permission_free_will "PermissionFreeWill" ["Servers", "Roles"] true restart "Disables the client-side restrictions for channel permission management.";
     phoenix_access "PhoenixAccess" ["Client"] true restart "Opens the native client on accounts outside its rollout. Changes nothing if yours is in it.";
     platform_indicators "PlatformIndicators" ["Appearance"] true "Adds platform indicators (Desktop, Mobile, Web...) to users";
@@ -173,6 +174,8 @@ pub const OPTIONS: &[Opt] = &[
     opt("logger_ignore_servers", "message_logger", "Ignore Guilds", Kind::Ids, "Comma-separated list of guild IDs to ignore"),
     opt("disable_analytics", "no_track", "Disable Analytics", Kind::Switch, "Block Discord's tracking analytics"),
     opt("allow_badge_tracking", "no_track", "Allow Badge Tracking", Kind::Switch, "Still send the events needed for badges to track your progress (eg: hours played, hours streamed)"),
+    opt("default_layout", "override_forum_defaults", "Default Layout", Kind::Choice(&[("1", "List"), ("2", "Gallery")]), "Which layout to use as default"),
+    opt("default_sort_order", "override_forum_defaults", "Default Sort Order", Kind::Choice(&[("0", "Recently Active"), ("1", "Date Posted")]), "Which sort order to use as default"),
     opt("free_will_lockout", "permission_free_will", "Lockout", Kind::Switch, "Bypass the permission lockout prevention (\"Pretty sure you don't want to do this\")"),
     opt("free_will_onboarding", "permission_free_will", "Onboarding", Kind::Switch, "Bypass the onboarding requirements (\"Making this change will make your server incompatible [...]\")"),
     opt("platform_in_list", "platform_indicators", "List", Kind::Switch, "Show indicators in the member list"),
@@ -260,6 +263,8 @@ pub struct Settings {
     pub names_in_replies: bool,
     pub timer_format: String,
     pub timer_in_card: bool,
+    pub default_layout: u32,
+    pub default_sort_order: u32,
     pub channel_filter: String,
     pub show_mode: String,
     pub platform_in_list: bool,
@@ -407,6 +412,8 @@ impl Default for Settings {
             inline_edits: true,
             logger_ignore_bots: true,
             logger_ignore_self: false,
+            default_layout: 1,
+            default_sort_order: 0,
             channel_filter: "all".into(),
             show_mode: "lock".into(),
             platform_in_list: true,

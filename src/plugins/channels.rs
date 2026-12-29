@@ -1,4 +1,4 @@
-//! ShowHiddenChannels, MemberCount, TypingIndicator, ShowHiddenThings.
+//! ShowHiddenChannels, MemberCount, TypingIndicator, ShowHiddenThings, OverrideForumDefaults.
 use crate::{
     cave::{self, Icon, Typing},
     settings::Settings,
@@ -117,9 +117,72 @@ pub fn categories(of: &[String], s: &Settings, st: &mut State) -> Vec<Value> {
     l.iter().filter_map(|c| channel_event(c, s, st)).collect()
 }
 
+/// OverrideForumDefaults: only change the local defaults. Discord keeps per-channel choices separately.
+pub fn forum_defaults(s: &Settings) -> Option<(u64, u64)> {
+    s.plugins.override_forum_defaults.then_some((if s.default_layout == 2 { 2 } else { 1 }, u64::from(s.default_sort_order == 1)))
+}
+
+pub fn forum(c: &mut Value, s: &Settings) {
+    let Some((layout, sort)) = forum_defaults(s) else { return };
+    if !matches!(c["type"].as_u64(), Some(15 | 16)) || c.s("id").is_none_or(str::is_empty) || obfuscated(c) {
+        return;
+    }
+    if c["type"] == 15 {
+        c["default_forum_layout"] = layout.into()
+    }
+    c["default_sort_order"] = sort.into();
+}
+
+/// When only changes are passed through, use just the channels in them, never an older copy.
+pub fn forum_changes(g: &mut Value, s: &Settings, st: &mut State) {
+    if g["data_mode"] == "partial" || g["unavailable"] == true {
+        if let Some(x) = g.s("id").and_then(|i| st.guilds.get_mut(i)) {
+            x.channels_current = false
+        }
+    }
+    if !s.plugins.override_forum_defaults || g["unavailable"] == true {
+        return;
+    }
+    for path in ["/channels", "/partial_updates/channels"] {
+        if let Some(l) = g.pointer_mut(path).and_then(Value::as_array_mut) {
+            for c in l {
+                forum(c, s)
+            }
+        }
+    }
+}
+
+/// Only when a setting changes, tell the client the new defaults or put back the originals.
+pub fn recheck_forums(s: &Settings, st: &mut State) -> Vec<Value> {
+    let by = forum_defaults(s);
+    if st.forums_by == by {
+        return vec![];
+    }
+    let was = std::mem::replace(&mut st.forums_by, by);
+    let mut out = vec![];
+    for (gid, g) in &st.guilds {
+        if !g.channels_current {
+            continue;
+        }
+        for (id, c) in &g.channels {
+            if !matches!(c["type"].as_u64(), Some(15 | 16)) || st.hidden.contains(id) || obfuscated(c) {
+                continue;
+            }
+            if c["type"] == 16 && was.map(|x| x.1) == by.map(|x| x.1) {
+                continue;
+            }
+            let mut c = c.clone();
+            forum(&mut c, s);
+            out.push(update(c, gid));
+        }
+    }
+    out
+}
+
 /// A channel as the client should see it.
 pub fn view(ch: &Value, guild_id: &str, s: &Settings, st: &mut State) -> Value {
     let mut c = ch.clone();
+    forum(&mut c, s);
     let id = c.s("id").unwrap_or("").to_string();
     let Some(g) = st.guilds.get(guild_id) else { return c };
     let hidden = is_hidden(&c, guild_id, g, &st.me);
@@ -447,19 +510,20 @@ pub fn page(channel: &str, s: &Settings, st: &State, day: impl Fn(u64) -> String
                 lasting(60 * c["default_auto_archive_duration"].as_u64().unwrap_or(4320)),
             ))
         }
-        if kind == 15 {
-            f.push((
-                "Default layout",
-                match n("default_forum_layout") {
-                    1 => "List",
-                    2 => "Gallery",
-                    _ => "Not set",
-                }
-                .into(),
-            ))
-        }
         if forum {
-            f.push(("Default sort order", if n("default_sort_order") == 1 { "Creation date" } else { "Latest activity" }.into()))
+            let (layout, sort) = forum_defaults(s).unwrap_or((n("default_forum_layout"), n("default_sort_order")));
+            if kind == 15 {
+                f.push((
+                    "Default layout",
+                    match layout {
+                        1 => "List",
+                        2 => "Gallery",
+                        _ => "Not set",
+                    }
+                    .into(),
+                ))
+            }
+            f.push(("Default sort order", if sort == 1 { "Creation date" } else { "Latest activity" }.into()));
         }
         if voice {
             f.push(("Bitrate", format!("{} kbps", (if kind == 13 { n("bitrate").min(64000) } else { n("bitrate") } + 500) / 1000)));
@@ -554,6 +618,33 @@ pub fn strip_hidden(d: &mut Value, st: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn forum_defaults_only_change_what_the_channel_uses() {
+        let mut s = Settings::default();
+        let apply = |mut c: Value, s: &Settings| {
+            forum(&mut c, s);
+            c
+        };
+        let c = json!({ "id": "7", "type": 15, "default_forum_layout": 2, "default_sort_order": 1, "flags": 16 });
+        assert!(!s.plugins.override_forum_defaults && apply(c.clone(), &s) == c);
+        s.plugins.override_forum_defaults = true;
+        assert_eq!(apply(c, &s), json!({ "id": "7", "type": 15, "default_forum_layout": 1, "default_sort_order": 0, "flags": 16 }));
+        s.set_text("default_layout", "2");
+        s.set_text("default_sort_order", "1");
+        let media = json!({ "id": "8", "type": 16, "default_forum_layout": 0, "default_sort_order": null });
+        assert_eq!(apply(media, &s), json!({ "id": "8", "type": 16, "default_forum_layout": 0, "default_sort_order": 1 }));
+        for v in [json!({ "id": "7", "type": 15, "flags": OBFUSCATED }), json!({ "id": "8", "type": 11 }), json!({ "id": "9" }), json!({ "type": 15 })] {
+            assert_eq!(apply(v.clone(), &s), v)
+        }
+        let mut st = State::default();
+        let raw = json!({ "id": "7", "type": 15 });
+        st.note_guild(&json!({ "id": "9", "channels": [raw] }));
+        st.hidden.insert("7".into());
+        let details = page("7", &s, &st, |_| String::new()).unwrap().details;
+        assert!(details.contains(&("Default layout", "Gallery".into())) && details.contains(&("Default sort order", "Creation date".into())));
+        assert_eq!(st.guilds["9"].channels["7"], raw);
+    }
+
     #[test]
     fn online_members() {
         let mut st = State { me: "1".into(), ..Default::default() };

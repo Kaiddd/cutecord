@@ -33,6 +33,7 @@ pub fn of(plugin: &str) -> &'static [&'static str] {
         "no_reply_mention" => &["DustyAngel47", "rae", "pylix", "outfoxxed"],
         "no_track" => &["Cynosphere", ME, "Nuckyz", "arrow", "Cramber"],
         "no_unblock_to_jump" => &["rini"],
+        "override_forum_defaults" => &["Inbestigator"],
         "platform_indicators" => &["kemo", "sunnie", "Nuckyz", ME],
         "role_color_everywhere" => &["King Fish", "lewisakura", "AutumnVN", "Kyuuhachi", "jamesbt365"],
         "server_info" => &[ME, "Nuckyz"],
@@ -172,7 +173,7 @@ mod tests {
     #[test]
     fn authors_with_and_without_accounts() {
         let all: std::collections::BTreeSet<_> = PLUGINS.iter().flat_map(|p| of(p.id).iter().copied()).collect();
-        let names = ["HypedDomi", "adryd", "rini"];
+        let names = ["HypedDomi", "Inbestigator", "adryd", "rini"];
         assert_eq!(all.iter().copied().filter(|a| id(a).is_none()).collect::<Vec<_>>(), names);
         let ids: std::collections::BTreeSet<_> = all.iter().filter_map(|a| id(a)).collect();
         assert_eq!(ids.len() + names.len(), all.len());
