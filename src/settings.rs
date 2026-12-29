@@ -65,6 +65,7 @@ plugins! {
     text_replace "TextReplace" ["Chat", "Customisation", "Utility"] true "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server";
     typing_indicator "TypingIndicator" ["Notifications", "Appearance", "Servers"] true "Adds an indicator if someone is typing on a channel.";
     unindent "Unindent" ["Chat", "Utility"] false "Trims leading indentation from codeblocks";
+    unsuppress_embeds "UnsuppressEmbeds" ["Chat", "Utility"] false "Allows you to unsuppress embeds in messages";
     user_voice_show "UserVoiceShow" ["Voice", "Appearance", "Friends"] true "Shows an indicator when a user is in a Voice Channel";
     valid_reply "ValidReply" ["Chat", "Utility"] true "Fixes \"Message could not be loaded\" upon hovering over the reply";
     valid_user "ValidUser" ["Chat", "Utility"] true "Fix mentions for unknown users showing up as '@unknown-user' (hover over a mention to fix it)";

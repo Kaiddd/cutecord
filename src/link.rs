@@ -201,6 +201,8 @@ struct Out {
     watched: BTreeMap<usize, Arc<Request>>,
     /// Where the API is, from Discord's own requests.
     api: String,
+    /// Cleared before cancelling pending work on an account switch.
+    account: Option<u64>,
 }
 
 /// The connection to one running Discord.
@@ -415,6 +417,7 @@ impl Link {
     /// Discord logs in: what was meant for the session before is void, and so is what it was still to ask.
     pub fn logs_in(&self) {
         let mut out = self.out.lock().unwrap();
+        out.account = None;
         out.backlog.clear();
         let Some([taken]) = self.words::<1>(offset_of!(Room, wants_taken)) else { return };
         for n in taken..out.wants {
@@ -427,9 +430,10 @@ impl Link {
         }
     }
     /// The session runs. `new`: it's another one, maybe with another account.
-    pub fn runs(&self, new: bool) {
+    pub fn runs(&self, new: bool, account: Option<u64>) {
         if new {
             let mut out = self.out.lock().unwrap();
+            out.account = account;
             out.epoch += 1;
             let _ = self.write(offset_of!(Room, epoch), &[out.epoch]);
         }
@@ -476,10 +480,14 @@ impl Link {
     }
     /// Has Discord's client make a request, like one of its own. One with a body (JSON) needs a new message of the client's
     /// in this session, to be like that one.
-    pub async fn fetch(&self, method: &str, path: &str, body: &str) -> Option<(u16, Value)> {
+    pub async fn fetch(&self, method: &str, path: &str, body: &str, account: Option<u64>) -> Option<(u16, Value)> {
         let m = METHODS.iter().position(|m| *m == method)?;
         let (rx, id, entry) = {
             let mut out = self.out.lock().unwrap();
+            // Check under the same lock as logs_in, including time spent waiting our turn.
+            if account.is_some() && out.account != account {
+                return None;
+            }
             let [taken] = self.words::<1>(offset_of!(Room, wants_taken))?;
             if out.api.is_empty() || out.wants - taken >= FEW {
                 return None;
@@ -735,7 +743,7 @@ mod tests {
         fn incoming(self: &Arc<Self>, t: &[u8]) -> Option<String> {
             let t = String::from_utf8_lossy(t);
             if t.contains("READY") {
-                self.link.get().unwrap().runs(true)
+                self.link.get().unwrap().runs(true, Some(5))
             }
             t.contains("longer").then(|| t.replace("longer", &"x".repeat(100_000)))
         }
@@ -919,7 +927,7 @@ mod tests {
 
         // Requests before there's a session go through and aren't copied.
         assert_eq!(client.run(client.request(1, "https://discord.com/api/v9/users/@me", None)).await, Some((200, r#"{"from":"discord"}"#.into())));
-        assert!(link.fetch("DELETE", "/early", "").await.is_none());
+        assert!(link.fetch("DELETE", "/early", "", None).await.is_none());
 
         // Nothing is added before the session runs, or while Discord doesn't read.
         let mut noop = Cx::from_waker(Waker::noop());
@@ -1037,14 +1045,15 @@ mod tests {
         let task = tokio::spawn(async move {
             tokio::select! { _ = s2.notified() => {} _ = std::future::poll_fn(|cx| { assert_eq!(round(cx, 0)[0], -2isize as usize); Poll::<()>::Pending }) => {} }
         });
-        assert_eq!(link.fetch("GET", "/users/5", "").await, Some((200, serde_json::json!({ "from": "discord" }))));
-        assert_eq!(link.fetch("DELETE", "/channels/1/messages/lost", "").await.unwrap().0, 404);
-        assert!(link.fetch("GET", "/broken", "").await.is_none());
+        assert_eq!(link.fetch("GET", "/users/5", "", None).await, Some((200, serde_json::json!({ "from": "discord" }))));
+        assert_eq!(link.fetch("DELETE", "/channels/1/messages/lost", "", None).await.unwrap().0, 404);
+        assert!(link.fetch("GET", "/broken", "", None).await.is_none());
         // One with a body is like the message from before, but has neither that one's body nor its address.
         LIKE.lock().unwrap().clear();
-        assert_eq!(link.fetch("POST", "/channels/1/attachments", r#"{"files":[]}"#).await.unwrap().0, 200);
-        assert_eq!(link.fetch("GET", "/users/7", "").await.unwrap().0, 200);
-        assert_eq!(*LIKE.lock().unwrap(), [2, 1]);
+        assert_eq!(link.fetch("POST", "/channels/1/attachments", r#"{"files":[]}"#, None).await.unwrap().0, 200);
+        assert_eq!(link.fetch("PATCH", "/channels/1/messages/2", r#"{"flags":4}"#, Some(5)).await.unwrap().0, 200);
+        assert_eq!(link.fetch("GET", "/users/7", "", None).await.unwrap().0, 200);
+        assert_eq!(*LIKE.lock().unwrap(), [2, 2, 1]);
         let made: Vec<_> = std::mem::take(&mut *MADE.lock().unwrap()).into_iter().map(|m| (m.0, m.1, m.2)).collect();
         assert_eq!(
             made,
@@ -1053,14 +1062,20 @@ mod tests {
                 (4, "/channels/1/messages/lost", ""),
                 (1, "/broken", ""),
                 (2, "/channels/1/attachments", r#"{"files":[]}"#),
+                (8, "/channels/1/messages/2", r#"{"flags":4}"#),
                 (1, "/users/7", "")
             ]
             .map(|(m, u, b)| (m, api(u), b.to_string()))
         );
         // The next login brings a new copy, and frees the old one.
-        link.runs(true);
+        link.logs_in();
+        let late = || link.fetch("PATCH", "/channels/1/messages/2", r#"{"flags":4}"#, Some(5));
+        assert!(late().await.is_none());
+        link.runs(true, Some(6));
+        assert!(late().await.is_none());
+        assert!(MADE.lock().unwrap().is_empty());
         get("/users/@me").await;
-        assert!(link.fetch("GET", "/users/6", "").await.is_some());
+        assert!(link.fetch("GET", "/users/6", "", None).await.is_some());
         stop.notify_one();
         task.await.unwrap();
 

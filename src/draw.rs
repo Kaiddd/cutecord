@@ -50,6 +50,8 @@ pub enum Svg {
     Pencil,
     Copy,
     Download,
+    ImageVisible,
+    ImageInvisible,
 }
 const COG_PATH: &str = "M10.56 1.1c-.46.05-.7.53-.64.98.18 1.16-.19 2.2-.98 2.53-.8.33-1.79-.15-2.49-1.1-.27-.36-.78-.52-1.14-.24-.77.59-1.45 1.27-2.04 2.04-.28.36-.12.87.24 1.14.96.7 1.43 1.7 1.1 2.49-.33.8-1.37 1.16-2.53.98-.45-.07-.93.18-.99.64a11.1 11.1 0 0 0 0 2.88c.06.46.54.7.99.64 1.16-.18 2.2.19 2.53.98.33.8-.14 1.79-1.1 2.49-.36.27-.52.78-.24 1.14.59.77 1.27 1.45 2.04 2.04.36.28.87.12 1.14-.24.7-.95 1.7-1.43 2.49-1.1.8.33 1.16 1.37.98 2.53-.07.45.18.93.64.99a11.1 11.1 0 0 0 2.88 0c.46-.06.7-.54.64-.99-.18-1.16.19-2.2.98-2.53.8-.33 1.79.14 2.49 1.1.27.36.78.52 1.14.24.77-.59 1.45-1.27 2.04-2.04.28-.36.12-.87-.24-1.14-.96-.7-1.43-1.7-1.1-2.49.33-.8 1.37-1.16 2.53-.98.45.07.93-.18.99-.64a11.1 11.1 0 0 0 0-2.88c-.06-.46-.54-.7-.99-.64-1.16.18-2.2-.19-2.53-.98-.33-.8.14-1.79 1.1-2.49.36-.27.52-.78.24-1.14a11.07 11.07 0 0 0-2.04-2.04c-.36-.28-.87-.12-1.14.24-.7.96-1.7 1.43-2.49 1.1-.8-.33-1.16-1.37-.98-2.53.07-.45-.18-.93-.64-.99a11.1 11.1 0 0 0-2.88 0ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z";
 const NEXT_PATH: &str = "M9.3 5.3a1 1 0 0 0 0 1.4l5.29 5.3-5.3 5.3a1 1 0 1 0 1.42 1.4l6-6a1 1 0 0 0 0-1.4l-6-6a1 1 0 0 0-1.42 0Z";
@@ -66,6 +68,9 @@ const EYE_PATH: &str = "M22.89 11.7c.07.2.07.4 0 .6C22.27 13.9 19.1 21 12 21c-7.
 const PENCIL_PATH: &str = "m13.96 5.46 4.58 4.58a1 1 0 0 0 1.42 0l1.38-1.38a2 2 0 0 0 0-2.82l-3.18-3.18a2 2 0 0 0-2.82 0l-1.38 1.38a1 1 0 0 0 0 1.42ZM2.11 20.16l.73-4.22a3 3 0 0 1 .83-1.61l7.87-7.87a1 1 0 0 1 1.42 0l4.58 4.58a1 1 0 0 1 0 1.42l-7.87 7.87a3 3 0 0 1-1.6.83l-4.23.73a1.5 1.5 0 0 1-1.73-1.73Z";
 const COPY_PATH: &str = "M3 16a1 1 0 0 1-1-1v-5a8 8 0 0 1 8-8h5a1 1 0 0 1 1 1v.5a.5.5 0 0 1-.5.5H10a6 6 0 0 0-6 6v5.5a.5.5 0 0 1-.5.5H3Z M6 18a4 4 0 0 0 4 4h8a4 4 0 0 0 4-4v-4h-3a5 5 0 0 1-5-5V6h-4a4 4 0 0 0-4 4v8Z M21.73 12a3 3 0 0 0-.6-.88l-4.25-4.24a3 3 0 0 0-.88-.61V9a3 3 0 0 0 3 3h2.73Z";
 const DOWNLOAD_PATH: &str = "M12 2a1 1 0 0 1 1 1v10.59l3.3-3.3a1 1 0 1 1 1.4 1.42l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.42l3.3 3.3V3a1 1 0 0 1 1-1ZM3 20a1 1 0 1 0 0 2h18a1 1 0 1 0 0-2H3Z";
+// Vencord's ImageVisible and ImageInvisible.
+const IMAGE_VISIBLE: &str = "M5 21q-.825 0-1.413-.587Q3 19.825 3 19V5q0-.825.587-1.413Q4.175 3 5 3h14q.825 0 1.413.587Q21 4.175 21 5v14q0 .825-.587 1.413Q19.825 21 19 21Zm0-2h14V5H5v14Zm1-2h12l-3.75-5-3 4L9 13Zm-1 2V5v14Z";
+const IMAGE_INVISIBLE: &str = "m21 18.15-2-2V5H7.85l-2-2H19q.825 0 1.413.587Q21 4.175 21 5Zm-1.2 4.45L18.2 21H5q-.825 0-1.413-.587Q3 19.825 3 19V5.8L1.4 4.2l1.4-1.4 18.4 18.4ZM6 17l3-4 2.25 3 .825-1.1L5 7.825V19h11.175l-2-2Zm7.425-6.425ZM10.6 13.4Z";
 impl Svg {
     fn path(self) -> &'static str {
         match self {
@@ -85,6 +90,8 @@ impl Svg {
             Svg::Pencil => PENCIL_PATH,
             Svg::Copy => COPY_PATH,
             Svg::Download => DOWNLOAD_PATH,
+            Svg::ImageVisible => IMAGE_VISIBLE,
+            Svg::ImageInvisible => IMAGE_INVISIBLE,
         }
     }
 }
@@ -428,7 +435,7 @@ fn commands(path: &str) -> Vec<(char, Vec<f32>)> {
         let takes = match c.to_ascii_uppercase() {
             'H' | 'V' => 1,
             'C' => 6,
-            'S' => 4,
+            'S' | 'Q' => 4,
             'A' => 7,
             _ => 2,
         };
@@ -442,6 +449,17 @@ fn commands(path: &str) -> Vec<(char, Vec<f32>)> {
         }
     }
     out
+}
+
+#[test]
+fn embed_icons_have_a_frame_and_a_slash_only_when_hidden() {
+    let d = Draw::new(&[]).unwrap();
+    for icon in [Svg::ImageVisible, Svg::ImageInvisible] {
+        let shape = d.outline(icon.path()).unwrap();
+        let at = |x, y| unsafe { shape.FillContainsPoint(Vector2 { X: x, Y: y }, None, 0.1).unwrap().as_bool() };
+        assert!(at(4., 10.) && at(15., 4.) && !at(11., 8.));
+        assert_eq!(at(11., 12.4), icon == Svg::ImageInvisible);
+    }
 }
 
 /// A decoded picture: size, and premultiplied BGRA.
@@ -702,6 +720,10 @@ impl Draw {
                     'V' => {
                         at[1] = n[0] + if rel { at[1] } else { 0. };
                         s.AddLine(v(at))
+                    }
+                    'Q' => {
+                        at = p(2);
+                        s.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: v(p(0)), point2: v(at) })
                     }
                     'C' | 'S' => {
                         let (a, b, end) =

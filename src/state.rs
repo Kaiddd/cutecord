@@ -175,6 +175,8 @@ pub struct Sticker {
 
 pub struct Cached {
     pub msg: Value,
+    /// No menu actions after a deletion, even with logging off.
+    pub removed: bool,
 }
 
 #[derive(Default)]
@@ -484,7 +486,18 @@ impl State {
         if self.deleted.contains_key(id) {
             return;
         }
-        if self.messages.insert(id.into(), Cached { msg: m.clone() }).is_none() {
+        if let Some(c) = self.messages.get_mut(id) {
+            // An update with text and an author can still leave out the flags or previews.
+            let mut old = std::mem::replace(&mut c.msg, m.clone());
+            for k in ["flags", "embeds", "message_snapshots"] {
+                if c.msg.get(k).is_none() {
+                    if let Some(v) = old.get_mut(k) {
+                        c.msg[k] = v.take()
+                    }
+                }
+            }
+        } else {
+            self.messages.insert(id.into(), Cached { msg: m.clone(), removed: false });
             self.order.push_back(id.into());
             while self.order.len() > MAX_MESSAGES {
                 let Some(old) = self.order.pop_front() else { break };

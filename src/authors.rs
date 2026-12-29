@@ -42,6 +42,7 @@ pub fn of(plugin: &str) -> &'static [&'static str] {
         "sort_friend_requests" => &["Megumin"],
         "text_replace" => &["AutumnVN", "TheKodeToad"],
         "typing_indicator" => &["Nuckyz", "fawn", "Sqaaakoi"],
+        "unsuppress_embeds" => &["rad", "HypedDomi"],
         "user_voice_show" => &["Nuckyz", "LordElias"],
         "valid_reply" => &["newwares"],
         "valid_user" => &[ME, "Dolfies"],
@@ -59,7 +60,7 @@ pub fn of(plugin: &str) -> &'static [&'static str] {
 pub fn only(author: &str) -> &'static [&'static str] {
     PLUGINS.iter().find_map(|p| of(p.id).iter().position(|a| *a == author).map(|n| &of(p.id)[n..=n])).unwrap_or(&[])
 }
-/// Whose account that is. Two of them have none in the sources.
+/// Whose account that is. Some are credited by name only.
 pub fn id(author: &str) -> Option<u64> {
     Some(match author {
         ME => 1492642701320126504,
@@ -169,11 +170,12 @@ pub fn vencord(author: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
-    fn everybody_has_an_account() {
-        let all: std::collections::BTreeSet<_> = PLUGINS.iter().flat_map(|p| of(p.id)).collect();
-        assert_eq!(all.iter().filter(|a| id(a).is_none()).collect::<Vec<_>>(), [&&"adryd", &&"rini"]);
+    fn authors_with_and_without_accounts() {
+        let all: std::collections::BTreeSet<_> = PLUGINS.iter().flat_map(|p| of(p.id).iter().copied()).collect();
+        let names = ["HypedDomi", "adryd", "rini"];
+        assert_eq!(all.iter().copied().filter(|a| id(a).is_none()).collect::<Vec<_>>(), names);
         let ids: std::collections::BTreeSet<_> = all.iter().filter_map(|a| id(a)).collect();
-        assert_eq!(ids.len() + 2, all.len());
+        assert_eq!(ids.len() + names.len(), all.len());
     }
     #[test]
     fn links_come_from_the_profile() {

@@ -224,6 +224,8 @@ struct Pop {
     popout: bool,
     /// That was closed by the click that isn't over yet.
     pressed: bool,
+    /// Changing a message needs both the press and the release on its entry.
+    down: Option<Act>,
     /// The menu for somebody in ServerInfo's dialog, inside this window, and who that is.
     menu: Option<(Layer, Target)>,
 }
@@ -432,6 +434,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
             lock: None,
             popout: false,
             pressed: false,
+            down: None,
             menu: None,
         })
     }
@@ -1450,7 +1453,10 @@ impl Pop {
                     self.point_at(h);
                 }
             }
-            WM_MOUSELEAVE => self.point_at(None),
+            WM_MOUSELEAVE => {
+                self.down = None;
+                self.point_at(None)
+            }
             WM_RBUTTONUP if self.kind == Kind::Dialog => {
                 self.menu = None;
                 self.menu = match self.hit(x, y) {
@@ -1498,6 +1504,10 @@ impl Pop {
                 return Some(After::Handled);
             }
             WM_LBUTTONUP if std::mem::take(&mut self.pressed) => return Some(After::Handled),
+            WM_LBUTTONDOWN if self.kind == Kind::Menu => {
+                self.down = self.hit(x, y);
+                return Some(After::Handled);
+            }
             WM_LBUTTONDOWN => {
                 if l.thumb().is_some() && x > l.x + l.w - 16. && x <= l.x + l.w && y >= l.y && y <= l.y + l.view {
                     self.drag = Some((y, l.scroll));
@@ -1531,7 +1541,9 @@ impl Pop {
                     return Some(After::Handled);
                 }
                 let whole = self.body.view + self.foot.view;
+                let down = self.down.take();
                 return Some(match self.hit(x, y) {
+                    hit @ Some(Act::Tool(Do::Embeds { .. })) if down != hit => After::Handled,
                     Some(Act::Tool(d)) if self.menu.is_some() => {
                         let t = self.menu.take()?.1;
                         let Target::Member(_, id) = &t else { return None };
@@ -1747,7 +1759,18 @@ mod tests {
     #[test]
     fn menu_icons_and_labels() {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
-        let entries = vec![Do::Edit, Do::Highlight, Do::Forget, Do::History, Do::CopyFile, Do::SaveVoice, Do::Raw, Do::ServerInfo];
+        let entries = vec![
+            Do::Edit,
+            Do::Highlight,
+            Do::Forget,
+            Do::History,
+            Do::CopyFile,
+            Do::SaveVoice,
+            Do::Raw,
+            Do::Embeds { suppress: true, account: 1 },
+            Do::Embeds { suppress: false, account: 1 },
+            Do::ServerInfo,
+        ];
         let m = Menu { at: RECT::default(), target: Target::Message { channel: "1".into(), id: "2".into() }, icons: true, entries };
         let mut fonts = vec![];
         if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
