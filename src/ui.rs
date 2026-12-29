@@ -52,6 +52,9 @@ pub fn start(app: Arc<App>, pid: u32) {
     });
 }
 
+/// A message for one of cutecord's windows. Pressed keys only become typed text with the first of these.
+fn pass(m: &MSG) { unsafe { let _ = TranslateMessage(m); DispatchMessageW(m); } }
+
 /// One Discord window, from appearing to closing.
 fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
     page::create(app.clone(), hwnd)?;
@@ -87,7 +90,7 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                 clicks::RAW if m.hwnd.is_invalid() => rawbar::pressed(app, m.wParam.0 as u64, m.lParam.0 == 1),
                 HIDE if m.hwnd.is_invalid() => { page::with(|p| p.hide()); }
                 WM_TIMER if m.hwnd.is_invalid() => if !IsWindow(Some(hwnd)).as_bool() || app.pid.load(Ordering::Relaxed) != pid { break },
-                _ => { DispatchMessageW(&m); }
+                _ => pass(&m),
             }
         }
         for h in hooks { let _ = UnhookWinEvent(h); }
@@ -507,6 +510,18 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pressed_keys_become_text() {
+        unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None).unwrap();
+            PostMessageW(Some(h), WM_KEYDOWN, WPARAM(b'7' as usize), LPARAM(0x0008_0001)).unwrap();
+            let mut m = MSG::default();
+            let mut got = vec![];
+            while PeekMessageW(&mut m, Some(h), 0, 0, PM_REMOVE).as_bool() { got.push(m.message); pass(&m) }
+            assert!(got.starts_with(&[WM_KEYDOWN, WM_CHAR]), "{got:?}");
+            DestroyWindow(h).unwrap();
+        }
+    }
     #[test]
     fn a_header_says_which_channel_is_open() {
         let n = |name: &str, r| Node { kind: Role::Text, id: String::new(), name: name.into(), r };
