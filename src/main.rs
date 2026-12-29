@@ -42,6 +42,7 @@ mod shown;
 mod sidebar;
 mod since;
 mod sized;
+mod spotify;
 mod state;
 mod tools;
 mod ui;
@@ -254,6 +255,13 @@ fn singles(pe: &scan::Pe, s: &settings::Settings) -> (Vec<scan::Patch>, Report) 
         add("fake_nitro", &|| pe.stream_patches().map(|[all, _]| all))
     }
     add("disable_call_idle", &|| pe.call_idle_patch());
+    add("spotify_crack", &|| if safe::allowed() { spotify::listen_along(pe) } else { bail!(safe::WHY) });
+    if s.no_spotify_auto_pause {
+        add("spotify_crack", &|| if safe::allowed() { spotify::auto_pause(pe) } else { bail!(safe::WHY) })
+    }
+    if s.keep_spotify_activity_on_idle {
+        add("spotify_crack", &|| if safe::allowed() { spotify::keep_activity(pe) } else { bail!(safe::WHY) })
+    }
     add("no_unblock_to_jump", &|| pe.unblock_to_jump_patch());
     add("no_f1", &|| pe.f1_patch());
     add("permission_free_will", &|| pe.permission_patches(s.free_will_lockout, s.free_will_onboarding));
@@ -778,8 +786,10 @@ fn main() {
                     show_hidden_things: true,
                     color_sighted: true,
                     no_onboarding_delay: true,
+                    spotify_crack: true,
                     ..Default::default()
                 },
+                keep_spotify_activity_on_idle: true,
                 ..Default::default()
             };
             let pe = scan::Pe::open(&e)?;
@@ -887,8 +897,10 @@ mod tests {
         for p in settings::PLUGINS {
             s.plugins.set(p.id, true);
         }
+        s.keep_spotify_activity_on_idle = true;
         let (patches, section, room, cave, link, phones, report) = patches(&scan::Pe::open(&exe).unwrap(), &s, false).unwrap();
         assert!(report.iter().all(|r| r.1.is_ok()));
+        assert!(report.iter().any(|(name, n)| name == "SpotifyCrack" && *n == Ok(9)));
         let pe = scan::Pe::open(&exe).unwrap();
         let (base, to) = (pe.base, pe.base + 0x3000_0000);
         let mut all: Vec<(usize, usize, &str)> = patches.iter().map(|p| (p.rva, p.old.len(), "patches")).collect();

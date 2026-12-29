@@ -31,7 +31,7 @@ target\release\cutecord.exe install
 
 ## Plugins
 
-AnonymiseFileNames, CallTimer, ClearURLs, ColorSighted, CopyFileContents, CopyUserURLs, DisableCallIdle, DisableHardwareAcceleration, EditMessages, Experiments, FakeNitro, FavoriteEmojiFirst, FixImagesQuality, ForceOwnerCrown, iLoveSpam, KeepCurrentChannel, LoadingQuotes, MemberCount, MessageClickActions, MessageLogger, NoF1, NoOnboardingDelay, NoProfileThemes, NoReplyMention, NoTrack, NoUnblockToJump, OverrideForumDefaults, PermissionFreeWill, PhoenixAccess, PlatformIndicators, RoleColorEverywhere, ServerInfo, ShowHiddenChannels, ShowHiddenThings, ShowMeYourName, SilentTyping, SortFriendRequests, TextReplace, TypingIndicator, Unindent, UnsuppressEmbeds, UserVoiceShow, ValidReply, ValidUser, ViewIcons, ViewRaw, VoiceDownload, VoiceMessages, VolumeBooster, WhoReacted
+AnonymiseFileNames, CallTimer, ClearURLs, ColorSighted, CopyFileContents, CopyUserURLs, DisableCallIdle, DisableHardwareAcceleration, EditMessages, Experiments, FakeNitro, FavoriteEmojiFirst, FixImagesQuality, ForceOwnerCrown, iLoveSpam, KeepCurrentChannel, LoadingQuotes, MemberCount, MessageClickActions, MessageLogger, NoF1, NoOnboardingDelay, NoProfileThemes, NoReplyMention, NoTrack, NoUnblockToJump, OverrideForumDefaults, PermissionFreeWill, PhoenixAccess, PlatformIndicators, RoleColorEverywhere, ServerInfo, ShowHiddenChannels, ShowHiddenThings, ShowMeYourName, SilentTyping, SortFriendRequests, SpotifyCrack, TextReplace, TypingIndicator, Unindent, UnsuppressEmbeds, UserVoiceShow, ValidReply, ValidUser, ViewIcons, ViewRaw, VoiceDownload, VoiceMessages, VolumeBooster, WhoReacted
 
 It's early: some plugins don't look like Vencord's yet, and a Discord update can switch some off until cutecord catches up.
 

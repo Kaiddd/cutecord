@@ -63,6 +63,7 @@ plugins! {
     show_me_your_name "ShowMeYourName" ["Appearance", "Customisation"] restart "Display usernames next to nicks, or no nicks at all";
     silent_typing "SilentTyping" ["Chat", "Privacy"] "Hide that you are typing";
     sort_friend_requests "SortFriendRequests" ["Friends", "Organisation"] "Sorts friend requests by date of receipt";
+    spotify_crack "SpotifyCrack" ["Media", "Utility", "Activity"] restart "Free listen along, no auto-pausing in voice chat, and allows activity to continue playing when idling";
     text_replace "TextReplace" ["Chat", "Customisation", "Utility"] "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server";
     typing_indicator "TypingIndicator" ["Notifications", "Appearance", "Servers"] "Adds an indicator if someone is typing on a channel.";
     unindent "Unindent" ["Chat", "Utility"] "Trims leading indentation from codeblocks";
@@ -151,6 +152,8 @@ pub const OPTIONS: &[Opt] = &[
     opt("fake_nitro_link_text", "fake_nitro", "Hyper Link Text", Kind::Text, "What text the hyperlink should use. {{NAME}} will be replaced with the emoji/sticker name."),
     opt("fake_nitro_no_embed_check", "fake_nitro", "Disable Embed Permission Check", Kind::Switch, "Whether to disable the embed permission check when sending fake emojis and stickers"),
     opt("request_dates", "sort_friend_requests", "Show Dates", Kind::Switch, "Show dates on friend requests"),
+    opt("no_spotify_auto_pause", "spotify_crack", "No Spotify Auto Pause", Kind::Switch, "Disable Spotify auto-pause"),
+    opt("keep_spotify_activity_on_idle", "spotify_crack", "Keep Spotify Activity On Idle", Kind::Switch, "Keep Spotify activity playing when idling"),
     opt("original_images_in_chat", "fix_images_quality", "Original Images In Chat", Kind::Switch, "Also load the original image in Chat. WARNING: Read the caveats above"),
     opt("loading_event_quotes", "loading_quotes", "Replace Events", Kind::Switch, "Should this plugin also apply during events with special event themed quotes? (e.g. Halloween)"),
     opt("loading_preset_quotes", "loading_quotes", "Enable Plugin Preset Quotes", Kind::Switch, "Enable the quotes preset by this plugin"),
@@ -331,6 +334,8 @@ pub struct Settings {
     pub fake_nitro_no_embed_check: bool,
     pub fake_nitro_links: bool,
     pub request_dates: bool,
+    pub no_spotify_auto_pause: bool,
+    pub keep_spotify_activity_on_idle: bool,
     pub fake_nitro_link_text: String,
     pub text_replace: Vec<Rule>,
     /// Off in Vencord, which also has a button on messages. This is the only way to it here.
@@ -449,6 +454,8 @@ impl Default for Settings {
             fake_nitro_stream_quality: true,
             fake_nitro_no_embed_check: false,
             request_dates: false,
+            no_spotify_auto_pause: true,
+            keep_spotify_activity_on_idle: false,
             fake_nitro_links: true,
             fake_nitro_link_text: "{{NAME}}".into(),
             reply_ping_users: vec![],
@@ -594,7 +601,7 @@ impl Settings {
         self.plugins.platform_indicators && self.color_mobile_indicator
     }
     /// Options that only matter when Discord starts, as text, with their plugin. Those of plugins that are off don't count.
-    fn starts(&self) -> [(&'static str, String); 8] {
+    fn starts(&self) -> [(&'static str, String); 9] {
         let p = &self.plugins;
         let t = |x: &dyn std::fmt::Debug| format!("{x:?}");
         [
@@ -603,6 +610,7 @@ impl Settings {
                 t(&p.loading_quotes.then_some((self.loading_event_quotes, self.loading_preset_quotes, self.loading_discord_quotes, &self.loading_quotes))),
             ),
             ("sort_friend_requests", t(&(p.sort_friend_requests && self.request_dates))),
+            ("spotify_crack", t(&p.spotify_crack.then_some((self.no_spotify_auto_pause, self.keep_spotify_activity_on_idle)))),
             ("fake_nitro", t(&p.fake_nitro.then_some(self.fake_nitro_stream_quality))),
             ("message_logger", t(&(p.message_logger.then_some(self.collapse_deleted), self.red_deletes()))),
             ("role_color_everywhere", t(&self.colored_messages())),
