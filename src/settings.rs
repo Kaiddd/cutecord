@@ -20,7 +20,9 @@ macro_rules! plugins {
 
 // Names, descriptions and tags as in Vencord, where the plugin comes from there. `restart`: takes effect when Discord starts.
 plugins! {
+    anonymise_file_names "AnonymiseFileNames" ["Privacy", "Utility"] false "Anonymise uploaded file names";
     call_timer "CallTimer" ["Voice", "Utility"] true "Adds a timer to vcs";
+    clear_urls "ClearURLs" ["Privacy", "Utility"] false "Automatically removes tracking elements from URLs you send";
     color_sighted "ColorSighted" ["Appearance", "Accessibility"] true restart "Removes the colorblind-friendly icons from statuses, just like 2015-2017 Discord";
     copy_file_contents "CopyFileContents" ["Utility"] true restart "Adds a button to text file attachments to copy their contents";
     copy_user_urls "CopyUserURLs" ["Utility", "Friends"] true "Adds a 'Copy User URL' option to the user context menu.";
@@ -32,6 +34,7 @@ plugins! {
     favorite_emoji_first "FavoriteEmojiFirst" ["Emotes", "Customisation"] true restart "Puts your favorite emoji first in the emoji autocomplete.";
     fix_images_quality "FixImagesQuality" ["Media", "Appearance"] true "Improves quality of images by loading them at their original resolution";
     force_owner_crown "ForceOwnerCrown" ["Roles", "Appearance", "Servers"] true restart "Force the owner crown next to usernames even if the server is large.";
+    i_love_spam "iLoveSpam" ["Utility", "Chat"] false "Do not hide messages from 'likely spammers'";
     keep_current_channel "KeepCurrentChannel" ["Utility", "Organisation"] true "Attempt to navigate to the channel you were in before switching accounts or loading Discord.";
     loading_quotes "LoadingQuotes" ["Appearance", "Fun", "Customisation"] true restart "Replace Discords loading quotes";
     member_count "MemberCount" ["Servers", "Utility"] true "Shows the number of online members, total members, and users in voice channels on the server — in the member list and tooltip.";
@@ -39,6 +42,7 @@ plugins! {
     message_logger "MessageLogger" ["Chat", "Utility"] true "Temporarily logs deleted and edited messages.";
     no_f1 "NoF1" ["Utility"] true restart "Disables F1 help bind.";
     no_onboarding_delay "NoOnboardingDelay" ["Utility", "Servers"] true restart "Skips the slow and annoying onboarding delay";
+    no_profile_themes "NoProfileThemes" ["Appearance"] false "Completely removes Nitro profile themes from everyone but yourself";
     no_reply_mention "NoReplyMention" ["Chat", "Notifications"] true "Disables reply pings by default";
     no_track "NoTrack" [] true restart "Disable Discord's tracking (analytics/'science'), metrics and Sentry crash reporting";
     no_unblock_to_jump "NoUnblockToJump" ["Utility"] true restart "Allows you to jump to messages of blocked or ignored users and likely spammers without unblocking them";
@@ -50,9 +54,11 @@ plugins! {
     show_hidden_channels "ShowHiddenChannels" ["Servers", "Utility"] true "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings.";
     show_hidden_things "ShowHiddenThings" ["Servers", "Utility"] true restart "Displays various hidden & moderator-only things regardless of permissions.";
     show_me_your_name "ShowMeYourName" ["Appearance", "Customisation"] true restart "Display usernames next to nicks, or no nicks at all";
+    silent_typing "SilentTyping" ["Chat", "Privacy"] false "Hide that you are typing";
     sort_friend_requests "SortFriendRequests" ["Friends", "Organisation"] true "Sorts friend requests by date of receipt";
     text_replace "TextReplace" ["Chat", "Customisation", "Utility"] true "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server";
     typing_indicator "TypingIndicator" ["Notifications", "Appearance", "Servers"] true "Adds an indicator if someone is typing on a channel.";
+    unindent "Unindent" ["Chat", "Utility"] false "Trims leading indentation from codeblocks";
     user_voice_show "UserVoiceShow" ["Voice", "Appearance", "Friends"] true "Shows an indicator when a user is in a Voice Channel";
     valid_reply "ValidReply" ["Chat", "Utility"] true "Fixes \"Message could not be loaded\" upon hovering over the reply";
     valid_user "ValidUser" ["Chat", "Utility"] true "Fix mentions for unknown users showing up as '@unknown-user' (hover over a mention to fix it)";
@@ -88,6 +94,10 @@ const fn opt(id: &'static str, plugin: &'static str, name: &'static str, kind: K
 const SIZES: Kind = Kind::Choice(&[("16", "16px"), ("32", "32px"), ("48", "48px"), ("56", "56px"), ("64", "64px"), ("96", "96px"), ("128", "128px"), ("160", "160px"), ("256", "256px"), ("512", "512px"), ("1024", "1024px")]);
 
 pub const OPTIONS: &[Opt] = &[
+    opt("anonymise_method", "anonymise_file_names", "Method", Kind::Choice(&[("random", "Random Characters"), ("consistent", "Consistent"), ("timestamp", "Timestamp")]), "Anonymising method"),
+    opt("anonymise_length", "anonymise_file_names", "Randomised Length", Kind::Text, "Random characters length"),
+    opt("anonymise_name", "anonymise_file_names", "Consistent", Kind::Text, "Consistent filename"),
+    opt("silent_typing_except", "silent_typing", "Show Typing In", Kind::Ids, "Comma-separated list of channel IDs to always show typing in"),
     opt("timer_format", "call_timer", "Format", Kind::Choice(&[("stopwatch", "30d 23:00:42"), ("human", "30d 23h 00m 42s")]), "The timer format. This can be any valid moment.js format"),
     opt("timer_in_card", "call_timer", "Show In Hover Card", Kind::Switch, "Show how long a user has been connected when hovering over them in a voice channel"),
     opt("typing_in_current_channel", "typing_indicator", "Include Current Channel", Kind::Switch, "Whether to show the typing indicator for the currently selected channel"),
@@ -215,6 +225,10 @@ pub struct Settings {
     pub typing_by_ignored_users: bool,
     pub typing_by_blocked_users: bool,
     pub original_images_in_chat: bool,
+    pub anonymise_method: String,
+    pub anonymise_length: u32,
+    pub anonymise_name: String,
+    pub silent_typing_except: Vec<String>,
     pub count_in_tooltip: bool,
     pub count_in_list: bool,
     pub voice_activity: bool,
@@ -302,6 +316,7 @@ fn mode<'a, D: serde::Deserializer<'a>>(d: D) -> Result<String, D::Error> {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            anonymise_method: "random".into(), anonymise_length: 7, anonymise_name: "image".into(), silent_typing_except: vec![],
             plugins: Default::default(), favorites: vec![], name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, names_in_replies: false, timer_format: "stopwatch".into(), timer_in_card: true, original_images_in_chat: false, count_in_tooltip: true, count_in_list: true, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, role_messages: false, role_message_saturation: 30, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "text".into(), log_deletes: true, collapse_deleted: false, log_edits: true, log_attachments: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
             channel_filter: "all".into(), show_mode: "lock".into(), platform_in_list: true, platform_in_messages: true, platform_as_badges: true, color_mobile_indicator: true, voice_in_profile: true, voice_in_member_list: true, voice_in_messages: true, typing_mode: "both".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
             logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],

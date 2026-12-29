@@ -245,6 +245,14 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
     let _rt = rt.enter();
     let app = app::App::new(settings::Settings::load())?;
     install::keep(root.clone());
+    // ClearURLs' rules, from where Vencord has them. Discord isn't asked anything.
+    if app.s().plugins.clear_urls && !sandbox {
+        let a = Arc::clone(&app);
+        rt.spawn(async move {
+            let got = async { let r = a.http.get(plugins::small::RULES).timeout(Duration::from_secs(15)).send().await.ok()?; if !r.status().is_success() { return None } plugins::small::rules(&r.text().await.ok()?) }.await;
+            match got { Some(l) => plugins::small::use_rules(l), None => eprintln!("ClearURLs: no new rules, so the built-in ones are used") }
+        });
+    }
     // ShowMeYourName hides usernames in streamer mode.
     let (a, prefs) = (Arc::clone(&app), root.join("phoenix").join("device_prefs.json"));
     std::thread::spawn(move || {

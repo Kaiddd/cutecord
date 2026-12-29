@@ -53,6 +53,7 @@ pub fn message(b: &mut Value, channel: &str, editing: bool, s: &Settings, st: &S
     if s.plugins.text_replace && !editing && channel != RULES_CHANNEL {
         if let Some(c) = b.s("content").filter(|c| !c.is_empty()) { let n = replace(c, &s.text_replace); if !n.trim().is_empty() { b["content"] = n.into() } }
     }
+    super::small::sending(b, s);
     let fake = s.plugins.fake_nitro && s.fake_nitro_emojis && nitro(b, channel, s, st);
     if s.plugins.no_reply_mention && !st.reply_default && !editing && b.get("message_reference").and_then(|r| r.s("message_id")).is_some() && b["message_reference"]["type"].as_u64().unwrap_or(0) == 0 {
         let to = b["message_reference"].s("message_id").and_then(|m| st.messages.get(m)).and_then(|m| m.msg["author"].s("id")).unwrap_or("");

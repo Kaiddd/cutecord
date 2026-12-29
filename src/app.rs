@@ -1,7 +1,7 @@
 //! What the plugins share, and what they do with what passes through Discord: its messages (`dispatch`), what the
 //! client says (`client_frame`), and its requests (`request`, `api_response`). Discord's own code connects and asks;
 //! `link.rs` only shows cutecord what's in it. If anything here can't handle something, it stays as it is.
-use crate::{author, authors::Person, colors, copyfile, favorites, gif, gradient, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, tools::On, plugins::{access, badges, channels, messages, outgoing, people, rewrite}, settings::Settings, since, state::*, volume};
+use crate::{author, authors::Person, colors, copyfile, favorites, gif, gradient, launch, link::{self, Link, Reply}, logged, pace::Pace, pop::{self, Answer, Show}, rawbar, reacted, reply, tools::On, plugins::{access, badges, channels, messages, outgoing, people, rewrite, small}, settings::Settings, since, state::*, volume};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, panic::{catch_unwind, AssertUnwindSafe}, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard, RwLock}, time::{Duration, Instant}};
@@ -682,6 +682,7 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
     // Discord's client doesn't know about channels this account can't see, so nothing about one goes out, whatever it is. Before the
     // login that goes by what was so the last time.
     if app.st().unseen_in(&segs) { return if method == "GET" { said(&json!([])) } else { NOTHING } }
+    if let (true, "POST", ["channels", ch, "typing"]) = (s.plugins.silent_typing, method, segs) { if !s.silent_typing_except.iter().any(|c| c == ch) { return NOTHING } }
     if let ["channels", ch, tail @ ..] = segs {
         let mut st = app.st();
         // There's a page over these.
@@ -727,6 +728,7 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
         // Marking a server as read.
         ("POST", ["read-states", ..]) => { let st = app.st(); if let Some(l) = b.get_mut("read_states").and_then(Value::as_array_mut) { l.retain(|r| !r.s("channel_id").is_some_and(|c| st.unseen(&[c]))) } }
         ("POST", ["channels", ch, "attachments"]) if too_big(&b, ch, &s, &app.st()) => return refused(TOO_LARGE),
+        ("POST", ["channels", _, "attachments"]) if s.plugins.anonymise_file_names => small::rename_files(&mut b, &s),
         ("PATCH", ["users", "@me", "settings-proto", n]) => {
             if *n == "2" { app.note_favorites(&b["settings"], false) }
             if s.plugins.volume_booster {
@@ -821,7 +823,7 @@ fn api_response(app: &App, s: &Settings, method: &str, segs: &[&str], query: &st
         match segs {
             // One's own account, after changing something about it.
             ["users", "@me"] if v.s("id") == Some(&st.me) => { if let Some(p) = v["premium_type"].as_u64() { st.premium = p } pretend(app, s, &st, &mut v) }
-            ["users", id, "profile"] => badges::profile(&mut v, id),
+            ["users", id, "profile"] => { if s.plugins.no_profile_themes && *id != st.me { small::plain_profile(&mut v) } badges::profile(&mut v, id) }
             ["users", "@me", "settings-proto", ..] if s.plugins.volume_booster => volume::incoming(&mut v["settings"], &app.s().boosted_volumes),
             _ => {}
         }
@@ -1299,6 +1301,12 @@ mod tests {
         let app = App::new(quiet()).unwrap();
         let ask = |m, p: &str, b| app.clone().request(req(m, p, b));
         let same = |r: Reply| matches!(r, Reply::Pass(_));
+        // The small plugins are off unless somebody wants them.
+        { let mut s = app.settings.write().unwrap(); (s.plugins.silent_typing, s.plugins.anonymise_file_names, s.plugins.clear_urls) = (true, true, true); s.silent_typing_except = vec!["8".into()]; }
+        assert!(matches!(ask("POST", "/channels/9/typing", Value::Null).await, Reply::Local(204, _)) && same(ask("POST", "/channels/8/typing", Value::Null).await));
+        match ask("POST", "/channels/9/attachments", json!({ "files": [{ "id": "1", "filename": "my face.png", "file_size": 5 }] })).await { Reply::Change(b, _) => { let b = String::from_utf8(b).unwrap(); assert!(!b.contains("face") && b.contains(".png\""), "{b}") } _ => panic!() }
+        match ask("PATCH", "/channels/9/messages/5", json!({ "content": "https://example.com/?utm_source=a&b=1" })).await { Reply::Change(b, _) => assert_eq!(b, br#"{"content":"https://example.com/?b=1"}"#), _ => panic!() }
+        { let mut s = app.settings.write().unwrap(); (s.plugins.silent_typing, s.plugins.anonymise_file_names, s.plugins.clear_urls) = (false, false, false); }
         for (m, p, b) in [("GET", "/users/@me/settings-proto/1", Value::Null), ("POST", "/channels/9/messages", json!({ "content": "hi", "nonce": "1", "tts": false })), ("DELETE", "/channels/9/messages/5", Value::Null), ("POST", "/channels/9/typing", Value::Null), ("PATCH", "/guilds/3/members/4", json!({ "nick": "x" })), ("PUT", "/channels/9/messages/5/reactions/a/@me", Value::Null)] {
             assert!(same(ask(m, p, b).await), "{m} {p}");
         }

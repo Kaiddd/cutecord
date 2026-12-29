@@ -8,6 +8,11 @@ pub const ME: &str = "Kaede";
 pub fn of(plugin: &str) -> &'static [&'static str] {
     match plugin {
         "call_timer" | "message_click_actions" => &[ME],
+        "anonymise_file_names" => &["fawn"],
+        "clear_urls" => &["adryd", "thororen"],
+        "i_love_spam" => &["botato", "nyako"],
+        "no_profile_themes" => &["TheKodeToad"],
+        "silent_typing" => &[ME, "rini", "Im_Banana"],
         "color_sighted" | "permission_free_will" => &["lewisakura"],
         "copy_file_contents" => &["Obsidian", "Nuckyz"],
         "copy_user_urls" => &["castdrian"],
@@ -51,10 +56,11 @@ pub fn of(plugin: &str) -> &'static [&'static str] {
 pub fn only(author: &str) -> &'static [&'static str] {
     PLUGINS.iter().find_map(|p| of(p.id).iter().position(|a| *a == author).map(|n| &of(p.id)[n..=n])).unwrap_or(&[])
 }
-/// Whose account that is. One of them has none in the sources.
+/// Whose account that is. Two of them have none in the sources.
 pub fn id(author: &str) -> Option<u64> {
     Some(match author {
         ME => 1492642701320126504,
+        "botato" => 440990343899643943, "nyako" => 118437263754395652, "Im_Banana" => 635250116688871425, "thororen" => 848339671629299742,
         "Apexo" => 228548952687902720, "ArjixWasTaken" => 674710789138939916, "arrow" => 958158495302176778, "AutumnVN" => 393694671383166998, "Average React Enjoyer" => 1004904120056029256,
         "BanTheNons" => 460478012794863637, "BigDuck" => 1024588272623681609, "BioTomateDE" => 1383525574508679228, "Captain" => 347366054806159360, "castdrian" => 224617799434108928,
         "Commandtechno" => 296776625432035328, "Cramber" => 342564015974907914, "Cynosphere" => 150745989836308480, "D3SOX" => 201052085641281538, "Dolfies" => 852892297661906993,
@@ -105,9 +111,9 @@ mod tests {
     #[test]
     fn everybody_has_an_account() {
         let all: std::collections::BTreeSet<_> = PLUGINS.iter().flat_map(|p| of(p.id)).collect();
-        assert_eq!(all.iter().filter(|a| id(a).is_none()).collect::<Vec<_>>(), [&&"rini"]);
+        assert_eq!(all.iter().filter(|a| id(a).is_none()).collect::<Vec<_>>(), [&&"adryd", &&"rini"]);
         let ids: std::collections::BTreeSet<_> = all.iter().filter_map(|a| id(a)).collect();
-        assert_eq!(ids.len() + 1, all.len());
+        assert_eq!(ids.len() + 2, all.len());
     }
     #[test]
     fn links_come_from_the_profile() {

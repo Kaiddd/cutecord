@@ -21,7 +21,7 @@ To remove it, run `cutecord.exe uninstall`.
 
 ## Plugins
 
-CallTimer, ColorSighted, CopyFileContents, CopyUserURLs, DisableCallIdle, DisableHardwareAcceleration, EditMessages, Experiments, FakeNitro, FavoriteEmojiFirst, FixImagesQuality, ForceOwnerCrown, KeepCurrentChannel, LoadingQuotes, MemberCount, MessageClickActions, MessageLogger, NoF1, NoOnboardingDelay, NoReplyMention, NoTrack, NoUnblockToJump, PermissionFreeWill, PhoenixAccess, PlatformIndicators, RoleColorEverywhere, ServerInfo, ShowHiddenChannels, ShowHiddenThings, ShowMeYourName, SortFriendRequests, TextReplace, TypingIndicator, UserVoiceShow, ValidReply, ValidUser, ViewIcons, ViewRaw, VoiceDownload, VoiceMessages, VolumeBooster, WhoReacted
+AnonymiseFileNames, CallTimer, ClearURLs, ColorSighted, CopyFileContents, CopyUserURLs, DisableCallIdle, DisableHardwareAcceleration, EditMessages, Experiments, FakeNitro, FavoriteEmojiFirst, FixImagesQuality, ForceOwnerCrown, iLoveSpam, KeepCurrentChannel, LoadingQuotes, MemberCount, MessageClickActions, MessageLogger, NoF1, NoOnboardingDelay, NoProfileThemes, NoReplyMention, NoTrack, NoUnblockToJump, PermissionFreeWill, PhoenixAccess, PlatformIndicators, RoleColorEverywhere, ServerInfo, ShowHiddenChannels, ShowHiddenThings, ShowMeYourName, SilentTyping, SortFriendRequests, TextReplace, TypingIndicator, Unindent, UserVoiceShow, ValidReply, ValidUser, ViewIcons, ViewRaw, VoiceDownload, VoiceMessages, VolumeBooster, WhoReacted
 
 It's early: some plugins don't look like Vencord's yet, and a Discord update can switch some off until cutecord catches up.
 
@@ -33,4 +33,4 @@ WhoReacted, ValidUser, ValidReply, MemberCount and ServerInfo look up what your 
 
 ## License
 
-[AGPL-3.0](LICENSE). Plugin ideas and names come from Vencord by [Vendicated](https://github.com/Vendicated) and contributors (GPL-3.0-or-later).
+[AGPL-3.0](LICENSE). Plugin ideas and names come from Vencord by [Vendicated](https://github.com/Vendicated) and contributors (GPL-3.0-or-later). ClearURLs' rules are by the [ClearURLs project](https://github.com/ClearURLs/Rules) (LGPL-3.0).

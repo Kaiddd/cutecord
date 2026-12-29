@@ -270,7 +270,8 @@ impl Page {
     }
     /// The open window lies over everything of Discord's, like in Vencord.
     fn draw_dialog(&mut self) -> Result<()> {
-        if self.dialog.is_none() { self.back_to_discord(); self.glass = None; return Ok(()) }
+        // Only when it was just closed: the page itself has the keyboard while somebody types in its search.
+        if self.dialog.is_none() { if self.glass.is_some() { self.back_to_discord(); self.glass = None } return Ok(()) }
         let at = pop::area(self.owner);
         let new = self.glass.as_ref().is_none_or(|g| g.at != at);
         if new { let g = Glass::new(self.owner, at, &self.d)?; if self.glass.is_some() { self.back_to_discord(); } self.glass = Some(g) }

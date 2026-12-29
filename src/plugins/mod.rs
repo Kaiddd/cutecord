@@ -6,6 +6,7 @@ pub mod channels;
 pub mod messages;
 pub mod outgoing;
 pub mod people;
+pub mod small;
 
 use crate::{settings::Settings, state::{Json, State}};
 use serde_json::Value;
@@ -17,8 +18,11 @@ pub fn rewrite(v: &mut Value, s: &Settings, st: &mut State, guild: Option<&str>)
         Value::Object(_) => {
             let own = v.s("guild_id").map(str::to_string);
             let guild = own.as_deref().or(guild);
-            if v.s("username").is_some() { st.note_user(v) }
-            if messages::is_message(v) { messages::incoming(v, s, st) }
+            if v.s("username").is_some() { if s.plugins.i_love_spam { small::no_spammer(v) } st.note_user(v) }
+            if messages::is_message(v) {
+                messages::incoming(v, s, st);
+                if s.plugins.unindent { if let Some(n) = v.s("content").map(small::unindent_blocks).filter(|n| v.s("content") != Some(n)) { v["content"] = n.into() } }
+            }
             if s.plugins.no_reply_mention || s.plugins.role_color_everywhere || s.plugins.view_icons || s.plugins.show_hidden_channels { outgoing::note_roles(v, guild, st) }
             people::names(v, s, st);
             people::seen(v, st);
