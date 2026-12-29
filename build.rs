@@ -1,7 +1,24 @@
 //! Builds the part that runs in Discord (`src/inside.rs`) and lays it out as it will be in memory.
 use std::{env, fs, path::PathBuf, process::Command};
 
+// Follow the worktree's HEAD as well as its branch, including commits that change only documentation.
+fn revision() {
+    let git = |args: &[&str]| {
+        let output = Command::new("git").args(args).output().ok()?;
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    for name in [Some("HEAD".into()), git(&["symbolic-ref", "-q", "HEAD"]), Some("packed-refs".into())].into_iter().flatten() {
+        if let Some(path) = git(&["rev-parse", "--git-path", &name]).filter(|p| PathBuf::from(p).is_file()) {
+            println!("cargo:rerun-if-changed={path}")
+        }
+    }
+    if let Some(id) = git(&["rev-parse", "--verify", "HEAD"]).filter(|id| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())) {
+        println!("cargo:rustc-env=CUTECORD_REVISION={id}")
+    }
+}
+
 fn main() {
+    revision();
     for f in ["build.rs", "inside/lib.rs", "src/inside.rs"] {
         println!("cargo:rerun-if-changed={f}")
     }

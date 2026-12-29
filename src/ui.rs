@@ -116,6 +116,7 @@ fn pass(m: &MSG) {
 fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
     page::create(app.clone(), hwnd)?;
     app.ui.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    crate::update::startup(app);
     if let at @ 1.. = app.voice.load(Ordering::Relaxed) {
         launch::poke(pid, at, &unsafe { GetCurrentThreadId() }.to_le_bytes())
     }

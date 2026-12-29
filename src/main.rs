@@ -45,6 +45,7 @@ mod sized;
 mod state;
 mod tools;
 mod ui;
+mod update;
 mod voice;
 mod volume;
 mod wholefile;

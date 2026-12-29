@@ -65,7 +65,7 @@ pub fn stand_in() -> bool {
 }
 
 /// Replaces a file that may be running: a running program can be renamed, not overwritten.
-fn replace(new: &Path, at: &Path) -> Result<()> {
+pub fn replace(new: &Path, at: &Path) -> Result<()> {
     if std::fs::rename(new, at).is_ok() {
         return Ok(());
     }

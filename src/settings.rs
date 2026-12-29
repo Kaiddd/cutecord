@@ -344,6 +344,7 @@ pub struct Settings {
     pub loading_discord_quotes: bool,
     pub loading_quotes: Vec<String>,
     pub loading_delimiter: String,
+    pub check_updates: bool,
     pub disable_analytics: bool,
     /// On in Vencord. Off here until somebody asks for it, since it sends something again.
     pub allow_badge_tracking: bool,
@@ -461,6 +462,7 @@ impl Default for Settings {
             loading_discord_quotes: false,
             loading_quotes: vec![],
             loading_delimiter: "|".into(),
+            check_updates: false,
             disable_analytics: true,
             allow_badge_tracking: false,
             free_will_lockout: true,

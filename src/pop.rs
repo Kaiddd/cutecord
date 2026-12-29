@@ -126,6 +126,7 @@ pub enum Show {
     Menu(Menu),
     NoMenu,
     Dialog(Dialog),
+    Update(Dialog),
     Toast(String),
     /// A toast about something that didn't work.
     Sorry(String),
@@ -213,6 +214,7 @@ struct Pop {
     drag: Option<(f32, f32)>,
     target: Option<Target>,
     press: Vec<Press>,
+    confirm: Option<Act>,
     dialog: Option<Dialog>,
     /// The text field, and whether text is being selected with the mouse.
     edit: Option<Edit>,
@@ -252,6 +254,14 @@ pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
             Ok(())
         }
         Show::Dialog(d) => dialog(app, owner, d),
+        Show::Update(d) => {
+            // Never replace an open dialog, especially an unsaved edit.
+            if POPS.with(|p| p.borrow().iter().any(|p| p.kind == Kind::Dialog)) {
+                toast(app, owner, "Update available. Check for Updates in cutecord Settings.", DONE)
+            } else {
+                dialog(app, owner, d)
+            }
+        }
         Show::Toast(t) => toast(app, owner, &t, DONE),
         Show::Sorry(t) => toast(app, owner, &t, INFO),
         Show::Nothing => Ok(()),
@@ -426,6 +436,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
             drag: None,
             target: None,
             press: vec![],
+            confirm: None,
             dialog: None,
             edit: None,
             pick: false,
@@ -1408,6 +1419,13 @@ impl Pop {
     }
     fn event(&mut self, m: u32, wp: WPARAM, lp: LPARAM) -> Option<After> {
         let (x, y) = ((lp.0 & 0xffff) as i16 as f32 / self.d.scale, (lp.0 >> 16 & 0xffff) as i16 as f32 / self.d.scale);
+        // A confirmation can appear under the pointer in the middle of another click.
+        if m == WM_LBUTTONDOWN && self.kind == Kind::Dialog {
+            self.confirm = self.hit(x, y)
+        } else if m == WM_MOUSELEAVE {
+            self.confirm = None
+        }
+        let confirmation = if m == WM_LBUTTONUP { self.confirm.take() } else { None };
         let l = &mut self.body;
         match m {
             WM_MOUSEMOVE if self.pick => self.point(x, y, true),
@@ -1581,6 +1599,7 @@ impl Pop {
                             After::Close
                         }
                         Press::Close => After::Close,
+                        Press::Answer(_, Answer::Yes) if confirmation != Some(Act::Press(n)) => After::Handled,
                         Press::Answer(to, a) => {
                             if let Some(to) = to.lock().unwrap().take() {
                                 let _ = to.send(*a);
