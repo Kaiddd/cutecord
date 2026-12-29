@@ -1,0 +1,46 @@
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Newer versions can format differently and warn about more. Change it in CONTRIBUTING.md too.
+  RUST: 1.98.1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Format and lint
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install $env:RUST --profile minimal --component rustfmt,clippy
+      - run: rustup default $env:RUST
+      - run: cargo fmt --check
+      - run: rustfmt --edition 2021 --check inside/lib.rs
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  test:
+    # The tests against Discord's own program aren't run here: it can't be shared.
+    name: Tests without Discord
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install $env:RUST --profile minimal
+      - run: rustup default $env:RUST
+      - run: cargo test --locked --release

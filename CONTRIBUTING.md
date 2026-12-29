@@ -24,7 +24,14 @@ Tested: <which tests, and whether you've seen it work in Discord>
 
 - Plugins should look and work like [Vencord's](https://github.com/Vendicated/Vencord), with the same names, options and defaults. New ones start turned off.
 - Find things in Discord by pattern, never by a fixed address. If something isn't found, only that feature may stop working.
-- Add tests, and run `cargo test --release` with `CUTECORD_TEST_EXE` set to a copy of Discord's native `Discord.exe`. Without it, the tests against the real client check nothing.
+- Before you open a pull request, run these with Rust 1.98.1. GitHub checks them too:
+  ```
+  cargo fmt
+  rustfmt --edition 2021 inside/lib.rs
+  cargo clippy --all-targets -- -D warnings
+  ```
+  Don't reformat with other settings. If a warning is wrong, allow it at that one place and say why.
+- Add tests, and run `cargo test --release` with `CUTECORD_TEST_EXE` set to a copy of Discord's native `Discord.exe`. Without it, the tests against the real client check nothing, and GitHub can't run those, so say in the pull request that you did.
 - Don't send Discord requests that Vencord's plugin wouldn't make.
 - Don't hide cutecord from Discord's checks for modified clients.
 - Never include tokens, private messages, real people's IDs, logs, crash dumps or Discord's own files.
