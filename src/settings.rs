@@ -63,7 +63,7 @@ plugins! {
     show_me_your_name "ShowMeYourName" ["Appearance", "Customisation"] restart "Display usernames next to nicks, or no nicks at all";
     silent_typing "SilentTyping" ["Chat", "Privacy"] "Hide that you are typing";
     sort_friend_requests "SortFriendRequests" ["Friends", "Organisation"] "Sorts friend requests by date of receipt";
-    spotify_crack "SpotifyCrack" ["Media", "Utility", "Activity"] restart "No auto-pausing in voice chat, and allows Spotify activity to continue playing when idling";
+    spotify_crack "SpotifyCrack" ["Media", "Utility", "Activity"] restart "Free listen along, no auto-pausing in voice chat, and allows activity to continue playing when idling";
     text_replace "TextReplace" ["Chat", "Customisation", "Utility"] "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server";
     typing_indicator "TypingIndicator" ["Notifications", "Appearance", "Servers"] "Adds an indicator if someone is typing on a channel.";
     unindent "Unindent" ["Chat", "Utility"] "Trims leading indentation from codeblocks";

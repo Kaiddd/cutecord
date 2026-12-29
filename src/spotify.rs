@@ -1,4 +1,4 @@
-//! SpotifyCrack. The voice timers and the activity list have separate switches.
+//! SpotifyCrack. Listening along is always on with the plugin, the voice timers and the activity list have separate switches.
 use crate::scan::{Patch, Pe};
 use anyhow::{bail, Context, Result};
 
@@ -94,6 +94,56 @@ fn idle_site(code: &[u8], call: usize) -> Option<usize> {
     Some(at)
 }
 
+// What Spotify's /me said, compared with "premium" (as "prem" and "mium"): once where the account is loaded, and in both
+// copies of the code that listens along. Those test their own result, so changing only the saved one wouldn't do.
+// test rax, rax (the product); je none; not text or not 7 letters: 0; compare; none: 0; save the result.
+const PLAY: &str = r"(?s-u)\x48\x85\xc0\x74\x39\x31\xc9\x48\xba\x03\x00\x00\x00\x00\x00\x00\x80\x48\x39\x10\x75\x2a\x48\x83\x78\x18\x07\x4c\x8b\x85....\x75\x23\x48\x8b\x40\x10\xb9prem\x33\x08\xbamium\x33\x50\x03\x09\xca\x0f\x94\xc1\xeb\x09\x31\xc9\x4c\x8b\x85....\x48\x8d\x85....\x88\x08";
+const LOAD: &str = r"(?s-u)\x48\x85\xc0\x74\x37\x48\xb9\x03\x00\x00\x00\x00\x00\x00\x80\x48\x39\x08\x4c\x8b\x85....\x75\x2c\x48\x83\x78\x18\x07\x75\x25\x48\x8b\x40\x10\xb9prem\x33\x08\xbamium\x33\x50\x03\x09\xca\x0f\x94\xc0\xeb\x0d\x31\xc0\x4c\x8b\x85....\xeb\x02\x31\xc0\x48\x8d\x8d....\x88\x01";
+const PLAY_LEN: usize = 80;
+const LOAD_LEN: usize = 82;
+
+/// Always go where a missing product goes, and answer yes there: Vencord also sets the product, whatever it was.
+fn premium_patches(at: usize, code: &[u8]) -> Option<[Patch; 2]> {
+    let none = 5 + *code.get(4)? as usize;
+    let yes = match code.get(none..none + 2)? {
+        [0x31, 0xc9] => 0xb1, // mov cl, 1
+        [0x31, 0xc0] => 0xb0, // mov al, 1
+        _ => return None,
+    };
+    let patch = |o: usize, new: Vec<u8>| Patch { what: "Spotify listen along".into(), rva: at + o, old: code[o..o + 2].into(), new };
+    (code[3] == 0x74).then(|| [patch(3, vec![0xeb, code[4]]), patch(none, vec![yes, 1])])
+}
+
+pub fn listen_along(pe: &Pe) -> Result<Vec<Patch>> {
+    let to = |at: usize, len: usize| Some((at + len).wrapping_add_signed(i32::from_le_bytes(pe.bytes(at + len - 4, 4)?.try_into().ok()?) as isize));
+    let find = |re| pe.code_matches(&regex::bytes::Regex::new(re)?);
+    let (load, play) = (find(LOAD)?, find(PLAY)?);
+    let ([load], [a, b]) = (&load[..], &play[..]) else { bail!("Spotify listen along: found {} and {} Premium checks", load.len(), play.len()) };
+    let mut out = vec![];
+    for (&at, len) in [(load, LOAD_LEN), (a, PLAY_LEN), (b, PLAY_LEN)] {
+        // lea rdx, "product"; lea rcx, the reply; mov r8d, 7; call get; nop.
+        let key = at - 26;
+        if pe.bytes(key, 3) != Some(&[0x48, 0x8d, 0x15]) || to(key, 7).and_then(|k| pe.bytes(k, 7)) != Some(b"product") {
+            bail!("Spotify listen along: not the product")
+        }
+        let code = pe.bytes(at, len).context("Spotify listen along: truncated check")?;
+        out.extend(premium_patches(at, code).context("Spotify listen along: unexpected check")?)
+    }
+    // All three have to end up in the same place, and nothing else may write there.
+    let next = |at: usize, len: usize, calls: &[usize]| calls.iter().any(|c| (at + len..at + len + 100).contains(c));
+    let after = pe.bytes(load + LOAD_LEN, 100).context("Spotify listen along: truncated account")?;
+    let call = memchr::memmem::find(after, b"\x41\xb9\x01\0\0\0\xe8").context("Spotify listen along: the account isn't saved")?;
+    let save = to(load + LOAD_LEN + call + 6, 5).context("Spotify listen along: truncated call")?;
+    let mut saves = pe.callers(save)?;
+    saves.retain(|c| !next(*load, LOAD_LEN, &[*c]));
+    let [shared] = saves[..] else { bail!("Spotify listen along: the account is saved from {} other places", saves.len()) };
+    let calls = pe.callers(pe.function_start(shared)?)?;
+    if calls.len() != 2 || !next(*a, PLAY_LEN, &calls) || !next(*b, PLAY_LEN, &calls) {
+        bail!("Spotify listen along: unexpected users of the account")
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +185,30 @@ mod tests {
             VirtualFree(p, 0, MEM_RELEASE);
             (args, result)
         }
+    }
+
+    /// Run a check on a product: whether it's text, and what it says. None: the profile has none.
+    fn premium(check: &[u8], product: Option<(bool, &str)>) -> u32 {
+        let value = product.map(|(text, s)| [0x8000_0000_0000_0003 - !text as u64, 0, s.as_ptr() as u64, s.len() as u64]);
+        // push rbp; sub rsp, 0x1000; mov rbp, rsp; mov rax, rdx; mov r9, rcx.
+        let mut code = b"\x55\x48\x81\xec\0\x10\0\0\x48\x89\xe5\x48\x89\xd0\x49\x89\xc9".to_vec();
+        code.extend_from_slice(check);
+        // movzx eax, byte ptr [the result]; mov [r9], eax; add rsp, 0x1000; pop rbp; ret.
+        code.extend_from_slice(&[0x0f, 0xb6, 0x85]);
+        code.extend_from_slice(&check[check.len() - 6..check.len() - 2]);
+        code.extend_from_slice(b"\x41\x89\x01\x48\x81\xc4\0\x10\0\0\x5d\xc3");
+        run(&code, [9; 2], value.as_ref().map_or(0, |v| v.as_ptr() as u64)).0[0]
+    }
+
+    #[test]
+    fn listen_along_wants_a_known_check() {
+        let mut code = [&[0x48, 0x85, 0xc0, 0x74, 2, 0x90, 0x90][..], &[0x31, 0xc9]].concat();
+        let [jump, yes] = premium_patches(0x100, &code).unwrap();
+        assert_eq!((jump.rva, jump.old, jump.new), (0x103, vec![0x74, 2], vec![0xeb, 2]));
+        assert_eq!((yes.rva, yes.old, yes.new), (0x107, vec![0x31, 0xc9], vec![0xb1, 1]));
+        assert!(premium_patches(0, &code[..8]).is_none());
+        code[8] = 0xd2;
+        assert!(premium_patches(0, &code).is_none());
     }
 
     #[test]
@@ -199,11 +273,32 @@ mod tests {
         s.plugins.spotify_crack = true;
         s.keep_spotify_activity_on_idle = false;
         s.no_spotify_auto_pause = false;
-        assert!(crate::singles(&pe, &s).0.is_empty());
+        // Listening along has no option, like in Vencord.
+        let (along, report) = crate::singles(&pe, &s);
+        assert_eq!(report, [("SpotifyCrack".into(), Ok(6))]);
+        for (pair, len) in along.chunks(2).zip([LOAD_LEN, PLAY_LEN, PLAY_LEN]) {
+            let at = pair[0].rva - 3;
+            let check = pe.bytes(at, len).unwrap();
+            let mut patched = check.to_vec();
+            for p in pair {
+                assert_eq!(&patched[p.rva - at..p.rva - at + 2], p.old);
+                patched[p.rva - at..p.rva - at + 2].copy_from_slice(&p.new);
+            }
+            for (product, was) in [
+                (Some((true, "premium")), 1),
+                (Some((true, "free")), 0),
+                (Some((true, "freemium")), 0),
+                (Some((true, "premiun")), 0),
+                (Some((false, "premium")), 0),
+                (None, 0),
+            ] {
+                assert_eq!((premium(check, product), premium(&patched, product)), (was, 1), "{product:?}");
+            }
+        }
         s.keep_spotify_activity_on_idle = true;
         let (idle, report) = crate::singles(&pe, &s);
-        assert_eq!(report, [("SpotifyCrack".into(), Ok(1))]);
-        let [p] = idle.as_slice() else { panic!("expected one Spotify idle check") };
+        assert_eq!(report, [("SpotifyCrack".into(), Ok(7))]);
+        let [.., p] = idle.as_slice() else { panic!("expected one Spotify idle check") };
         assert_eq!(pe.bytes(p.rva, 3), Some(p.old.as_slice()));
         assert_eq!(pe.bytes(p.rva - 3, IDLE.len()), Some(IDLE));
         assert_eq!(p.new, [0xb0, 1, 0x90]);
@@ -211,8 +306,8 @@ mod tests {
         s.keep_spotify_activity_on_idle = false;
         s.no_spotify_auto_pause = true;
         let (patches, report) = crate::singles(&pe, &s);
-        assert_eq!(report, [("SpotifyCrack".into(), Ok(2))]);
-        assert_eq!(patches.len(), 2);
+        assert_eq!(report, [("SpotifyCrack".into(), Ok(8))]);
+        let patches = &patches[6..];
         assert_ne!(pe.function_start(patches[0].rva).unwrap(), pe.function_start(patches[1].rva).unwrap());
         for p in patches {
             assert_eq!(p.old[0], 0xe8);

@@ -255,6 +255,7 @@ fn singles(pe: &scan::Pe, s: &settings::Settings) -> (Vec<scan::Patch>, Report) 
         add("fake_nitro", &|| pe.stream_patches().map(|[all, _]| all))
     }
     add("disable_call_idle", &|| pe.call_idle_patch());
+    add("spotify_crack", &|| if safe::allowed() { spotify::listen_along(pe) } else { bail!(safe::WHY) });
     if s.no_spotify_auto_pause {
         add("spotify_crack", &|| if safe::allowed() { spotify::auto_pause(pe) } else { bail!(safe::WHY) })
     }
@@ -899,7 +900,7 @@ mod tests {
         s.keep_spotify_activity_on_idle = true;
         let (patches, section, room, cave, link, phones, report) = patches(&scan::Pe::open(&exe).unwrap(), &s, false).unwrap();
         assert!(report.iter().all(|r| r.1.is_ok()));
-        assert!(report.iter().any(|(name, n)| name == "SpotifyCrack" && *n == Ok(3)));
+        assert!(report.iter().any(|(name, n)| name == "SpotifyCrack" && *n == Ok(9)));
         let pe = scan::Pe::open(&exe).unwrap();
         let (base, to) = (pe.base, pe.base + 0x3000_0000);
         let mut all: Vec<(usize, usize, &str)> = patches.iter().map(|p| (p.rva, p.old.len(), "patches")).collect();
