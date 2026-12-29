@@ -777,6 +777,7 @@ impl Page {
                     restart(&self.app, vec![])
                 }
             }
+            Act::CheckUpdates => crate::update::check(&self.app, false),
             Act::OpenFile => crate::win::open(&crate::settings::dir().join("settings.toml").display().to_string()),
             Act::OpenFolder => crate::win::open(&crate::settings::dir().display().to_string()),
             Act::Source => crate::win::open(env!("CARGO_PKG_REPOSITORY")),
@@ -1364,6 +1365,7 @@ impl Build<'_> {
                         ("Relaunch Discord", Svg::Restart, Act::Restart),
                         ("Open Settings Folder", Svg::Folder, Act::OpenFolder),
                         ("View Source Code", Svg::Github, Act::Source),
+                        ("Check for Updates", Svg::Restart, Act::CheckUpdates),
                     ];
                     for (i, (t, g, a)) in all.iter().enumerate() {
                         let (l, ..) = b.page.text(t, 16., 400, w - 50., 1)?;
@@ -1378,6 +1380,13 @@ impl Build<'_> {
                 self.heading("Settings")?;
                 self.text("Hint: every plugin is on the Plugins page. These are about the client itself.", 14., 400, Ink::Muted, 20.)?;
                 self.toggle(
+                    Some(Act::Option("check_updates")),
+                    self.s.check_updates,
+                    "Check for Updates on Startup",
+                    "Compare this build with cutecord on GitHub when Discord starts. Ask before updating.",
+                    8.,
+                )?;
+                self.toggle(
                     Some(Act::Option("disable_analytics")),
                     self.s.disable_analytics,
                     "Block Discord Analytics",
@@ -1389,7 +1398,8 @@ impl Build<'_> {
                 }
                 self.line();
                 self.y += 16.;
-                self.text(&format!("cutecord {} on Discord {version}", env!("CARGO_PKG_VERSION")), 12., 400, Ink::Muted, 0.)?;
+                let commit = crate::update::revision().map_or_else(String::new, |id| format!(" ({})", &id[..8]));
+                self.text(&format!("cutecord {}{commit} on Discord {version}", env!("CARGO_PKG_VERSION")), 12., 400, Ink::Muted, 0.)?;
             }
             1 => {
                 let top = self.y;

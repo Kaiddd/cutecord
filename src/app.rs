@@ -41,6 +41,7 @@ pub struct App {
     pub pid: AtomicU32,
     /// Set when the user asks for a restart on the settings page.
     pub restart: AtomicBool,
+    pub updater: crate::update::Updater,
     /// The Discord folder.
     pub root: RwLock<std::path::PathBuf>,
     /// The thread that owns cutecord's windows.
@@ -181,6 +182,7 @@ impl App {
             st: Default::default(),
             pid: Default::default(),
             restart: Default::default(),
+            updater: Default::default(),
             root: Default::default(),
             ui: Default::default(),
             rt: tokio::runtime::Handle::current(),

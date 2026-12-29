@@ -103,6 +103,7 @@ pub enum Act {
     Restart,
     OpenFile,
     OpenFolder,
+    CheckUpdates,
     Source,
     Export,
     Import,

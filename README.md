@@ -19,6 +19,14 @@ Quit Discord from the tray, then open it as usual. Your plugins are under **cute
 
 To remove it, run `cutecord.exe uninstall`.
 
+## Updates
+
+In **cutecord Settings**, choose **Check for Updates** or enable **Check for Updates on Startup**. Startup checks are off by default. A check compares the build's Git commit with `Kaiddd/cutecord` on GitHub. It sends no Discord data.
+
+Choose **View changes** to review the commits, **Not now** to dismiss, or **Update Now** to build the displayed commit. Updating needs Git and Rust on your PATH and a working Windows build toolchain. It replaces the installed copy of cutecord and leaves your checkout and settings alone. Quit Discord from the tray and reopen it to use the new build.
+
+Only builds from Git that can fast-forward to the official main branch can update this way. For a fork with its own commits, rebuild from your checkout.
+
 ## Plugins
 
 AnonymiseFileNames, CallTimer, ClearURLs, ColorSighted, CopyFileContents, CopyUserURLs, DisableCallIdle, DisableHardwareAcceleration, EditMessages, Experiments, FakeNitro, FavoriteEmojiFirst, FixImagesQuality, ForceOwnerCrown, iLoveSpam, KeepCurrentChannel, LoadingQuotes, MemberCount, MessageClickActions, MessageLogger, NoF1, NoOnboardingDelay, NoProfileThemes, NoReplyMention, NoTrack, NoUnblockToJump, OverrideForumDefaults, PermissionFreeWill, PhoenixAccess, PlatformIndicators, RoleColorEverywhere, ServerInfo, ShowHiddenChannels, ShowHiddenThings, ShowMeYourName, SilentTyping, SortFriendRequests, TextReplace, TypingIndicator, Unindent, UnsuppressEmbeds, UserVoiceShow, ValidReply, ValidUser, ViewIcons, ViewRaw, VoiceDownload, VoiceMessages, VolumeBooster, WhoReacted
