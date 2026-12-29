@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "cutecord"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -124,6 +124,7 @@ dependencies = [
  "rand 0.9.5",
  "regex",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "tokio",

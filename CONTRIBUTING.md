@@ -36,4 +36,8 @@ Tested: <which tests, and whether you've seen it work in Discord>
 - Don't hide cutecord from Discord's checks for modified clients.
 - Never include tokens, private messages, real people's IDs, logs, crash dumps or Discord's own files.
 
+## Releases
+
+Pushing to `main` updates nobody. To send an update to everyone, raise `version` in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and push both. GitHub then tests, builds and publishes a release with that version, and cutecord installs it the next time Discord starts. Published releases are never changed: fix a bad one with a higher version. Leave the version alone in pull requests.
+
 Contributions are licensed under [AGPL-3.0](LICENSE), like the rest of cutecord.

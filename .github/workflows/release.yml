@@ -1,0 +1,59 @@
+name: Release
+
+# Publishes a release when main has a version in Cargo.toml that isn't out yet. Everybody's cutecord then updates to it.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+env:
+  RUST: 1.98.1
+  CARGO_TERM_COLOR: always
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  release:
+    if: github.repository == 'Kaiddd/cutecord'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Is this version out?
+        id: version
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"\r\{0,1\}$/\1/p' Cargo.toml | head -1)
+          [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::'$v' isn't a version like 1.2.3"; exit 1; }
+          out=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[] | select(.draft | not) | .tag_name')
+          if grep -qxF "$v" <<< "$out"; then
+            echo "$v is out already"
+          else
+            top=$(printf '%s\n' "$out" "$v" | sort -V | tail -1)
+            [ "$top" = "$v" ] || { echo "::error::$v is lower than $top"; exit 1; }
+            echo "new=$v" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.version.outputs.new
+        run: |
+          rustup toolchain install $RUST --profile minimal --component rustfmt,clippy
+          rustup default $RUST
+          cargo fmt --check
+          rustfmt --edition 2021 --check inside/lib.rs
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --release
+          cargo build --locked --release
+      - name: Does it start?
+        if: steps.version.outputs.new
+        run: ./target/release/cutecord.exe --help | grep -F "cutecord [check | install | uninstall]"
+      - if: steps.version.outputs.new
+        run: gh release create "$V" target/release/cutecord.exe --title "cutecord $V" --target "$GITHUB_SHA" --generate-notes --latest
+        env:
+          V: ${{ steps.version.outputs.new }}

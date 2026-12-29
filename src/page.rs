@@ -1380,10 +1380,10 @@ impl Build<'_> {
                 self.heading("Settings")?;
                 self.text("Hint: every plugin is on the Plugins page. These are about the client itself.", 14., 400, Ink::Muted, 20.)?;
                 self.toggle(
-                    Some(Act::Option("check_updates")),
-                    self.s.check_updates,
-                    "Check for Updates on Startup",
-                    "Compare this build with cutecord on GitHub when Discord starts. Ask before updating.",
+                    Some(Act::Option("auto_update")),
+                    self.s.auto_update,
+                    "Automatically update",
+                    "Automatically update cutecord without confirmation prompt",
                     8.,
                 )?;
                 self.toggle(

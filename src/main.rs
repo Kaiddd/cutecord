@@ -56,6 +56,7 @@ use std::sync::atomic::Ordering;
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
+    process::Command,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -715,6 +716,13 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         args.clear();
         if again {
             last(&mut args);
+            // After an update the new cutecord takes over.
+            if app.updater.installed() {
+                match install::program().and_then(|p| Ok(Command::new(p).arg("launch").arg(&root).args(&args).current_dir(&root).spawn()?)) {
+                    Ok(_) => return Ok(()),
+                    Err(e) => eprintln!("starting the new version: {e:#}"),
+                }
+            }
             continue;
         }
         // Discord was already open, and this one only told it what to do.

@@ -1,16 +1,16 @@
-//! Check the installed revision against upstream. Only an affirmative answer starts a build.
+//! Updates like Vencord's: the latest release on GitHub is downloaded and installed, and used from the next start of Discord.
+//! A release only comes out when the version in Cargo.toml goes up (`.github/workflows/release.yml`), and only a higher one is installed.
 use crate::{
     app::App,
     install,
     pop::{self, Answer, Block, Dialog, Press, Show},
 };
 use anyhow::{ensure, Context, Result};
+use ring::digest::{digest, SHA256};
 use serde_json::Value;
 use std::{
     fs,
-    os::windows::process::CommandExt,
     path::Path,
-    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
         Arc, Mutex,
@@ -18,62 +18,121 @@ use std::{
     time::Duration,
 };
 
+const REPO: &str = "Kaiddd/cutecord";
+const FILE: &str = "cutecord.exe";
+
 #[derive(Default)]
 pub struct Updater {
     started: AtomicBool,
     busy: AtomicBool,
     installed: AtomicBool,
 }
-
-fn valid(id: &str) -> bool {
-    id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())
+impl Updater {
+    /// Whether the next start is a newer cutecord.
+    pub fn installed(&self) -> bool {
+        self.installed.load(Relaxed)
+    }
 }
+
+/// The commit this was built from.
 pub fn revision() -> Option<&'static str> {
-    option_env!("CUTECORD_REVISION").filter(|s| valid(s))
+    option_env!("CUTECORD_REVISION").filter(|id| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+type Version = [u64; 3];
+fn version(tag: &str) -> Option<Version> {
+    let l: Vec<u64> =
+        tag.strip_prefix('v').unwrap_or(tag).split('.').map(|n| n.parse().ok().filter(|_| n.bytes().all(|b| b.is_ascii_digit()))).collect::<Option<_>>()?;
+    l.try_into().ok()
 }
 
 #[derive(Debug, PartialEq)]
 struct Update {
-    id: String,
-    count: u64,
+    tag: String,
+    size: u64,
+    sha256: String,
 }
 
-fn compare(current: &str, data: &Value) -> Result<Option<Update>> {
-    ensure!(valid(current) && data["base_commit"]["sha"] == current, "Unexpected commit in the update check");
-    match data["status"].as_str() {
-        Some("identical") => return Ok(None),
-        Some("ahead") if data["behind_by"] == 0 && data["merge_base_commit"]["sha"] == current => {}
-        _ => anyhow::bail!("This build has changes outside cutecord's main branch. Update it from its source."),
+/// What a release has for this version, if it's newer.
+fn newer(current: &str, release: &Value, file: &str) -> Result<Option<Update>> {
+    let tag = release["tag_name"].as_str().context("Unexpected answer from GitHub")?;
+    let (Some(now), Some(next)) = (version(current), version(tag)) else { anyhow::bail!("Unexpected version: {tag}") };
+    if next <= now {
+        return Ok(None);
     }
-    let count = data["ahead_by"].as_u64().context("Missing commit count")?;
-    let id = data["commits"].as_array().and_then(|l| l.last()).and_then(|c| c["sha"].as_str()).context("Missing update commit")?;
-    ensure!(count > 0 && valid(id) && id != current, "Invalid update commit");
-    Ok(Some(Update { id: id.into(), count }))
+    let asset = release["assets"].as_array().and_then(|l| l.iter().find(|a| a["name"] == file)).with_context(|| format!("{tag} has no {file}"))?;
+    let sha256 = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).filter(|d| d.len() == 64).context("The update has no checksum")?;
+    Ok(Some(Update { tag: tag.into(), size: asset["size"].as_u64().context("The update has no size")?, sha256: sha256.to_lowercase() }))
 }
 
-fn prompt(current: &str, next: &Update) -> (Dialog, tokio::sync::oneshot::Receiver<Answer>) {
+async fn get(url: String, within: Duration) -> Result<Vec<u8>> {
+    // Downloads are on another host, so unlike `App::http` this follows redirects.
+    let http = reqwest::Client::builder().https_only(true).build()?;
+    let r = http.get(url).header("User-Agent", "cutecord").timeout(within).send().await.context("Could not reach GitHub")?;
+    ensure!(r.status().is_success(), "GitHub answered {}", r.status());
+    Ok(r.bytes().await.context("The connection to GitHub broke off")?.into())
+}
+async fn latest(repo: &str, current: &str, file: &str) -> Result<Option<Update>> {
+    let b = get(format!("https://api.github.com/repos/{repo}/releases/latest"), Duration::from_secs(15)).await?;
+    newer(current, &serde_json::from_slice(&b)?, file)
+}
+async fn download(repo: &str, u: &Update, file: &str) -> Result<Vec<u8>> {
+    let b = get(format!("https://github.com/{repo}/releases/download/{}/{file}", u.tag), Duration::from_secs(600)).await?;
+    verify(u, &b)?;
+    Ok(b)
+}
+fn verify(u: &Update, b: &[u8]) -> Result<()> {
+    let sum: String = digest(&SHA256, b).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    ensure!(b.len() as u64 == u.size && sum == u.sha256, "The download is damaged");
+    Ok(())
+}
+
+/// The running program can only be renamed. Its old copy goes away with the next update.
+fn put(b: &[u8], exe: &Path) -> Result<()> {
+    let new = exe.with_extension("new");
+    install::clean(exe.parent().context("no folder")?);
+    let r = fs::write(&new, b).context("Could not save the update").and_then(|_| install::replace(&new, exe));
+    if r.is_err() {
+        let _ = fs::remove_file(new);
+    }
+    r
+}
+
+fn changes(tag: &str) -> Press {
+    Press::Open(format!("https://github.com/{REPO}/releases/tag/{tag}"))
+}
+fn offer(u: &Update) -> (Dialog, tokio::sync::oneshot::Receiver<Answer>) {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let number = if next.count == 1 { "1 new commit".into() } else { format!("{} new commits", next.count) };
-    let changes = format!("{}/compare/{current}...{}", env!("CARGO_PKG_REPOSITORY"), next.id);
     let dialog = Dialog {
         title: "A cutecord update is available!".into(),
-        width: 480.,
-        about: Some(format!("{number} on Kaiddd/cutecord · {} → {}", &current[..8], &next.id[..8])),
-        blocks: vec![Block::Text(
-            "Build and install this commit with Git and Rust? Your settings stay in place. The update takes effect the next time you open Discord.".into(),
-        )],
+        width: 440.,
+        about: Some(format!("{} → {}", env!("CARGO_PKG_VERSION"), u.tag)),
         buttons: vec![
             ("Update Now".into(), Press::Answer(Arc::new(Mutex::new(Some(tx))), Answer::Yes)),
             ("Not now".into(), Press::Close),
-            ("View changes".into(), Press::Open(changes)),
+            ("View changes".into(), changes(&u.tag)),
         ],
         ..Default::default()
     };
     (dialog, rx)
 }
+fn done() -> Dialog {
+    Dialog {
+        title: "cutecord has been updated!".into(),
+        width: 440.,
+        blocks: vec![Block::Text("The new version is used once Discord restarts.".into())],
+        buttons: vec![
+            ("Restart now".into(), Press::Restart),
+            ("Later!".into(), Press::Close),
+            ("View changes".into(), Press::Open(format!("https://github.com/{REPO}/releases/latest"))),
+        ],
+        ..Default::default()
+    }
+}
 
+/// Once, a little after Discord opened, like Vencord.
 pub fn startup(app: &Arc<App>) {
-    if !app.s().check_updates || app.updater.started.swap(true, Relaxed) {
+    if app.updater.started.swap(true, Relaxed) {
         return;
     }
     let a = app.clone();
@@ -84,16 +143,16 @@ pub fn startup(app: &Arc<App>) {
 }
 
 pub fn check(app: &Arc<App>, automatic: bool) {
-    if std::env::var_os("CUTECORD_SANDBOX").is_some() || automatic && !app.s().check_updates {
+    if std::env::var_os("CUTECORD_SANDBOX").is_some() {
         return;
     }
-    if app.updater.installed.load(Relaxed) {
-        pop::send(app, Show::Toast("Update installed. Quit Discord from the tray and reopen it.".into()));
+    if app.updater.installed() {
+        pop::send(app, Show::Update(done()));
         return;
     }
     if app.updater.busy.swap(true, Relaxed) {
         if !automatic {
-            pop::send(app, Show::Toast("An update check or build is already in progress.".into()))
+            pop::send(app, Show::Toast("Already checking for updates.".into()))
         }
         return;
     }
@@ -105,6 +164,7 @@ pub fn check(app: &Arc<App>, automatic: bool) {
         let result = run(&a, automatic).await;
         a.updater.busy.store(false, Relaxed);
         if let Err(e) = result {
+            eprintln!("update: {e:#}");
             if !automatic {
                 pop::send(&a, Show::Sorry(e.to_string()))
             }
@@ -113,107 +173,32 @@ pub fn check(app: &Arc<App>, automatic: bool) {
 }
 
 async fn run(app: &App, automatic: bool) -> Result<()> {
-    let current = revision().context("No Git revision in this build. Rebuild from a Git clone.")?;
-    let url = format!("https://api.github.com/repos/Kaiddd/cutecord/compare/{current}...main");
-    let response = app.http.get(url).header("User-Agent", "cutecord").timeout(Duration::from_secs(15)).send().await.context("Could not reach GitHub")?;
-    ensure!(response.status().is_success(), "GitHub could not compare this build ({})", response.status());
-    let body = response.bytes().await.context("Could not read the update check")?;
-    let Some(next) = compare(current, &serde_json::from_slice(&body)?)? else {
+    let exe = install::program()?;
+    if std::env::current_exe()? != exe {
+        // Somebody's own build, started from where it was built.
+        ensure!(automatic, "Only an installed cutecord can update itself.");
+        return Ok(());
+    }
+    let Some(next) = latest(REPO, env!("CARGO_PKG_VERSION"), FILE).await? else {
         if !automatic {
             pop::send(app, Show::Toast("No updates found!".into()))
         }
         return Ok(());
     };
-    if automatic && !app.s().check_updates {
-        return Ok(());
-    }
-    let (dialog, answer) = prompt(current, &next);
-    pop::send(app, Show::Update(dialog));
-    if !matches!(answer.await, Ok(Answer::Yes)) || automatic && !app.s().check_updates {
-        return Ok(());
-    }
-    pop::send(app, Show::Toast("Building cutecord… This may take a few minutes.".into()));
-    let built = tokio::task::spawn_blocking(move || apply(current, &next.id)).await;
-    let message = match built {
-        Ok(Ok(())) => {
-            app.updater.installed.store(true, Relaxed);
-            Show::Toast("Update installed! Quit Discord from the tray and reopen it.".into())
+    if !automatic || !app.s().auto_update {
+        let (dialog, answer) = offer(&next);
+        pop::send(app, Show::Update(dialog));
+        if !matches!(answer.await, Ok(Answer::Yes)) {
+            return Ok(());
         }
-        Ok(Err(e)) => Show::Sorry(e.to_string()),
-        Err(_) => Show::Sorry("The update build stopped unexpectedly.".into()),
-    };
-    pop::send(app, message);
-    Ok(())
-}
-
-// Build in a new directory next to the installed executable. Neither the user's checkout nor Discord's files are touched.
-fn command(program: &str, dir: &Path) -> Command {
-    let mut c = Command::new(program);
-    c.current_dir(dir)
-        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never");
-    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"] {
-        c.env_remove(key);
+        pop::send(app, Show::Toast("Updating cutecord…".into()));
     }
-    c
-}
-
-fn git(dir: &Path, args: &[&str]) -> Result<()> {
-    let status = command("git", dir)
-        .args(["-c", "credential.helper=", "-c", "http.followRedirects=false"])
-        .args(args)
-        .status()
-        .context("Could not start Git. Install Git for Windows to update.")?;
-    ensure!(status.success(), "Git could not fetch or verify the update");
+    let b = download(REPO, &next, FILE).await?;
+    tokio::task::spawn_blocking(move || put(&b, &exe)).await??;
+    eprintln!("updated to {}", next.tag);
+    app.updater.installed.store(true, Relaxed);
+    pop::send(app, Show::Update(done()));
     Ok(())
-}
-
-fn checkout(dir: &Path, current: &str, next: &str) -> Result<()> {
-    ensure!(valid(current) && valid(next) && current != next, "Invalid revision");
-    // main may have moved while the dialog was open. Only build the exact revision the user approved.
-    for (from, to) in [(current, next), (next, "refs/remotes/origin/main")] {
-        git(dir, &["merge-base", "--is-ancestor", from, to])?;
-    }
-    git(dir, &["checkout", "--detach", "--quiet", next])
-}
-
-fn build(dir: &Path, current: &str, next: &str) -> Result<()> {
-    git(dir, &["clone", "--quiet", "--no-checkout", "--single-branch", "--branch", "main", env!("CARGO_PKG_REPOSITORY"), "."])?;
-    checkout(dir, current, next)?;
-    let status = command("cargo", dir)
-        .args(["build", "--release", "--locked", "--target-dir", "target"])
-        .status()
-        .context("Could not start Cargo. Install Rust to update.")?;
-    ensure!(status.success(), "The update failed to build. Check your Rust toolchain and try again.");
-    Ok(())
-}
-
-fn apply(current: &str, next: &str) -> Result<()> {
-    let exe = install::program()?;
-    ensure!(std::env::current_exe()? == exe, "Only installed copies of cutecord can update themselves.");
-    stage(&exe, |dir| build(dir, current, next))
-}
-
-fn stage(exe: &Path, build: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
-    let stamp = || -> Result<_> {
-        let file = fs::metadata(exe)?;
-        Ok((file.len(), file.modified()?))
-    };
-    let before = stamp()?;
-    let dir = exe.with_file_name(format!("update-{:016x}", rand::random::<u64>()));
-    fs::create_dir(&dir).context("Could not create the update directory")?;
-    let result = build(&dir).and_then(|_| {
-        let built = dir.join("target/release/cutecord.exe");
-        ensure!(built.is_file() && built.metadata()?.len() > 0, "Build produced no executable");
-        ensure!(stamp()? == before, "The installed copy changed during the update");
-        install::replace(&built, exe).context("Could not replace the installed copy")
-    });
-    let _ = fs::remove_dir_all(dir);
-    result
 }
 
 #[cfg(test)]
@@ -222,92 +207,79 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_a_fast_forward_can_prompt() {
-        let (here, next) = ("a".repeat(40), "b".repeat(40));
-        let mut reply = json!({"status":"ahead","base_commit":{"sha":here},"merge_base_commit":{"sha":here},
-            "ahead_by":2,"behind_by":0,"commits":[{"sha":"c".repeat(40)},{"sha":next}]});
-        assert_eq!(compare(&here, &reply).unwrap(), Some(Update { id: next.clone(), count: 2 }));
-        for bad in ["--help", "../other", &here] {
-            reply["commits"][1]["sha"] = bad.into();
-            assert!(compare(&here, &reply).is_err());
+    fn only_a_higher_version_is_an_update() {
+        let sum = "AB".repeat(32);
+        let release = |tag: &str| json!({ "tag_name": tag, "assets": [{ "name": "other" }, { "name": FILE, "size": 3, "digest": format!("sha256:{sum}") }] });
+        let newer = |tag| newer("1.9.0", &release(tag), FILE);
+        for tag in ["1.10.0", "2.0.0", "v1.9.1"] {
+            assert_eq!(newer(tag).unwrap(), Some(Update { tag: tag.into(), size: 3, sha256: sum.to_lowercase() }))
         }
-        reply["commits"][1]["sha"] = next.clone().into();
-        assert!(compare(&next, &reply).is_err());
-        for status in ["behind", "diverged", ""] {
-            reply["status"] = status.into();
-            assert!(compare(&here, &reply).is_err())
+        for tag in ["1.9.0", "1.8.99", "0.10.0"] {
+            assert_eq!(newer(tag).unwrap(), None)
         }
-        reply["status"] = "identical".into();
-        assert!(compare(&here, &reply).unwrap().is_none())
+        for tag in ["devbuild", "2.0", "2.0.0.0", "2.0.0-beta", "2.+1.0", "../2.0.0", ""] {
+            assert!(newer(tag).is_err(), "{tag}")
+        }
+        let mut r = release("2.0.0");
+        r["assets"][1]["digest"] = Value::Null;
+        assert!(super::newer("1.9.0", &r, FILE).is_err());
+        r["assets"] = json!([]);
+        assert!(super::newer("1.9.0", &r, FILE).is_err());
+        assert!(super::newer("1.9.0", &json!({ "message": "Not Found" }), FILE).is_err());
+        assert!(version(env!("CARGO_PKG_VERSION")).is_some())
+    }
+
+    #[test]
+    fn a_damaged_download_is_refused() {
+        let u = Update { tag: "2.0.0".into(), size: 3, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into() };
+        assert!(verify(&u, b"abc").is_ok());
+        assert!(verify(&u, b"abd").is_err() && verify(&u, b"").is_err());
+        assert!(verify(&Update { size: 4, ..u }, b"abc").is_err())
+    }
+
+    #[test]
+    fn a_running_program_is_replaced() {
+        let dir = std::env::temp_dir().join(format!("cc-update-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let exe = dir.join(FILE);
+        fs::copy(std::env::var_os("ComSpec").unwrap(), &exe).unwrap();
+        let mut running =
+            std::process::Command::new(&exe).args(["/c", "pause"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+        put(b"new", &exe).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"new");
+        drop(running.stdin.take());
+        let _ = running.kill();
+        running.wait().unwrap();
+        // The old copy is gone after the next one.
+        put(b"newer", &exe).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"newer");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap()
     }
 
     #[tokio::test]
-    async fn only_update_now_approves_a_build() {
-        let mut settings = crate::settings::Settings::default();
-        assert!(!settings.check_updates);
-        settings.set_option("check_updates", true);
-        assert!(settings.check_updates);
-        let here = "a".repeat(40);
-        let next = Update { id: "b".repeat(40), count: 1 };
-        let (d, answer) = prompt(&here, &next);
+    async fn nothing_but_update_now_is_a_yes() {
+        assert!(crate::settings::Settings::default().auto_update);
+        let u = Update { tag: "2.0.0".into(), size: 1, sha256: String::new() };
+        let (d, answer) = offer(&u);
         assert!(matches!(&d.buttons[1].1, Press::Close));
-        assert!(matches!(&d.buttons[2].1, Press::Open(url) if url.ends_with(&next.id)));
+        assert!(matches!(&d.buttons[2].1, Press::Open(url) if url.ends_with("/tag/2.0.0")));
         drop(d);
         assert!(answer.await.is_err());
-        let (d, answer) = prompt(&here, &next);
+        let (d, answer) = offer(&u);
         let Press::Answer(tx, choice) = &d.buttons[0].1 else { panic!() };
         tx.lock().unwrap().take().unwrap().send(*choice).unwrap();
-        assert_eq!(answer.await.unwrap(), Answer::Yes);
-        assert!(tx.lock().unwrap().is_none())
+        assert_eq!(answer.await.unwrap(), Answer::Yes)
     }
 
-    #[test]
-    fn only_the_selected_commit_is_checked_out() {
-        let dir = std::env::temp_dir().join(format!("cc-git-{:016x}", rand::random::<u64>()));
-        fs::create_dir(&dir).unwrap();
-        git(&dir, &["init", "--quiet", "--initial-branch=main"]).unwrap();
-        let commit = || {
-            git(
-                &dir,
-                &["-c", "user.name=Example", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Test"],
-            )
-            .unwrap();
-            fs::read_to_string(dir.join(".git/refs/heads/main")).unwrap().trim().to_string()
-        };
-        let (first, selected, latest) = (commit(), commit(), commit());
-        git(&dir, &["update-ref", "refs/remotes/origin/main", &latest]).unwrap();
-        assert!(checkout(&dir, &latest, &first).is_err());
-        git(&dir, &["update-ref", "refs/remotes/origin/main", &first]).unwrap();
-        assert!(checkout(&dir, &first, &selected).is_err());
-        git(&dir, &["update-ref", "refs/remotes/origin/main", &latest]).unwrap();
-        checkout(&dir, &first, &selected).unwrap();
-        assert_eq!(fs::read_to_string(dir.join(".git/HEAD")).unwrap().trim(), selected);
-        fs::remove_dir_all(dir).unwrap()
-    }
-
-    #[test]
-    fn failed_builds_leave_the_installed_copy_alone() {
-        let dir = std::env::temp_dir().join(format!("cc-stage-{:016x}", rand::random::<u64>()));
-        fs::create_dir(&dir).unwrap();
-        let exe = dir.join("stand-in");
-        fs::write(&exe, b"old").unwrap();
-        assert!(stage(&exe, |_| anyhow::bail!("interrupted")).is_err());
-        assert!(stage(&exe, |_| Ok(())).is_err());
-        assert_eq!(fs::read(&exe).unwrap(), b"old");
-        let built = |dir: &Path| -> Result<()> {
-            fs::create_dir_all(dir.join("target/release"))?;
-            fs::write(dir.join("target/release/cutecord.exe"), b"new")?;
-            Ok(())
-        };
-        assert!(stage(&exe, |dir| {
-            fs::write(&exe, b"newer copy")?;
-            built(dir)
-        })
-        .is_err());
-        assert_eq!(fs::read(&exe).unwrap(), b"newer copy");
-        stage(&exe, built).unwrap();
-        assert_eq!(fs::read(&exe).unwrap(), b"new");
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        fs::remove_dir_all(dir).unwrap()
+    /// Asks GitHub: `CUTECORD_TEST_UPDATE="owner/repo file" cargo test`.
+    #[tokio::test]
+    async fn a_real_release_downloads() {
+        let Ok(t) = std::env::var("CUTECORD_TEST_UPDATE") else { return };
+        let (repo, file) = t.split_once(' ').unwrap();
+        let u = latest(repo, "0.0.1", file).await.unwrap().unwrap();
+        println!("{u:?}");
+        assert_eq!(download(repo, &u, file).await.unwrap().len() as u64, u.size);
+        assert_eq!(latest(repo, "9999.0.0", file).await.unwrap(), None)
     }
 }

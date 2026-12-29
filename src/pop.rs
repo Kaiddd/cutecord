@@ -259,7 +259,7 @@ pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
         Show::Update(d) => {
             // Never replace an open dialog, especially an unsaved edit.
             if POPS.with(|p| p.borrow().iter().any(|p| p.kind == Kind::Dialog)) {
-                toast(app, owner, "Update available. Check for Updates in cutecord Settings.", DONE)
+                toast(app, owner, "There's a cutecord update. Choose Check for Updates in cutecord Settings.", DONE)
             } else {
                 dialog(app, owner, d)
             }
@@ -1611,6 +1611,7 @@ impl Pop {
                         }
                         Press::Save => self.save()?,
                         Press::Reset => After::Write(self.target.clone()?, None),
+                        Press::Restart if confirmation != Some(Act::Press(n)) => After::Handled,
                         Press::Restart => {
                             self.app.restart.store(true, Ordering::Relaxed);
                             After::Close

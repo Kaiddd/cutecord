@@ -78,7 +78,7 @@ pub fn replace(new: &Path, at: &Path) -> Result<()> {
     let _ = std::fs::remove_file(old);
     Ok(())
 }
-fn clean(dir: &Path) {
+pub fn clean(dir: &Path) {
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = f.path();
         if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.strip_prefix("old").is_some_and(|n| n.len() > 9 && n.bytes().all(|b| b.is_ascii_digit()))) {

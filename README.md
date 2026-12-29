@@ -6,7 +6,21 @@ A [Vencord](https://github.com/Vendicated/Vencord) fork for **Project Phoenix**,
 
 ## Install
 
-You need [Rust](https://rustup.rs) and Discord's native client.
+You need Discord's native client. Download [cutecord.exe](https://github.com/Kaiddd/cutecord/releases/latest/download/cutecord.exe), then open a terminal in that folder and run:
+
+```
+.\cutecord.exe install
+```
+
+Quit Discord from the tray, then open it as usual. Your plugins are under **cutecord Settings** in Discord's settings.
+
+To remove it, run `cutecord.exe uninstall`.
+
+cutecord updates itself from this repository's releases when Discord starts, like Vencord. To be asked first, turn off **Automatically update** in cutecord Settings.
+
+### Build it yourself
+
+With [Rust](https://rustup.rs):
 
 ```
 git clone https://github.com/Kaiddd/cutecord
@@ -14,18 +28,6 @@ cd cutecord
 cargo build --release
 target\release\cutecord.exe install
 ```
-
-Quit Discord from the tray, then open it as usual. Your plugins are under **cutecord Settings** in Discord's settings.
-
-To remove it, run `cutecord.exe uninstall`.
-
-## Updates
-
-In **cutecord Settings**, choose **Check for Updates** or enable **Check for Updates on Startup**. Startup checks are off by default. A check compares the build's Git commit with `Kaiddd/cutecord` on GitHub. It sends no Discord data.
-
-Choose **View changes** to review the commits, **Not now** to dismiss, or **Update Now** to build the displayed commit. Updating needs Git and Rust on your PATH and a working Windows build toolchain. It replaces the installed copy of cutecord and leaves your checkout and settings alone. Quit Discord from the tray and reopen it to use the new build.
-
-Only builds from Git that can fast-forward to the official main branch can update this way. For a fork with its own commits, rebuild from your checkout.
 
 ## Plugins
 
