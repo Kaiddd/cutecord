@@ -3,7 +3,11 @@
 //! Discord collects every emoji matching `:name`, sorts them by a score and keeps the best. A few
 //! instructions in front of that sort raise the score of favourites. Which ones those are is read from the
 //! settings Discord syncs (`FrecencyUserSettings.favorite_emojis`) and kept in memory both can see.
-use crate::{scan::{Patch, Pe}, sidebar::Extension, volume::fields};
+use crate::{
+    scan::{Patch, Pe},
+    sidebar::Extension,
+    volume::fields,
+};
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
@@ -15,7 +19,8 @@ const MOST: usize = (LISTS[1] - LISTS[0]) / 8 - 1;
 
 // rcx: a Vec of 80-byte matches. A match has its name at 8 and 16, its score at 24, its kind at 32 (2: an
 // emoji every device has, which goes by its name) and the id of a server's emoji at 64. Uses no stack.
-core::arch::global_asm!(r#"
+core::arch::global_asm!(
+    r#"
 .globl cc_favorites
 .globl cc_favorites_memory
 .globl cc_favorites_next
@@ -64,8 +69,14 @@ cc_favorites:
 cc_favorites_memory: .quad 0
 cc_favorites_next: .quad 0
 cc_favorites_end:
-"#);
-extern "C" { fn cc_favorites(); static cc_favorites_memory: u8; static cc_favorites_next: u8; static cc_favorites_end: u8; }
+"#
+);
+extern "C" {
+    fn cc_favorites();
+    static cc_favorites_memory: u8;
+    static cc_favorites_next: u8;
+    static cc_favorites_end: u8;
+}
 
 /// The instructions, and where in them the shared memory's address and that of Discord's sort go.
 fn code() -> (Vec<u8>, usize, usize) {
@@ -78,7 +89,11 @@ fn code() -> (Vec<u8>, usize, usize) {
 
 /// How an emoji is found in the list: servers' emojis by id, the others by name.
 fn key(e: &str) -> u64 {
-    if e.len() > 14 { if let Ok(id) = e.parse() { return id } }
+    if e.len() > 14 {
+        if let Ok(id) = e.parse() {
+            return id;
+        }
+    }
     e.bytes().fold(1u64, |h, b| (h ^ b as u64).wrapping_mul(0x5bd1_e995).rotate_left(29))
 }
 
@@ -113,14 +128,18 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         // Its score, its kind and its id are where the instructions above expect them.
         let has = |op: &[u8], at: i32, end: &[u8]| memchr::memmem::find(d, &[op, &(m + at).to_le_bytes(), end].concat()).is_some();
         let id = d.windows(7).any(|w| w[0] & 0xfb == 0x48 && w[1] == 0x89 && w[2] & 0xc7 == 0x85 && w[3..] == (m + 64).to_le_bytes());
-        if int(&two[1]) != m || !id || !has(&[0x66, 0x0f, 0xd6, 0xb5], 24, &[]) || !has(&[0x48, 0xc7, 0x85], 32, &[2, 0, 0, 0]) { continue }
+        if int(&two[1]) != m || !id || !has(&[0x66, 0x0f, 0xd6, 0xb5], 24, &[]) || !has(&[0x48, 0xc7, 0x85], 32, &[2, 0, 0, 0]) {
+            continue;
+        }
         let from = two.get(0).unwrap().end();
         let Some(c) = sort.captures(&d[from..]) else { continue };
         let at = a + from + c.get(1).unwrap().start();
         found.push((at, c[1].to_vec(), (at as i64 + 4 + int(&c[1]) as i64) as usize));
     }
     let [(at, old, sort)] = &found[..] else { bail!("favourites: found {} sorts", found.len()) };
-    if pe.callers(*sort)?.len() != 1 || pe.function_start(*sort)? != *sort { bail!("favourites: the sort isn't what it was") }
+    if pe.callers(*sort)?.len() != 1 || pe.function_start(*sort)? != *sort {
+        bail!("favourites: the sort isn't what it was")
+    }
     let (code, memory, next) = code();
     Ok(Extension::hooks(code, memory, vec![(next, *sort)], vec![(Patch { what: "favourites first".into(), rva: *at, old: old.clone(), new: vec![] }, 0)]))
 }
@@ -131,7 +150,9 @@ mod tests {
     fn proto(list: Option<&[&str]>) -> Value {
         let len = |f: u8, b: &[u8]| [&[f << 3 | 2, b.len() as u8], b].concat();
         let mut p = len(1, b"");
-        if let Some(l) = list { p.extend(len(5, &l.iter().flat_map(|e| len(1, e.as_bytes())).collect::<Vec<_>>())) }
+        if let Some(l) = list {
+            p.extend(len(5, &l.iter().flat_map(|e| len(1, e.as_bytes())).collect::<Vec<_>>()))
+        }
         STANDARD.encode(p).into()
     }
     #[test]
@@ -143,13 +164,24 @@ mod tests {
     #[test]
     fn favourites_get_the_best_scores() {
         #[repr(C)]
-        struct Match { room: usize, name: *const u8, len: usize, score: f64, kind: u64, x: [u64; 3], id: u64, y: u64 }
+        struct Match {
+            room: usize,
+            name: *const u8,
+            len: usize,
+            score: f64,
+            kind: u64,
+            x: [u64; 3],
+            id: u64,
+            y: u64,
+        }
         let one = |name: &'static str, kind, id, score| Match { room: 0, name: name.as_ptr(), len: name.len(), score, kind, x: [0; 3], id, y: 0 };
         let v = [one("smile", 2, 0, 3.), one("smirk", 2, 0, 2.), one("mine", 1, 123456789012345678, 1.), one("smile", 1, 5, 4.)];
         let vec = [v.len(), v.as_ptr() as usize, v.len()];
         let mut mem = vec![0u8; ROOM];
         // The instructions as they'd be in Discord, going on to a function that changes nothing.
-        extern "C" fn sort(v: *const usize, limit: usize) -> usize { unsafe { *v.add(2) + limit } }
+        extern "C" fn sort(v: *const usize, limit: usize) -> usize {
+            unsafe { *v.add(2) + limit }
+        }
         let (mut c, memory, next) = code();
         c[memory..memory + 8].copy_from_slice(&(mem.as_ptr() as u64).to_le_bytes());
         c[next..next + 8].copy_from_slice(&(sort as *const () as u64).to_le_bytes());
@@ -161,7 +193,9 @@ mod tests {
             v.iter().map(|m| std::ptr::read_volatile(&m.score) > 1e8).collect::<Vec<_>>()
         };
         assert_eq!(run(), [false; 4]);
-        for (at, b) in writes(&[key("smirk"), 123456789012345678], 1) { mem[at..at + b.len()].copy_from_slice(&b) }
+        for (at, b) in writes(&[key("smirk"), 123456789012345678], 1) {
+            mem[at..at + b.len()].copy_from_slice(&b)
+        }
         assert_eq!(run(), [false, true, true, false]);
     }
 }

@@ -5,7 +5,11 @@
 //! of it, one for the buttons that show up over a message and one for whether a message can be edited. Our code runs in place of those: for a message in the memory
 //! shared with cutecord it gives the answer they have for "no", and for any other it goes on to them. The last
 //! message, for the reaction, it looks for by itself, the way Discord does.
-use crate::{logged, scan::{Patch, Pe}, sidebar::Extension};
+use crate::{
+    logged,
+    scan::{Patch, Pe},
+    sidebar::Extension,
+};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 
@@ -18,7 +22,8 @@ const GONE: [&str; 11] = ["add-reaction", "edit", "reply", "forward", "thread", 
 // where the message is in what an entry is made from, where it is in the menu, where the id is in a message, and
 // where a channel has the ring of its messages: size, start of the memory, first one, how many.
 // Everything Discord's functions get stays as it is, so that they can go on as if they had been called themselves.
-core::arch::global_asm!(r#"
+core::arch::global_asm!(
+    r#"
 .globl cc_kept_entry
 .globl cc_kept_quick
 .globl cc_kept_edit
@@ -123,8 +128,17 @@ cc_kept_hover:
 .p2align 3
 cc_kept_slots: .fill 13, 8, 0
 cc_kept_end:
-"#);
-extern "C" { fn cc_kept_entry(); fn cc_kept_quick(); fn cc_kept_edit(); fn cc_kept_last(); fn cc_kept_hover(); static cc_kept_slots: u8; static cc_kept_end: u8; }
+"#
+);
+extern "C" {
+    fn cc_kept_entry();
+    fn cc_kept_quick();
+    fn cc_kept_edit();
+    fn cc_kept_last();
+    fn cc_kept_hover();
+    static cc_kept_slots: u8;
+    static cc_kept_end: u8;
+}
 
 /// The instructions, where each of the five parts starts and where the slots are.
 fn code() -> (Vec<u8>, [usize; 5], usize) {
@@ -136,18 +150,28 @@ fn code() -> (Vec<u8>, [usize; 5], usize) {
     }
 }
 
-fn number(b: &[u8]) -> usize { u32::from_le_bytes(b.try_into().unwrap()) as usize }
+fn number(b: &[u8]) -> usize {
+    u32::from_le_bytes(b.try_into().unwrap()) as usize
+}
 
 /// The id of each entry, from the code that returns them: `lea rax, [id]; mov edx, length; ret`, the last two
 /// maybe shared with others. None for those that have two.
 fn ids(pe: &Pe, table: usize) -> Vec<Option<String>> {
     let rel = |at: usize| Some((at + 4).wrapping_add(i32::from_le_bytes(pe.bytes(at, 4)?.try_into().ok()?) as isize as usize));
     let one = |at: usize| {
-        if pe.bytes(at, 3)? != [0x48, 0x8d, 0x05] { return None }
+        if pe.bytes(at, 3)? != [0x48, 0x8d, 0x05] {
+            return None;
+        }
         let (text, mut t) = (rel(at + 3)?, at + 7);
-        match pe.bytes(t, 1)?[0] { 0xeb => t = (t + 2).wrapping_add(pe.bytes(t + 1, 1)?[0] as i8 as isize as usize), 0xe9 => t = rel(t + 1)?, _ => {} }
+        match pe.bytes(t, 1)?[0] {
+            0xeb => t = (t + 2).wrapping_add(pe.bytes(t + 1, 1)?[0] as i8 as isize as usize),
+            0xe9 => t = rel(t + 1)?,
+            _ => {}
+        }
         let d = pe.bytes(t, 6)?;
-        if d[0] != 0xba || d[5] != 0xc3 { return None }
+        if d[0] != 0xba || d[5] != 0xc3 {
+            return None;
+        }
         String::from_utf8(pe.bytes(text, Some(number(&d[1..5])).filter(|n| *n < 64)?)?.to_vec()).ok()
     };
     (0..64).map(|i| one((rel(table + i * 4)?).wrapping_sub(4 + i * 4))).collect()
@@ -155,24 +179,35 @@ fn ids(pe: &Pe, table: usize) -> Vec<Option<String>> {
 
 pub fn find(pe: &Pe) -> Result<Extension> {
     const WHAT: &str = "menu of deleted messages";
-    let one = |v: Vec<usize>, what: &str| -> Result<usize> { let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) }; Ok(x) };
+    let one = |v: Vec<usize>, what: &str| -> Result<usize> {
+        let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) };
+        Ok(x)
+    };
     let only = |re: &str, what: &str| -> Result<usize> { one(pe.code_matches(&Regex::new(re)?)?, what) };
     let to = |at: usize| -> Result<usize> { Ok((at + 4).wrapping_add(i32::from_le_bytes(pe.bytes(at, 4).context("code")?.try_into()?) as isize as usize)) };
     let n = |at: usize| -> Result<usize> { Ok(number(pe.bytes(at, 4).context("code")?)) };
-    let patch = |call: usize| -> Result<Patch> { Ok(Patch { what: WHAT.into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("code")?.into(), new: vec![] }) };
-    let has = |f: usize, what: &[u8]| -> Result<bool> { let (a, z) = pe.function_range(f)?; Ok(memchr::memmem::find(pe.bytes(a, z - a).context("code")?, what).is_some()) };
+    let patch =
+        |call: usize| -> Result<Patch> { Ok(Patch { what: WHAT.into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("code")?.into(), new: vec![] }) };
+    let has = |f: usize, what: &[u8]| -> Result<bool> {
+        let (a, z) = pe.function_range(f)?;
+        Ok(memchr::memmem::find(pe.bytes(a, z - a).context("code")?, what).is_some())
+    };
 
     // What makes an entry: mov r13, [rdx]; movzx eax, byte [r8]; and a jump by that.
     let entry = pe.function_start(only(r"(?s-u)\x4c\x8b\x2a\x41\x0f\xb6\x00\x48\x8d\x0d....\x48\x63\x04\x81\x48\x01\xc8\xff\xe0", "ways to make an entry")?)?;
     let (_, end) = pe.function_range(entry)?;
     // "None" is mov [rsi], -1, with rsi from rcx.
     let none = |f| Ok::<_, anyhow::Error>(has(f, &[0x48, 0xc7, 0x06, 255, 255, 255, 255])? && has(f, &[0x48, 0x89, 0xce])?);
-    if !none(entry)? { bail!("{WHAT}: every entry is always there") }
+    if !none(entry)? {
+        bail!("{WHAT}: every entry is always there")
+    }
     // Its entries' ids, from a function it calls: movzx eax, byte [rcx]; and a jump by that.
     let mut bits = vec![];
     for at in pe.code_matches(&Regex::new(r"(?s-u)\x0f\xb6\x01\x48\x8d\x15....\x48\x63\x04\x82\x48\x01\xd0\xff\xe0")?)? {
         let ids = ids(pe, to(at + 6)?);
-        if ids[0].as_deref() != Some(GONE[0]) || !pe.callers(at)?.iter().any(|c| (entry..end).contains(c)) { continue }
+        if ids[0].as_deref() != Some(GONE[0]) || !pe.callers(at)?.iter().any(|c| (entry..end).contains(c)) {
+            continue;
+        }
         let mut b = 0u64;
         for g in GONE {
             let v: Vec<usize> = (0..64).filter(|i| ids[*i].as_deref() == Some(g)).collect();
@@ -185,54 +220,98 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let entries = pe.callers(entry)?;
     for c in &entries {
         let d = pe.bytes(c + 5, 16).context("code")?;
-        if !d.windows(4).any(|w| matches!(w[0], 0x48 | 0x49) && w[1] == 0x83 && w[2] & 0xf8 == 0xf8 && w[3] == 255) { bail!("{WHAT}: unexpected use of an entry") }
+        if !d.windows(4).any(|w| matches!(w[0], 0x48 | 0x49) && w[1] == 0x83 && w[2] & 0xf8 == 0xf8 && w[3] == 255) {
+            bail!("{WHAT}: unexpected use of an entry")
+        }
     }
-    if entries.is_empty() { bail!("{WHAT}: no entries") }
+    if entries.is_empty() {
+        bail!("{WHAT}: no entries")
+    }
 
     // What makes the menu copies the message: mov rdx, [rdi + message]; lea rcx, ..; call; nop; lea rdx, ..; mov r8d, size
     let at = only(r"(?s-u)\x48\x8b\x97....\x48\x8d\x8d....\xe8....\x90\x48\x8d\x95....\x41\xb8....\x4c\x8b\xb5....\x4c\x89\xf1\xe8....\x4c\x89\xb5", "menus")?;
     let (message, copy, size) = (n(at + 3)?, to(at + 15)?, pe.bytes(at + 29, 4).context("code")?);
     // An entry copies it again: mov r12, [r13 + from]; call; mov .., rax; mov rdx, [r12]; lea rcx, ..; call the same; and the same size.
     let re = Regex::new(r"(?s-u)\x4d\x8b\x65(.)\xe8....\x48\x89\x85....\x49\x8b\x14\x24\x48\x8d\x8d....\xe8(....)\x90\x48\x8d\x95....\x41\xb8(....)")?;
-    let v = re.captures_iter(pe.bytes(entry, end - entry).context("code")?).filter(|c| to(entry + c.get(2).unwrap().start()).is_ok_and(|t| t == copy) && &c[3] == size).map(|c| c[1][0] as usize).collect();
+    let v = re
+        .captures_iter(pe.bytes(entry, end - entry).context("code")?)
+        .filter(|c| to(entry + c.get(2).unwrap().start()).is_ok_and(|t| t == copy) && &c[3] == size)
+        .map(|c| c[1][0] as usize)
+        .collect();
     let from = one(v, "messages of an entry")?;
 
     // Whether there are reactions to pick from: not with a selection, else a check of [rcx + message].
-    let quick = only(r"(?s-u)\x48\x83\x79.\xff\x74.\x31\xf6\xeb.\x48\x89\xce\x4c\x8d\x05....\x48\x8d\x7d.\x48\x89\xf9\xe8....\x48\x8b\x17\x48\x83\xc2\x10\x4c\x8b\x86....\x48\x8d\x4d.\xe8", "checks for reactions")?;
-    if n(quick + 43)? != message { bail!("{WHAT}: reactions for something else") }
+    let quick = only(
+        r"(?s-u)\x48\x83\x79.\xff\x74.\x31\xf6\xeb.\x48\x89\xce\x4c\x8d\x05....\x48\x8d\x7d.\x48\x89\xf9\xe8....\x48\x8b\x17\x48\x83\xc2\x10\x4c\x8b\x86....\x48\x8d\x4d.\xe8",
+        "checks for reactions",
+    )?;
+    if n(quick + 43)? != message {
+        bail!("{WHAT}: reactions for something else")
+    }
     // That one looks its channel up: add rdi, channel. The message's own id is right before it.
     let check = to(quick + 52)?;
-    let id = Regex::new(r"(?s-u)\x48\x81\xc7(....)\x4c\x89\xe1\x48\x89\xfa\xe8")?.captures(pe.bytes(check, 0x80).context("code")?).map(|c| number(&c[1])).context("menu of deleted messages: no channel")? - 8;
+    let id = Regex::new(r"(?s-u)\x48\x81\xc7(....)\x4c\x89\xe1\x48\x89\xfa\xe8")?
+        .captures(pe.bytes(check, 0x80).context("code")?)
+        .map(|c| number(&c[1]))
+        .context("menu of deleted messages: no channel")?
+        - 8;
     // It says no to everything for messages it knows nothing about: xmm0 is zero; movdqu [rsi], xmm0; mov qword [rsi + 15], 0
-    if !has(check, &[0xf3, 0x0f, 0x7f, 0x06, 0x48, 0xc7, 0x46, 15, 0, 0, 0, 0])? { bail!("{WHAT}: other permissions") }
+    if !has(check, &[0xf3, 0x0f, 0x7f, 0x06, 0x48, 0xc7, 0x46, 15, 0, 0, 0, 0])? {
+        bail!("{WHAT}: other permissions")
+    }
     let quick = pe.function_start(quick)?;
     let quicks = pe.callers(quick)?;
-    if quicks.is_empty() { bail!("{WHAT}: no reactions") }
+    if quicks.is_empty() {
+        bail!("{WHAT}: no reactions")
+    }
 
     // The buttons over a message ask that too.
     let bars = pe.users_of(b"MessageHoverBar")?;
     let bar = one(pe.callers(check)?.into_iter().filter(|c| pe.function_start(*c).is_ok_and(|f| bars.contains(&f))).collect(), "bars with buttons")?;
 
     // The up arrow goes through the messages: lea rcx, [r12 + 16]; mov rdx, rsi; call; ..; test al, al; je
-    let edit = only(r"(?s-u)\x4d\x8d\x77\xf0\x4d\x8b\x67\xf0\x49\x8d\x4c\x24\x10\x48\x89\xf2\xe8....\x48\x89\xe9\x4c\x89\xea\x84\xc0\x74", "searches for a message to edit")? + 16;
+    let edit = only(
+        r"(?s-u)\x4d\x8d\x77\xf0\x4d\x8b\x67\xf0\x49\x8d\x4c\x24\x10\x48\x89\xf2\xe8....\x48\x89\xe9\x4c\x89\xea\x84\xc0\x74",
+        "searches for a message to edit",
+    )? + 16;
     // and uses the id of the one it found: mov rcx, [r12 + 16 + id]
-    if !has(edit, &[&[0x49, 0x8b, 0x8c, 0x24][..], &(id as u32 + 16).to_le_bytes()].concat())? { bail!("{WHAT}: ids are somewhere else") }
+    if !has(edit, &[&[0x49, 0x8b, 0x8c, 0x24][..], &(id as u32 + 16).to_le_bytes()].concat())? {
+        bail!("{WHAT}: ids are somewhere else")
+    }
 
     // The last message of a channel, from the end of a ring: its length; no messages; the memory, the first one and the size.
-    let last = only(r"(?s-u)\x48\x8b\x89....\x48\x8d\x15....\xe8....\x48\x29\xc2\x75.\x31\xc0\x31\xc9\x45\x31\xc0\x4c\x8b\x8e....\x4d\x85\xc0\x75.\xeb.\x48\x03\x86....\x48\x8b\x8e", "last messages")?;
+    let last = only(
+        r"(?s-u)\x48\x8b\x89....\x48\x8d\x15....\xe8....\x48\x29\xc2\x75.\x31\xc0\x31\xc9\x45\x31\xc0\x4c\x8b\x8e....\x4d\x85\xc0\x75.\xeb.\x48\x03\x86....\x48\x8b\x8e",
+        "last messages",
+    )?;
     let (len, start, first, size) = (n(last + 3)?, n(last + 34)?, n(last + 48)?, n(last + 55)?);
     let last = pe.function_start(last)?;
     // Goes back 16 bytes at a time to one with a zero in it: cmp [rdx + 8], 0; and gives its id: mov rax, [rdx]; mov rdx, [rax + 16 + id]
-    if !has(last, &[0x48, 0x83, 0xc2, 0xf0])? || !has(last, &[0x80, 0x7a, 8, 0])? || !has(last, &[&[0x48, 0x8b, 0x02, 0x48, 0x8b, 0x90][..], &(id as u32 + 16).to_le_bytes(), &[0xb8, 1, 0, 0, 0]].concat())? { bail!("{WHAT}: the last message is found differently") }
+    if !has(last, &[0x48, 0x83, 0xc2, 0xf0])?
+        || !has(last, &[0x80, 0x7a, 8, 0])?
+        || !has(last, &[&[0x48, 0x8b, 0x02, 0x48, 0x8b, 0x90][..], &(id as u32 + 16).to_le_bytes(), &[0xb8, 1, 0, 0, 0]].concat())?
+    {
+        bail!("{WHAT}: the last message is found differently")
+    }
     // Where "+:emoji:" asks for it: after looking for the plus and the colon.
-    let v = pe.callers(last)?.into_iter().filter(|c| [b'+', b':'].iter().all(|l| pe.function_start(*c).and_then(|f| has(f, &[0x41, 0xb8, *l, 0, 0, 0])).unwrap_or(false))).collect();
+    let v = pe
+        .callers(last)?
+        .into_iter()
+        .filter(|c| [b'+', b':'].iter().all(|l| pe.function_start(*c).and_then(|f| has(f, &[0x41, 0xb8, *l, 0, 0, 0])).unwrap_or(false)))
+        .collect();
     let react = one(v, "reactions by text")?;
 
     let (mut code, parts, slots) = code();
-    for (i, n) in [bits, from, message, id, size, start, first, len].into_iter().enumerate() { code[slots + 32 + i * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes()) }
+    for (i, n) in [bits, from, message, id, size, start, first, len].into_iter().enumerate() {
+        code[slots + 32 + i * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes())
+    }
     let mut calls = vec![(patch(edit)?, parts[2]), (patch(react)?, parts[3]), (patch(bar)?, parts[4])];
-    for c in entries { calls.push((patch(c)?, parts[0])) }
-    for c in quicks { calls.push((patch(c)?, parts[1])) }
+    for c in entries {
+        calls.push((patch(c)?, parts[0]))
+    }
+    for c in quicks {
+        calls.push((patch(c)?, parts[1]))
+    }
     Ok(Extension::hooks(code, slots, vec![(slots + 8, entry), (slots + 16, quick), (slots + 24, to(edit + 1)?), (slots + 96, check)], calls))
 }
 
@@ -242,7 +321,8 @@ mod tests {
     use std::arch::asm;
 
     // A stand-in for Discord's functions: says what it got, and changes everything a function may change.
-    core::arch::global_asm!(r#"
+    core::arch::global_asm!(
+        r#"
     cc_kept_test:
         mov rax, rcx
         add rax, rdx
@@ -255,8 +335,11 @@ mod tests {
         mov r10, -1
         mov r11, -1
         ret
-    "#);
-    extern "C" { fn cc_kept_test(); }
+    "#
+    );
+    extern "C" {
+        fn cc_kept_test();
+    }
 
     #[test]
     fn deleted_messages_offer_less() {
@@ -264,7 +347,26 @@ mod tests {
         let ids: Vec<u64> = (1..3000).map(|i| 1_400_000_000_000_000_000 + (i << 22)).collect();
         let room = logged::tests::filled(&ids);
         let (mut c, parts, slots) = code();
-        for (i, v) in [room.as_ptr() as u64, cc_kept_test as *const () as u64, cc_kept_test as *const () as u64, cc_kept_test as *const () as u64, 1 << 0 | 1 << 5 | 1 << 63, 0x50, 0x80, 0x18, 8, 16, 24, 32, cc_kept_test as *const () as u64].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
+        for (i, v) in [
+            room.as_ptr() as u64,
+            cc_kept_test as *const () as u64,
+            cc_kept_test as *const () as u64,
+            cc_kept_test as *const () as u64,
+            1 << 0 | 1 << 5 | 1 << 63,
+            0x50,
+            0x80,
+            0x18,
+            8,
+            16,
+            24,
+            32,
+            cc_kept_test as *const () as u64,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes())
+        }
         unsafe {
             let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
             std::ptr::copy_nonoverlapping(c.as_ptr(), at, c.len());
@@ -287,7 +389,11 @@ mod tests {
                     let (mut out, action) = ([3u64; 2], [tag, 9]);
                     let (o, e, x) = (out.as_mut_ptr() as u64, &raw const env as u64, action.as_ptr() as u64);
                     let r = call(parts[0], o, e, x);
-                    if gone && listed { assert_eq!((r, std::ptr::read_volatile(&out)), (o, [u64::MAX, 3])) } else { assert_eq!((r, std::ptr::read_volatile(&out)), (o.wrapping_add(e).wrapping_add(x) + 5, [3, 3])) }
+                    if gone && listed {
+                        assert_eq!((r, std::ptr::read_volatile(&out)), (o, [u64::MAX, 3]))
+                    } else {
+                        assert_eq!((r, std::ptr::read_volatile(&out)), (o.wrapping_add(e).wrapping_add(x) + 5, [3, 3]))
+                    }
                 }
                 assert_eq!(call(parts[1], env, 6, 7), if gone { 0 } else { env + 18 });
                 assert_eq!(call(parts[2], held, 6, 7), if gone { 0 } else { held + 18 });
@@ -300,10 +406,21 @@ mod tests {
             }
             // The ring: from the third place on, over its end. Every fourth is one Discord skips by itself.
             let (a, b) = (ids[7], ids[0] + 1);
-            for (list, last) in [(vec![], None), (vec![b], Some(b)), (vec![b, b + 1], Some(b + 1)), (vec![b, b + 1, a], Some(b + 1)), (vec![b, a, a, 5, a], Some(b)), (vec![a, a], None), (vec![b, b + 1, b + 2, 5], Some(b + 2)), (vec![b, b + 1, a, 5, a], Some(b + 1))] {
+            for (list, last) in [
+                (vec![], None),
+                (vec![b], Some(b)),
+                (vec![b, b + 1], Some(b + 1)),
+                (vec![b, b + 1, a], Some(b + 1)),
+                (vec![b, a, a, 5, a], Some(b)),
+                (vec![a, a], None),
+                (vec![b, b + 1, b + 2, 5], Some(b + 2)),
+                (vec![b, b + 1, a, 5, a], Some(b + 1)),
+            ] {
                 let held: Vec<[u64; 6]> = list.iter().map(|i| [0, 0, 0, 0, 0, *i]).collect();
                 let mut ring = [[1u64, 1]; 5];
-                for (i, h) in held.iter().enumerate() { ring[(i + 2) % 5] = [h.as_ptr() as u64, 0xff00 | (i % 4 == 3) as u64] }
+                for (i, h) in held.iter().enumerate() {
+                    ring[(i + 2) % 5] = [h.as_ptr() as u64, 0xff00 | (i % 4 == 3) as u64]
+                }
                 let channel = [0u64, 5, ring.as_ptr() as u64, 2, held.len() as u64];
                 let (r, id): (u64, u64);
                 asm!("mov r12, rsp", "and rsp, -16", "sub rsp, 32", "call r14", "mov rsp, r12", in("r14") at.add(parts[3]), in("rcx") channel.as_ptr(), lateout("rax") r, lateout("rdx") id, out("r12") _, clobber_abi("win64"));
@@ -319,7 +436,11 @@ mod tests {
         let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
         let pe = Pe::open(std::path::Path::new(&p)).unwrap();
         let (b, p) = find(&pe).unwrap().place(pe.base, pe.base + 0x3000_0000).unwrap();
-        println!("{:x?} {:x?}", b[code().2..].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(), p.iter().map(|p| p.rva).collect::<Vec<_>>());
+        println!(
+            "{:x?} {:x?}",
+            b[code().2..].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(),
+            p.iter().map(|p| p.rva).collect::<Vec<_>>()
+        );
         assert_eq!(p.len(), 7);
     }
 }

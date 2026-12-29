@@ -2,7 +2,13 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub struct Info { pub id: &'static str, pub name: &'static str, pub tags: &'static [&'static str], pub restart: bool, pub about: &'static str }
+pub struct Info {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub tags: &'static [&'static str],
+    pub restart: bool,
+    pub about: &'static str,
+}
 
 macro_rules! plugins {
     ($($id:ident $name:literal [$($tag:literal),*] $default:literal $($restart:ident)? $about:literal;)*) => {
@@ -71,7 +77,9 @@ plugins! {
 }
 /// Always on, like in Vencord.
 pub const REQUIRED: &[&str] = &["no_track"];
-pub fn info(id: &str) -> Option<&'static Info> { PLUGINS.iter().find(|p| p.id == id) }
+pub fn info(id: &str) -> Option<&'static Info> {
+    PLUGINS.iter().find(|p| p.id == id)
+}
 
 /// How an option is edited.
 #[derive(Clone, Copy, PartialEq)]
@@ -85,13 +93,34 @@ pub enum Kind {
     Ids,
     /// Text or a number.
     Text,
-    Rules, Lines,
+    Rules,
+    Lines,
 }
-pub struct Opt { pub id: &'static str, pub plugin: &'static str, pub name: &'static str, pub kind: Kind, pub about: &'static str }
-const fn opt(id: &'static str, plugin: &'static str, name: &'static str, kind: Kind, about: &'static str) -> Opt { Opt { id, plugin, name, kind, about } }
+pub struct Opt {
+    pub id: &'static str,
+    pub plugin: &'static str,
+    pub name: &'static str,
+    pub kind: Kind,
+    pub about: &'static str,
+}
+const fn opt(id: &'static str, plugin: &'static str, name: &'static str, kind: Kind, about: &'static str) -> Opt {
+    Opt { id, plugin, name, kind, about }
+}
 
 /// FakeNitro's picture sizes.
-const SIZES: Kind = Kind::Choice(&[("16", "16px"), ("32", "32px"), ("48", "48px"), ("56", "56px"), ("64", "64px"), ("96", "96px"), ("128", "128px"), ("160", "160px"), ("256", "256px"), ("512", "512px"), ("1024", "1024px")]);
+const SIZES: Kind = Kind::Choice(&[
+    ("16", "16px"),
+    ("32", "32px"),
+    ("48", "48px"),
+    ("56", "56px"),
+    ("64", "64px"),
+    ("96", "96px"),
+    ("128", "128px"),
+    ("160", "160px"),
+    ("256", "256px"),
+    ("512", "512px"),
+    ("1024", "1024px"),
+]);
 
 pub const OPTIONS: &[Opt] = &[
     opt("anonymise_method", "anonymise_file_names", "Method", Kind::Choice(&[("random", "Random Characters"), ("consistent", "Consistent"), ("timestamp", "Timestamp")]), "Anonymising method"),
@@ -187,14 +216,34 @@ pub const OPTIONS: &[Opt] = &[
 ];
 
 /// LoadingQuotes' own.
-pub const QUOTES: &[&str] = &["fluffing the pillows...", "teaching wumpus to purr", "warming up your friends list", "sprinkling glitter on the gateway",
-    "you look really nice today", "petting every single pixel", "the hamsters are on their tea break", "tucking your messages in",
-    "counting sheep, then hugging them", "putting tiny hats on the packets", "nyaa~ almost there", "brewing something cozy",
-    "drink some water, okay?", "finding the comfiest socks", "sending a cat to fetch your DMs", "stay cute, it's nearly done"];
+pub const QUOTES: &[&str] = &[
+    "fluffing the pillows...",
+    "teaching wumpus to purr",
+    "warming up your friends list",
+    "sprinkling glitter on the gateway",
+    "you look really nice today",
+    "petting every single pixel",
+    "the hamsters are on their tea break",
+    "tucking your messages in",
+    "counting sheep, then hugging them",
+    "putting tiny hats on the packets",
+    "nyaa~ almost there",
+    "brewing something cozy",
+    "drink some water, okay?",
+    "finding the comfiest socks",
+    "sending a cat to fetch your DMs",
+    "stay cute, it's nearly done",
+];
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
-pub struct Rule { pub name: String, pub find: String, pub replace: String, pub regex: bool, pub only_if_includes: String }
+pub struct Rule {
+    pub name: String,
+    pub find: String,
+    pub replace: String,
+    pub regex: bool,
+    pub only_if_includes: String,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -310,19 +359,115 @@ pub struct Settings {
 /// ShowMeYourName's mode, also from what it was before.
 fn mode<'a, D: serde::Deserializer<'a>>(d: D) -> Result<String, D::Error> {
     let t = String::deserialize(d)?;
-    Ok(match (t.find("{username}"), t.find("{nick}")) { (Some(u), Some(n)) if n < u => "nick-user", (Some(_), Some(_)) => "user-nick", (Some(_), None) => "user", (None, Some(_)) => "nick", _ => &t }.into())
+    Ok(match (t.find("{username}"), t.find("{nick}")) {
+        (Some(u), Some(n)) if n < u => "nick-user",
+        (Some(_), Some(_)) => "user-nick",
+        (Some(_), None) => "user",
+        (None, Some(_)) => "nick",
+        _ => &t,
+    }
+    .into())
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            anonymise_method: "random".into(), anonymise_length: 7, anonymise_name: "image".into(), silent_typing_except: vec![],
-            plugins: Default::default(), favorites: vec![], name_mode: "user-nick".into(), friend_nicknames: "dms".into(), display_names: false, names_in_replies: false, timer_format: "stopwatch".into(), timer_in_card: true, original_images_in_chat: false, count_in_tooltip: true, count_in_list: true, voice_activity: true, role_chat_mentions: true, role_member_list: true, role_voice_users: true, role_reactors_list: true, role_poll_results: true, role_messages: false, role_message_saturation: 30, show_timeouts: true, show_invites_paused: true, show_mod_view: true, delete_style: "text".into(), log_deletes: true, collapse_deleted: false, log_edits: true, log_attachments: true, inline_edits: true, logger_ignore_bots: true, logger_ignore_self: false,
-            channel_filter: "all".into(), show_mode: "lock".into(), platform_in_list: true, platform_in_messages: true, platform_as_badges: true, color_mobile_indicator: true, voice_in_profile: true, voice_in_member_list: true, voice_in_messages: true, typing_mode: "both".into(), typing_in_current_channel: true, typing_in_muted_channels: false, typing_by_ignored_users: false, typing_by_blocked_users: false,
-            logger_ignore_users: vec![], logger_ignore_channels: vec![], logger_ignore_servers: vec![],
-            click_to_delete: true, click_to_edit: true, click_to_reply: true, click_needs_modifier: false, fake_nitro_emojis: true, fake_nitro_stickers: true,
-            fake_nitro_sticker_size: 160, fake_nitro_transform_emojis: true, fake_nitro_transform_stickers: true, fake_nitro_transform_compound: false, fake_nitro_stream_quality: true, fake_nitro_no_embed_check: false, request_dates: false, fake_nitro_links: true, fake_nitro_link_text: "{{NAME}}".into(),
-            reply_ping_users: vec![], reply_ping_roles: vec![], reply_ping_listed: true, inverse_shift_reply: false, fake_nitro_emoji_size: 48, text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }], raw_click: "Left".into(), raw_message_menu: false, raw_button: true, history_button: true, raw_sort: true, raw_strip: true, icon_format: "webp".into(), icon_size: 1024, who_reacted_clickable: true, reaction_limit: 8, reactor_limit: 0, who_reacted_not_read_only: false, loading_event_quotes: true, loading_preset_quotes: true, loading_discord_quotes: false, loading_quotes: vec![], loading_delimiter: "|".into(), disable_analytics: true, allow_badge_tracking: false, free_will_lockout: true, free_will_onboarding: true, volume_multiplier: 2., gradient: None, boosted_volumes: Default::default(),
+            anonymise_method: "random".into(),
+            anonymise_length: 7,
+            anonymise_name: "image".into(),
+            silent_typing_except: vec![],
+            plugins: Default::default(),
+            favorites: vec![],
+            name_mode: "user-nick".into(),
+            friend_nicknames: "dms".into(),
+            display_names: false,
+            names_in_replies: false,
+            timer_format: "stopwatch".into(),
+            timer_in_card: true,
+            original_images_in_chat: false,
+            count_in_tooltip: true,
+            count_in_list: true,
+            voice_activity: true,
+            role_chat_mentions: true,
+            role_member_list: true,
+            role_voice_users: true,
+            role_reactors_list: true,
+            role_poll_results: true,
+            role_messages: false,
+            role_message_saturation: 30,
+            show_timeouts: true,
+            show_invites_paused: true,
+            show_mod_view: true,
+            delete_style: "text".into(),
+            log_deletes: true,
+            collapse_deleted: false,
+            log_edits: true,
+            log_attachments: true,
+            inline_edits: true,
+            logger_ignore_bots: true,
+            logger_ignore_self: false,
+            channel_filter: "all".into(),
+            show_mode: "lock".into(),
+            platform_in_list: true,
+            platform_in_messages: true,
+            platform_as_badges: true,
+            color_mobile_indicator: true,
+            voice_in_profile: true,
+            voice_in_member_list: true,
+            voice_in_messages: true,
+            typing_mode: "both".into(),
+            typing_in_current_channel: true,
+            typing_in_muted_channels: false,
+            typing_by_ignored_users: false,
+            typing_by_blocked_users: false,
+            logger_ignore_users: vec![],
+            logger_ignore_channels: vec![],
+            logger_ignore_servers: vec![],
+            click_to_delete: true,
+            click_to_edit: true,
+            click_to_reply: true,
+            click_needs_modifier: false,
+            fake_nitro_emojis: true,
+            fake_nitro_stickers: true,
+            fake_nitro_sticker_size: 160,
+            fake_nitro_transform_emojis: true,
+            fake_nitro_transform_stickers: true,
+            fake_nitro_transform_compound: false,
+            fake_nitro_stream_quality: true,
+            fake_nitro_no_embed_check: false,
+            request_dates: false,
+            fake_nitro_links: true,
+            fake_nitro_link_text: "{{NAME}}".into(),
+            reply_ping_users: vec![],
+            reply_ping_roles: vec![],
+            reply_ping_listed: true,
+            inverse_shift_reply: false,
+            fake_nitro_emoji_size: 48,
+            text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }],
+            raw_click: "Left".into(),
+            raw_message_menu: false,
+            raw_button: true,
+            history_button: true,
+            raw_sort: true,
+            raw_strip: true,
+            icon_format: "webp".into(),
+            icon_size: 1024,
+            who_reacted_clickable: true,
+            reaction_limit: 8,
+            reactor_limit: 0,
+            who_reacted_not_read_only: false,
+            loading_event_quotes: true,
+            loading_preset_quotes: true,
+            loading_discord_quotes: false,
+            loading_quotes: vec![],
+            loading_delimiter: "|".into(),
+            disable_analytics: true,
+            allow_badge_tracking: false,
+            free_will_lockout: true,
+            free_will_onboarding: true,
+            volume_multiplier: 2.,
+            gradient: None,
+            boosted_volumes: Default::default(),
         }
     }
 }
@@ -336,18 +481,26 @@ pub fn dir() -> PathBuf {
 }
 
 impl Settings {
-    fn value(&self, id: &str) -> Option<toml::Value> { toml::Table::try_from(self).ok()?.remove(id) }
+    fn value(&self, id: &str) -> Option<toml::Value> {
+        toml::Table::try_from(self).ok()?.remove(id)
+    }
     fn put(&mut self, id: &str, v: toml::Value) -> bool {
         let Ok(mut t) = toml::Table::try_from(&*self) else { return false };
         t.insert(id.into(), v);
         t.try_into().map(|s| *self = s).is_ok()
     }
     /// Whether what's typed for an option is of no use.
-    pub fn bad(&self, id: &str, t: &str) -> bool { matches!(self.value(id), Some(toml::Value::Integer(_))) && !t.is_empty() && t.parse::<u32>().is_err() }
-    pub fn option(&self, id: &str) -> bool { self.value(id).and_then(|v| v.as_bool()) == Some(true) }
+    pub fn bad(&self, id: &str, t: &str) -> bool {
+        matches!(self.value(id), Some(toml::Value::Integer(_))) && !t.is_empty() && t.parse::<u32>().is_err()
+    }
+    pub fn option(&self, id: &str) -> bool {
+        self.value(id).and_then(|v| v.as_bool()) == Some(true)
+    }
     /// An option as text; ids are joined with commas, quotes with what the user picked for it.
     pub fn text(&self, id: &str) -> String {
-        if id == "loading_quotes" { return self.loading_quotes.join(&self.loading_delimiter) }
+        if id == "loading_quotes" {
+            return self.loading_quotes.join(&self.loading_delimiter);
+        }
         match self.value(id) {
             Some(toml::Value::String(s)) => s,
             Some(toml::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", "),
@@ -359,7 +512,13 @@ impl Settings {
     pub fn set_text(&mut self, id: &str, t: &str) {
         if id == "loading_quotes" || id == "loading_delimiter" {
             let (all, by) = if id == "loading_quotes" { (t.to_string(), self.loading_delimiter.clone()) } else { (self.text("loading_quotes"), t.to_string()) };
-            self.loading_quotes = if all.is_empty() { vec![] } else if by.is_empty() { vec![all] } else { all.split(&by).map(Into::into).collect() };
+            self.loading_quotes = if all.is_empty() {
+                vec![]
+            } else if by.is_empty() {
+                vec![all]
+            } else {
+                all.split(&by).map(Into::into).collect()
+            };
             self.loading_delimiter = by;
             return;
         }
@@ -367,44 +526,73 @@ impl Settings {
             Some(toml::Value::Boolean(_)) => t.parse().ok().map(toml::Value::Boolean),
             Some(toml::Value::Integer(_)) => if t.is_empty() { Some(0) } else { t.parse().ok() }.map(toml::Value::Integer),
             Some(toml::Value::Float(_)) => t.parse().ok().map(toml::Value::Float),
-            Some(toml::Value::Array(_)) => Some(toml::Value::Array(t.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).map(|x| x.into()).collect())),
+            Some(toml::Value::Array(_)) => {
+                Some(toml::Value::Array(t.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).map(|x| x.into()).collect()))
+            }
             _ => Some(t.into()),
         };
-        if let Some(v) = v { self.put(id, v); }
+        if let Some(v) = v {
+            self.put(id, v);
+        }
     }
-    pub fn set_option(&mut self, id: &str, on: bool) { self.set_text(id, &on.to_string()) }
+    pub fn set_option(&mut self, id: &str, on: bool) {
+        self.set_text(id, &on.to_string())
+    }
     /// Whether going from `then` to these settings needs Discord to start again.
-    pub fn needs_restart(&self, then: &Self) -> bool { !self.restarts(then).is_empty() }
+    pub fn needs_restart(&self, then: &Self) -> bool {
+        !self.restarts(then).is_empty()
+    }
     /// The plugins that do.
     pub fn restarts(&self, then: &Self) -> Vec<&'static str> {
         let (a, b) = (self.starts(), then.starts());
-        PLUGINS.iter().filter(|p| p.restart && self.plugins.get(p.id) != then.plugins.get(p.id) || a.iter().zip(&b).any(|(a, b)| a.0 == p.id && a != b)).map(|p| p.name).collect()
+        PLUGINS
+            .iter()
+            .filter(|p| p.restart && self.plugins.get(p.id) != then.plugins.get(p.id) || a.iter().zip(&b).any(|(a, b)| a.0 == p.id && a != b))
+            .map(|p| p.name)
+            .collect()
     }
     /// MessageLogger: whether deleted messages are drawn in red, which needs code in Discord.
-    pub fn red_deletes(&self) -> bool { self.plugins.message_logger && self.delete_style != "cutecord" }
-    pub fn colored_messages(&self) -> bool { self.plugins.role_color_everywhere && self.role_messages }
+    pub fn red_deletes(&self) -> bool {
+        self.plugins.message_logger && self.delete_style != "cutecord"
+    }
+    pub fn colored_messages(&self) -> bool {
+        self.plugins.role_color_everywhere && self.role_messages
+    }
     /// CallTimer: people in voice channels have a card even without anything to show there.
-    pub fn times_on_cards(&self) -> bool { self.plugins.call_timer && self.timer_in_card }
+    pub fn times_on_cards(&self) -> bool {
+        self.plugins.call_timer && self.timer_in_card
+    }
     /// PlatformIndicators: phones on avatars in the colour of the status.
-    pub fn colored_phones(&self) -> bool { self.plugins.platform_indicators && self.color_mobile_indicator }
+    pub fn colored_phones(&self) -> bool {
+        self.plugins.platform_indicators && self.color_mobile_indicator
+    }
     /// Options that only matter when Discord starts, as text, with their plugin. Those of plugins that are off don't count.
     fn starts(&self) -> [(&'static str, String); 8] {
         let p = &self.plugins;
         let t = |x: &dyn std::fmt::Debug| format!("{x:?}");
-        [("loading_quotes", t(&p.loading_quotes.then_some((self.loading_event_quotes, self.loading_preset_quotes, self.loading_discord_quotes, &self.loading_quotes)))),
+        [
+            (
+                "loading_quotes",
+                t(&p.loading_quotes.then_some((self.loading_event_quotes, self.loading_preset_quotes, self.loading_discord_quotes, &self.loading_quotes))),
+            ),
             ("sort_friend_requests", t(&(p.sort_friend_requests && self.request_dates))),
             ("fake_nitro", t(&p.fake_nitro.then_some(self.fake_nitro_stream_quality))),
             ("message_logger", t(&(p.message_logger.then_some(self.collapse_deleted), self.red_deletes()))),
             ("role_color_everywhere", t(&self.colored_messages())),
             ("permission_free_will", t(&p.permission_free_will.then_some((self.free_will_lockout, self.free_will_onboarding)))),
             ("volume_booster", t(&p.volume_booster.then_some(self.volume_multiplier))),
-            ("show_hidden_things", t(&p.show_hidden_things.then_some((self.show_timeouts, self.show_invites_paused, self.show_mod_view))))]
+            ("show_hidden_things", t(&p.show_hidden_things.then_some((self.show_timeouts, self.show_invites_paused, self.show_mod_view)))),
+        ]
     }
-    pub fn at_start(&self) -> String { format!("{:?}", self.starts()) }
+    pub fn at_start(&self) -> String {
+        format!("{:?}", self.starts())
+    }
     /// Replaces everything with a file made by Export.
     pub fn import(text: &str) -> anyhow::Result<Self> {
         let t: toml::Table = text.parse()?;
-        if !t.contains_key("plugins") { anyhow::bail!("this isn't a cutecord settings file") }
+        if !t.contains_key("plugins") {
+            anyhow::bail!("this isn't a cutecord settings file")
+        }
         let mut s: Self = toml::from_str(text)?;
         s.old_choices();
         Ok(s)
@@ -413,27 +601,47 @@ impl Settings {
         let p = dir().join("settings.toml");
         match std::fs::read_to_string(&p) {
             // The presets used to be saved as the user's own quotes.
-            Ok(t) => toml::from_str(&t).map(|mut s: Self| { if s.loading_quotes == QUOTES { s.loading_quotes.clear() } s.old_choices(); s }).unwrap_or_else(|e| {
-                // Never overwrite a file the user broke by hand.
-                let _ = std::fs::copy(&p, p.with_extension("toml.bad"));
-                eprintln!("settings.toml: {e}; using defaults (your file was kept as settings.toml.bad)");
-                Self::default()
-            }),
-            Err(_) => { let s = Self::default(); s.save(); s }
+            Ok(t) => toml::from_str(&t)
+                .map(|mut s: Self| {
+                    if s.loading_quotes == QUOTES {
+                        s.loading_quotes.clear()
+                    }
+                    s.old_choices();
+                    s
+                })
+                .unwrap_or_else(|e| {
+                    // Never overwrite a file the user broke by hand.
+                    let _ = std::fs::copy(&p, p.with_extension("toml.bad"));
+                    eprintln!("settings.toml: {e}; using defaults (your file was kept as settings.toml.bad)");
+                    Self::default()
+                }),
+            Err(_) => {
+                let s = Self::default();
+                s.save();
+                s
+            }
         }
     }
     /// The note was the default once, before there was red like in Vencord. Whoever wants it now picks it.
     fn old_choices(&mut self) {
-        if self.delete_style == "note" { self.delete_style = "text".into() }
+        if self.delete_style == "note" {
+            self.delete_style = "text".into()
+        }
         // NoTrack could be turned off as a whole once. Whoever did wanted Discord's analytics to go through.
-        if !self.plugins.no_track { (self.plugins.no_track, self.disable_analytics) = (true, false) }
+        if !self.plugins.no_track {
+            (self.plugins.no_track, self.disable_analytics) = (true, false)
+        }
     }
     pub fn save(&self) {
         let d = dir();
-        let r = std::fs::create_dir_all(&d).map_err(anyhow::Error::from)
-            .and_then(|_| Ok(toml::to_string_pretty(self)?))
-            .and_then(|t| { let tmp = d.join("settings.toml.tmp"); std::fs::write(&tmp, t)?; Ok(std::fs::rename(tmp, d.join("settings.toml"))?) });
-        if let Err(e) = r { eprintln!("couldn't save settings: {e}") }
+        let r = std::fs::create_dir_all(&d).map_err(anyhow::Error::from).and_then(|_| Ok(toml::to_string_pretty(self)?)).and_then(|t| {
+            let tmp = d.join("settings.toml.tmp");
+            std::fs::write(&tmp, t)?;
+            Ok(std::fs::rename(tmp, d.join("settings.toml"))?)
+        });
+        if let Err(e) = r {
+            eprintln!("couldn't save settings: {e}")
+        }
     }
 }
 
@@ -464,22 +672,57 @@ mod tests {
             let mut s = Settings::default();
             assert!(s.plugins.get(o.plugin).is_some() && s.value(o.id).is_some(), "{}", o.id);
             match o.kind {
-                Kind::Switch => { let was = s.option(o.id); s.set_option(o.id, !was); assert_eq!(s.option(o.id), !was, "{}", o.id) }
-                Kind::Choice(c) | Kind::Slider(c) => for (v, _) in c { s.set_text(o.id, v); assert_eq!(s.text(o.id), *v, "{}", o.id) },
-                Kind::Ids => { s.set_text(o.id, "12, 34 x"); assert_eq!(s.text(o.id), "12, 34", "{}", o.id) }
-                Kind::Text => { let v = if s.text(o.id).parse::<u32>().is_ok() { "7" } else { "some text" }; s.set_text(o.id, v); assert_eq!(s.text(o.id), v, "{}", o.id) }
-                Kind::Lines => { s.set_text(o.id, "a|b c|"); assert_eq!((s.text(o.id).as_str(), s.loading_quotes.len()), ("a|b c|", 3)); s.set_text("loading_delimiter", "b"); assert_eq!(s.loading_quotes, ["a|", " c|"]); s.set_text(o.id, ""); assert!(s.loading_quotes.is_empty()) }
+                Kind::Switch => {
+                    let was = s.option(o.id);
+                    s.set_option(o.id, !was);
+                    assert_eq!(s.option(o.id), !was, "{}", o.id)
+                }
+                Kind::Choice(c) | Kind::Slider(c) => {
+                    for (v, _) in c {
+                        s.set_text(o.id, v);
+                        assert_eq!(s.text(o.id), *v, "{}", o.id)
+                    }
+                }
+                Kind::Ids => {
+                    s.set_text(o.id, "12, 34 x");
+                    assert_eq!(s.text(o.id), "12, 34", "{}", o.id)
+                }
+                Kind::Text => {
+                    let v = if s.text(o.id).parse::<u32>().is_ok() { "7" } else { "some text" };
+                    s.set_text(o.id, v);
+                    assert_eq!(s.text(o.id), v, "{}", o.id)
+                }
+                Kind::Lines => {
+                    s.set_text(o.id, "a|b c|");
+                    assert_eq!((s.text(o.id).as_str(), s.loading_quotes.len()), ("a|b c|", 3));
+                    s.set_text("loading_delimiter", "b");
+                    assert_eq!(s.loading_quotes, ["a|", " c|"]);
+                    s.set_text(o.id, "");
+                    assert!(s.loading_quotes.is_empty())
+                }
                 Kind::Rules => {}
             }
         }
     }
     #[test]
-    fn plugins_are_sorted_and_described() { for w in PLUGINS.windows(2) { assert!(w[0].name.to_lowercase() < w[1].name.to_lowercase(), "{}", w[1].name) } }
+    fn plugins_are_sorted_and_described() {
+        for w in PLUGINS.windows(2) {
+            assert!(w[0].name.to_lowercase() < w[1].name.to_lowercase(), "{}", w[1].name)
+        }
+    }
     #[test]
     fn old_name_formats_become_modes() {
         let load = |t: &str| toml::from_str::<Settings>(t).unwrap().name_mode;
         assert_eq!(load(""), "user-nick");
-        for (old, new) in [("{nick} ({username})", "nick-user"), ("{username} ({nick})", "user-nick"), ("{username}", "user"), ("{nick}", "nick"), ("{username} aka {nick}", "user-nick")] { assert_eq!(load(&format!("name_format = \"{old}\"")), new) }
+        for (old, new) in [
+            ("{nick} ({username})", "nick-user"),
+            ("{username} ({nick})", "user-nick"),
+            ("{username}", "user"),
+            ("{nick}", "nick"),
+            ("{username} aka {nick}", "user-nick"),
+        ] {
+            assert_eq!(load(&format!("name_format = \"{old}\"")), new)
+        }
         assert_eq!(load("name_mode = \"nick\""), "nick");
     }
     #[test]

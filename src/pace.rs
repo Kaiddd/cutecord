@@ -26,13 +26,17 @@ impl Pace {
     /// Makes a request for this account when it's its turn. `None`: it didn't go out, or nothing came back. If it was too early twice, that's the answer.
     pub async fn send<F: Future<Output = Option<(u16, Value)>>>(&self, who: &str, make: impl Fn() -> F) -> Option<(u16, Value)> {
         // Nobody is logged in.
-        if who.is_empty() { return None }
+        if who.is_empty() {
+            return None;
+        }
         let mut said = None;
         // A second time only when the first was too early.
         for again in [true, false] {
             let mut next = self.next.lock().await;
             if let Some(t) = *next {
-                if t.saturating_duration_since(Instant::now()) > PATIENCE { return said }
+                if t.saturating_duration_since(Instant::now()) > PATIENCE {
+                    return said;
+                }
                 tokio::time::sleep_until(t).await;
             }
             // Also if this is given up on halfway.
@@ -41,10 +45,14 @@ impl Pace {
             *next = Some(Instant::now() + GAP);
             let Some((code, body)) = r else { return said };
             *next = Some(Instant::now() + wait(code, &body));
-            if code != 429 { return Some((code, body)) }
+            if code != 429 {
+                return Some((code, body));
+            }
             eprintln!("Discord asked cutecord to slow down");
             said = Some((code, body));
-            if !again { break }
+            if !again {
+                break;
+            }
         }
         said
     }
@@ -57,9 +65,15 @@ mod tests {
     use std::cell::Cell;
 
     /// A stand-in for Discord: `answer` gets how many requests came before.
-    struct Server { seen: Cell<usize>, now: Cell<usize>, answer: fn(usize) -> (u16, Value) }
+    struct Server {
+        seen: Cell<usize>,
+        now: Cell<usize>,
+        answer: fn(usize) -> (u16, Value),
+    }
     impl Server {
-        fn new(answer: fn(usize) -> (u16, Value)) -> Self { Self { seen: Cell::new(0), now: Cell::new(0), answer } }
+        fn new(answer: fn(usize) -> (u16, Value)) -> Self {
+            Self { seen: Cell::new(0), now: Cell::new(0), answer }
+        }
         async fn ask(&self) -> Option<(u16, Value)> {
             let n = self.seen.replace(self.seen.get() + 1);
             assert_eq!(self.now.replace(1), 0, "two at once");
@@ -80,18 +94,24 @@ mod tests {
     }
     #[tokio::test]
     async fn too_fast_is_tried_once_more_and_later() {
-        let (s, p, t) = (Server::new(|n| if n == 0 { (429, json!({ "retry_after": 0.6 })) } else { (200, json!({ "id": "1" })) }), Pace::default(), Instant::now());
+        let (s, p, t) =
+            (Server::new(|n| if n == 0 { (429, json!({ "retry_after": 0.6 })) } else { (200, json!({ "id": "1" })) }), Pace::default(), Instant::now());
         assert_eq!(p.send("a", || s.ask()).await.unwrap().1["id"], "1");
         assert!(t.elapsed() >= Duration::from_millis(600) && s.seen.get() == 2);
         // Too long to wait for, also for those after it.
         let (s, p) = (Server::new(|_| (429, json!({ "retry_after": 60 }))), Pace::default());
         assert_eq!(p.send("a", || s.ask()).await.unwrap().0, 429);
-        for _ in 0..3 { assert!(p.send("a", || s.ask()).await.is_none()) }
+        for _ in 0..3 {
+            assert!(p.send("a", || s.ask()).await.is_none())
+        }
         assert_eq!(s.seen.get(), 1);
     }
     #[test]
     fn waits_as_long_as_discord_says() {
         assert_eq!(wait(200, &json!({ "retry_after": 9 })), GAP);
-        assert_eq!([json!({ "retry_after": 1.5 }), Value::Null, json!({ "retry_after": 1e300 }), json!({ "retry_after": -1 })].map(|b| wait(429, &b).as_secs_f64()), [1.5, 5., 3600., 0.3]);
+        assert_eq!(
+            [json!({ "retry_after": 1.5 }), Value::Null, json!({ "retry_after": 1e300 }), json!({ "retry_after": -1 })].map(|b| wait(429, &b).as_secs_f64()),
+            [1.5, 5., 3600., 0.3]
+        );
     }
 }

@@ -10,7 +10,11 @@
 //! is, `end_of_row` in place of finishing it.
 //!
 //! Each of the two is there completely or not at all: if any part isn't found exactly as expected, it's left out.
-use crate::{plugins::channels::compact, scan::{Patch, Pe}, shapes::{self, Shapes}};
+use crate::{
+    plugins::channels::compact,
+    scan::{Patch, Pe},
+    shapes::{self, Shapes},
+};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 use std::{collections::HashMap, ffi::c_void};
@@ -67,7 +71,12 @@ pub const PLAIN: u32 = u32::MAX;
 
 /// One of Discord's icons, its size in pixels, and its colour (0xrrggbb).
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Icon { pub name: &'static str, pub places: u8, pub size: u8, pub color: u32 }
+pub struct Icon {
+    pub name: &'static str,
+    pub places: u8,
+    pub size: u8,
+    pub color: u32,
+}
 /// The lowest byte of an icon's colour in the table says what it shows when it's pointed at: the text of a platform
 /// (from 1), that the channel is hidden, with the mouse as something that does nothing, or that of the row (`VOICE`),
 /// which goes to the voice channel when it's clicked. 0xff is nothing.
@@ -135,7 +144,8 @@ pub const BARE_PAGE: Icon = Icon { name: "Lock", places: 0, size: 0, color: 1 };
 // For the small ones: +890 whether that's the one to open, +894 what it's next to (x, y, width, height), +888 the server it's for, +880 opens(workspace, user,
 // whether there's a server, which, whether there's a channel, which, what it's next to, x, y, window, context).
 // For messages to somebody: with 2 in +890 it's not their profile but the conversation, which +8b0 opens(workspace, user, context).
-std::arch::global_asm!(r#"
+std::arch::global_asm!(
+    r#"
 .globl cute_cave
 .globl cute_cave_end
 .globl cute_cave_draw
@@ -3269,15 +3279,68 @@ cute_cave_go:
     add rsp, 0x78
     ret
 cute_cave_end:
-"#);
-extern "C" { static cute_cave: u8; static cute_cave_name: u8; static cute_cave_push: u8; static cute_cave_row: u8; static cute_cave_text_row: u8; static cute_cave_text_line: u8; static cute_cave_end_of_row: u8; static cute_cave_reason: u8; static cute_cave_message: u8; static cute_cave_dm: u8; static cute_cave_profile: u8; static cute_cave_look: u8; static cute_cave_server: u8; static cute_cave_members: u8; static cute_cave_member: u8; static cute_cave_height: u8; static cute_cave_clock: u8; static cute_cave_card: u8; static cute_cave_tagged: u8; static cute_cave_badges: u8; static cute_cave_account: u8; static cute_cave_small_name: u8; static cute_cave_small_badges: u8; static cute_cave_embed: u8; static cute_cave_picture: u8; static cute_cave_open_picture: u8; static cute_cave_reactors: u8; static cute_cave_inside: u8; static cute_cave_who: u8; static cute_cave_panel: u8; static cute_cave_friend: u8; static cute_cave_kind: u8; static cute_cave_chat: u8; static cute_cave_no: u8; static cute_cave_header: u8; static cute_cave_home: u8; static cute_cave_favorites: u8; static cute_cave_go: u8; static cute_cave_end: u8;
-    static cute_cave_click: u8; static cute_cave_view: u8; static cute_cave_draw: u8; static cute_cave_tree: u8; static cute_cave_nothing: u8; static cute_cave_gone: u8; }
-fn addr(p: *const u8) -> usize { p as usize }
+"#
+);
+extern "C" {
+    static cute_cave: u8;
+    static cute_cave_name: u8;
+    static cute_cave_push: u8;
+    static cute_cave_row: u8;
+    static cute_cave_text_row: u8;
+    static cute_cave_text_line: u8;
+    static cute_cave_end_of_row: u8;
+    static cute_cave_reason: u8;
+    static cute_cave_message: u8;
+    static cute_cave_dm: u8;
+    static cute_cave_profile: u8;
+    static cute_cave_look: u8;
+    static cute_cave_server: u8;
+    static cute_cave_members: u8;
+    static cute_cave_member: u8;
+    static cute_cave_height: u8;
+    static cute_cave_clock: u8;
+    static cute_cave_card: u8;
+    static cute_cave_tagged: u8;
+    static cute_cave_badges: u8;
+    static cute_cave_account: u8;
+    static cute_cave_small_name: u8;
+    static cute_cave_small_badges: u8;
+    static cute_cave_embed: u8;
+    static cute_cave_picture: u8;
+    static cute_cave_open_picture: u8;
+    static cute_cave_reactors: u8;
+    static cute_cave_inside: u8;
+    static cute_cave_who: u8;
+    static cute_cave_panel: u8;
+    static cute_cave_friend: u8;
+    static cute_cave_kind: u8;
+    static cute_cave_chat: u8;
+    static cute_cave_no: u8;
+    static cute_cave_header: u8;
+    static cute_cave_home: u8;
+    static cute_cave_favorites: u8;
+    static cute_cave_go: u8;
+    static cute_cave_end: u8;
+    static cute_cave_click: u8;
+    static cute_cave_view: u8;
+    static cute_cave_draw: u8;
+    static cute_cave_tree: u8;
+    static cute_cave_nothing: u8;
+    static cute_cave_gone: u8;
+}
+fn addr(p: *const u8) -> usize {
+    p as usize
+}
 /// What gives a box's text the font's digits of the same width: digits(result, box). `says`: what gives a box's text style.
 fn digits(pe: &Pe, says: usize) -> Result<usize> {
-    let body = |f: usize| -> Result<&[u8]> { let (a, b) = pe.function_range(f)?; pe.bytes(a, b - a).context("code") };
+    let body = |f: usize| -> Result<&[u8]> {
+        let (a, b) = pe.function_range(f)?;
+        pe.bytes(a, b - a).context("code")
+    };
     // mov rsi, rcx; lea rcx, [copy]; mov r8d, 88h; call to copy; ..; mov dword [rax], "tnum"; ..; mov [rdx + 10h], 4; mov dword [rdx + 18h], 1; ..; lea rdx, [copy]; mov rcx, rsi; mov r8, rax; call
-    let makes = Regex::new(r"(?s-u)^.{10,40}\x48\x89\xce\x48\x8d\x4d(.)\x41\xb8\x88\x00\x00\x00\xe8.*\xc7\x00tnum.*\x48\xc7\x42\x10\x04\x00\x00\x00\xc7\x42\x18\x01\x00\x00\x00.*\x48\x8d\x55(.)\x48\x89\xf1\x49\x89\xc0(\xe8)")?;
+    let makes = Regex::new(
+        r"(?s-u)^.{10,40}\x48\x89\xce\x48\x8d\x4d(.)\x41\xb8\x88\x00\x00\x00\xe8.*\xc7\x00tnum.*\x48\xc7\x42\x10\x04\x00\x00\x00\xc7\x42\x18\x01\x00\x00\x00.*\x48\x8d\x55(.)\x48\x89\xf1\x49\x89\xc0(\xe8)",
+    )?;
     // That one: mov rsi, rcx; ..; mov rcx, rdx; call the text's style; nop; mov rcx, rax; add rax, ..; and in the end, mov [rcx], rax; mov r8d, 88h; mov rcx, rsi
     let sets = Regex::new(r"(?s-u)\x48\x89\xd1(\xe8)....\x90\x48\x89\xc1\x48\x83\xc0.\x48\x89\x45.*\x48\x89\x01\x41\xb8\x88\x00\x00\x00\x48\x89\xf1")?;
     let mut found = vec![];
@@ -3288,39 +3351,97 @@ fn digits(pe: &Pe, says: usize) -> Result<usize> {
         let last = f + c.get(3).unwrap().start();
         let Some(&(_, set)) = calls(pe, last, last + 5).first() else { continue };
         let Some(at) = sets.captures(body(set)?).map(|c| set + c.get(1).unwrap().start()) else { continue };
-        if calls(pe, at, at + 5).first().is_some_and(|c| c.1 == says) { found.push((pe.callers(f)?.len(), f)) }
+        if calls(pe, at, at + 5).first().is_some_and(|c| c.1 == says) {
+            found.push((pe.callers(f)?.len(), f))
+        }
     }
     // The same code for different things; any of them would do.
     Ok(found.into_iter().max().context("not found")?.1)
 }
-fn code() -> &'static [u8] { unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) } }
+fn code() -> &'static [u8] {
+    unsafe { std::slice::from_raw_parts(&raw const cute_cave, addr(&raw const cute_cave_end) - addr(&raw const cute_cave)) }
+}
 
 /// What makes the right of the header, and where that's called.
 fn toolbar(pe: &Pe) -> Result<(usize, usize)> {
     // It makes these buttons, each with a function of its own.
     let makers = |id: &[u8]| -> Result<Vec<usize>> {
         let mut v = vec![];
-        for f in pe.users_of(id)? { for c in pe.callers(f)? { v.push(pe.function_start(c)?) } }
+        for f in pe.users_of(id)? {
+            for c in pe.callers(f)? {
+                v.push(pe.function_start(c)?)
+            }
+        }
         Ok(v)
     };
     let members = makers(b"tb-members-host")?;
     let mut all: Vec<usize> = makers(b"tb-pins-host")?.into_iter().filter(|f| members.contains(f)).collect();
-    all.sort_unstable(); all.dedup();
+    all.sort_unstable();
+    all.dedup();
     let [make] = all[..] else { bail!("{WHAT}: found {} toolbars", all.len()) };
     let [at] = pe.callers(make)?[..] else { bail!("{WHAT}: the toolbar looks different") };
     Ok((make, at))
 }
 /// Our code that runs instead of a function of Discord's.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
-enum With { Name, Row, EndOfRow, TextRow, TextLine, Reason, Message, Dm, Profile, Look, Clock, Card, Tagged, Badges, Account, SmallName, SmallBadges, Embed, Picture, OpenPicture, Panel, Friend, Kind, Chat, No, Header, Home, Favorites, Go, Inside, Members, Member }
+enum With {
+    Name,
+    Row,
+    EndOfRow,
+    TextRow,
+    TextLine,
+    Reason,
+    Message,
+    Dm,
+    Profile,
+    Look,
+    Clock,
+    Card,
+    Tagged,
+    Badges,
+    Account,
+    SmallName,
+    SmallBadges,
+    Embed,
+    Picture,
+    OpenPicture,
+    Panel,
+    Friend,
+    Kind,
+    Chat,
+    No,
+    Header,
+    Home,
+    Favorites,
+    Go,
+    Inside,
+    Members,
+    Member,
+}
 /// A call that goes through our code.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Call { at: usize, old: Vec<u8>, to: usize, with: With, place: u8 }
+struct Call {
+    at: usize,
+    old: Vec<u8>,
+    to: usize,
+    with: With,
+    place: u8,
+}
 /// What was found in Discord: its functions by their place in the data page, plain values for there, the function
 /// that puts a child into a box (its address and first bytes), the one for servers' tooltips, what decides that
 /// people in voice channels without anything to show have no card, and the calls to change.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
-pub struct Cave { functions: Vec<(usize, usize)>, values: Vec<(usize, u64)>, push: Option<(usize, Vec<u8>)>, server: Option<(usize, Vec<u8>)>, height: Option<(usize, Vec<u8>)>, bare: Option<(usize, Vec<u8>)>, calls: Vec<Call>, numbers: HashMap<String, u16>, pub shapes: Option<Shapes> }
+pub struct Cave {
+    functions: Vec<(usize, usize)>,
+    values: Vec<(usize, u64)>,
+    push: Option<(usize, Vec<u8>)>,
+    server: Option<(usize, Vec<u8>)>,
+    height: Option<(usize, Vec<u8>)>,
+    bare: Option<(usize, Vec<u8>)>,
+    calls: Vec<Call>,
+    numbers: HashMap<String, u16>,
+    pub shapes: Option<Shapes>,
+}
 
 const SPACING: usize = 0x60;
 /// How much room there is next to each other above the list of members: that's 264 wide, with 1em on both sides.
@@ -3332,13 +3453,23 @@ const DOTS: usize = 0x910;
 /// may shrink (mov qword [rax + ..], 0), .., gap (mov [rax + ..], rcx twice), .., and the name put into it.
 /// Where that is, what puts something into a box, and [new, flex, start, shrink, gap]; each takes a box and returns it.
 pub fn lines(pe: &Pe) -> Result<Vec<(usize, usize, [usize; 5])>> {
-    let has = |f: usize, re: &str| -> Result<bool> { let (a, b) = pe.function_range(f)?; let re = Regex::new(re)?; Ok(b - a < 0x100 && pe.bytes(a, b - a).is_some_and(|b| re.is_match(b))) };
+    let has = |f: usize, re: &str| -> Result<bool> {
+        let (a, b) = pe.function_range(f)?;
+        let re = Regex::new(re)?;
+        Ok(b - a < 0x100 && pe.bytes(a, b - a).is_some_and(|b| re.is_match(b)))
+    };
     let mut found = vec![];
     for tagged in pe.users_of(b"profile-card-name-tagged")? {
         let (a, b) = pe.function_range(tagged)?;
         let c: Vec<usize> = calls(pe, a, b).into_iter().map(|c| c.1).collect();
         let [new, _, flex, center, shrink, _, _, gap, _, add, ..] = c[..] else { continue };
-        if !has(flex, r"(?s-u)\xc6\x80..\x00\x00\x01")? || !has(center, r"(?s-u)\xc6\x80..\x00\x00\x02")? || !has(shrink, r"(?s-u)\x48\xc7\x80..\x00\x00\x00\x00\x00\x00")? || !has(gap, r"(?s-u)\x48\xc1\xe1\x20\x48\x89\x88..\x00\x00\x48\x89\x88..\x00\x00")? { continue }
+        if !has(flex, r"(?s-u)\xc6\x80..\x00\x00\x01")?
+            || !has(center, r"(?s-u)\xc6\x80..\x00\x00\x02")?
+            || !has(shrink, r"(?s-u)\x48\xc7\x80..\x00\x00\x00\x00\x00\x00")?
+            || !has(gap, r"(?s-u)\x48\xc1\xe1\x20\x48\x89\x88..\x00\x00\x48\x89\x88..\x00\x00")?
+        {
+            continue;
+        }
         found.push((tagged, add, [new, flex, center, shrink, gap]));
     }
     Ok(found)
@@ -3350,8 +3481,15 @@ pub fn centered(pe: &Pe, start: usize) -> Result<usize> {
     let d = pe.bytes(a, b - a).context("code")?;
     let [(at, to)] = calls(pe, a, b)[..] else { bail!("{WHAT}: style looks different") };
     let two = Regex::new(r"(?s-u)\xc6\x80..\x00\x00\x02")?.find(d).context("icons next to names: style looks different")?.end() - 1;
-    let re: String = d.iter().enumerate().map(|(i, x)| if (at - a + 1..at - a + 5).contains(&i) { ".".into() } else { format!(r"\x{:02x}", if i == two { 4 } else { *x }) }).collect();
-    pe.code_matches(&Regex::new(&format!("(?s-u){re}"))?)?.into_iter().find(|f| calls(pe, *f, f + b - a).first().is_some_and(|c| c.1 == to)).context("icons next to names: centered lines not found")
+    let re: String = d
+        .iter()
+        .enumerate()
+        .map(|(i, x)| if (at - a + 1..at - a + 5).contains(&i) { ".".into() } else { format!(r"\x{:02x}", if i == two { 4 } else { *x }) })
+        .collect();
+    pe.code_matches(&Regex::new(&format!("(?s-u){re}"))?)?
+        .into_iter()
+        .find(|f| calls(pe, *f, f + b - a).first().is_some_and(|c| c.1 == to))
+        .context("icons next to names: centered lines not found")
 }
 /// What a function that changes one byte of how a box looks writes, and where: mov byte [rax + ..], ..
 fn style(pe: &Pe, f: usize) -> Result<(i32, u8)> {
@@ -3377,17 +3515,26 @@ fn styled(pe: &Pe, f: usize, at: i32, to: u8) -> Result<usize> {
         let (_, t) = *calls(pe, f, f + b - a).first()?;
         let (x, y) = pe.function_range(t).ok()?;
         let (mut d, c) = (pe.bytes(x, y - x)?.to_vec(), calls(pe, x, y));
-        for (at, _) in &c { d[at - x + 1..at - x + 5].fill(0) }
+        for (at, _) in &c {
+            d[at - x + 1..at - x + 5].fill(0)
+        }
         Some((d, c.first().map(|c| c.1).into_iter().collect()))
     };
     let like = finds(f).context("icons next to names: style looks different")?;
-    pe.code_matches(&Regex::new(&format!("(?s-u){re}"))?)?.into_iter().find(|f| finds(*f).is_some_and(|x| x == like)).context("icons next to names: a style not found")
+    pe.code_matches(&Regex::new(&format!("(?s-u){re}"))?)?
+        .into_iter()
+        .find(|f| finds(*f).is_some_and(|x| x == like))
+        .context("icons next to names: a style not found")
 }
-fn int(b: &[u8]) -> i32 { i32::from_le_bytes(b.try_into().unwrap()) }
+fn int(b: &[u8]) -> i32 {
+    i32::from_le_bytes(b.try_into().unwrap())
+}
 /// What makes a row in the list of friends: where it is, and its code.
 fn friend(pe: &Pe) -> Result<(usize, &[u8])> {
     let buttons = pe.users_of(b"fa-msg")?;
-    let [f] = pe.users_of(b"friend-row-name")?.into_iter().filter(|f| buttons.contains(f)).collect::<Vec<_>>()[..] else { bail!("{WHAT}: the list of friends not found") };
+    let [f] = pe.users_of(b"friend-row-name")?.into_iter().filter(|f| buttons.contains(f)).collect::<Vec<_>>()[..] else {
+        bail!("{WHAT}: the list of friends not found")
+    };
     let (a, b) = pe.function_range(f)?;
     Ok((a, pe.bytes(a, b - a).context("code")?))
 }
@@ -3397,13 +3544,22 @@ fn app(pe: &Pe, at: usize, theme: usize) -> Result<Option<i32>> {
     let d = pe.bytes(a, b - a).context("code")?;
     // mov rcx, [rbp + app]; maybe mov byte [rbp + ..], ..; mov bl, 1; call
     let gives = Regex::new(r"(?s-u)\x48\x8b\x8d(....)(?:\xb3\x01|\xc6\x85.....|\x40?\x88[\x85-\xbd]....)*(\xe8)....\x90?")?;
-    let mut n: Vec<i32> = gives.captures_iter(d).filter(|m| { let c = a + m.get(2).unwrap().start(); c < at && calls(pe, c, c + 5).first().is_some_and(|c| c.1 == theme) }).map(|m| int(&m[1])).collect();
-    n.sort(); n.dedup();
+    let mut n: Vec<i32> = gives
+        .captures_iter(d)
+        .filter(|m| {
+            let c = a + m.get(2).unwrap().start();
+            c < at && calls(pe, c, c + 5).first().is_some_and(|c| c.1 == theme)
+        })
+        .map(|m| int(&m[1]))
+        .collect();
+    n.sort();
+    n.dedup();
     let [app] = n[..] else { return Ok(None) };
     // Nothing else may ever be there: at most one mov [rbp + app], .. and nobody gets its address.
     let to = app.to_le_bytes();
     let uses = |op: &dyn Fn(&[u8]) -> bool| memchr::memmem::find_iter(d, &to).filter(|i| *i > 3 && d[i - 1] & 0xc7 == 0x85 && op(&d[i - 3..i - 1])).count();
-    let (stores, addresses) = (uses(&|o| matches!(o, [0x48 | 0x4c, 0x89])), uses(&|o| o[1] == 0x8d || o[0] == 0x0f && matches!(o[1], 0x11 | 0x29) || o[1] == 0xc7));
+    let (stores, addresses) =
+        (uses(&|o| matches!(o, [0x48 | 0x4c, 0x89])), uses(&|o| o[1] == 0x8d || o[0] == 0x0f && matches!(o[1], 0x11 | 0x29) || o[1] == 0xc7));
     Ok((app > 0 && stores <= 1 && addresses == 0).then_some(app))
 }
 /// The only match in the code.
@@ -3415,26 +3571,43 @@ fn only(pe: &Pe, re: &str, what: &str) -> Result<usize> {
 /// The `call`s in some code: where, and to what.
 fn calls(pe: &Pe, from: usize, to: usize) -> Vec<(usize, usize)> {
     let d = pe.bytes(from, to - from).unwrap_or_default();
-    memchr::memchr_iter(0xe8, d).filter_map(|i| {
-        let t = usize::try_from((from + i + 5) as i64 + i32::from_le_bytes(d.get(i + 1..i + 5)?.try_into().ok()?) as i64).ok()?;
-        // Small functions aren't in the exception directory, but they aren't inside another one.
-        let (a, b) = pe.function_range(t).ok()?;
-        (a == t || t >= b && pe.is_code(t).unwrap_or(false)).then_some((from + i, t))
-    }).collect()
+    memchr::memchr_iter(0xe8, d)
+        .filter_map(|i| {
+            let t = usize::try_from((from + i + 5) as i64 + i32::from_le_bytes(d.get(i + 1..i + 5)?.try_into().ok()?) as i64).ok()?;
+            // Small functions aren't in the exception directory, but they aren't inside another one.
+            let (a, b) = pe.function_range(t).ok()?;
+            (a == t || t >= b && pe.is_code(t).unwrap_or(false)).then_some((from + i, t))
+        })
+        .collect()
 }
 /// Discord's way to say something, from what its own code calls most often after a function.
 fn usual(pe: &Pe, after: &[usize], fits: &dyn Fn(usize) -> bool) -> Option<usize> {
     let mut n: HashMap<usize, usize> = HashMap::new();
-    for c in after { if let Some((_, t)) = calls(pe, c + 5, c + 85).first() { if fits(*t) { *n.entry(*t).or_default() += 1 } } }
+    for c in after {
+        if let Some((_, t)) = calls(pe, c + 5, c + 85).first() {
+            if fits(*t) {
+                *n.entry(*t).or_default() += 1
+            }
+        }
+    }
     n.into_iter().max_by_key(|n| n.1).filter(|n| n.1 > 20).map(|n| n.0)
 }
-fn call(pe: &Pe, at: usize, to: usize, with: With, place: u8) -> Result<Call> { Ok(Call { at, old: pe.bytes(at, 5).context("code")?.into(), to, with, place }) }
+fn call(pe: &Pe, at: usize, to: usize, with: With, place: u8) -> Result<Call> {
+    Ok(Call { at, old: pe.bytes(at, 5).context("code")?.into(), to, with, place })
+}
 
 /// Where a channel's row gets its end (the row has a part for buttons, made by a function of its own), that function, and the row's.
 fn channel_row(pe: &Pe) -> Result<(usize, usize, usize)> {
     let rows = pe.users_of(b"sidebar-channel")?;
     let mut ends = vec![];
-    for f in pe.users_of(b"ch-actions")? { for c in pe.callers(f)? { let r = pe.function_start(c)?; if rows.contains(&r) { ends.push((c, f, r)) } } }
+    for f in pe.users_of(b"ch-actions")? {
+        for c in pe.callers(f)? {
+            let r = pe.function_start(c)?;
+            if rows.contains(&r) {
+                ends.push((c, f, r))
+            }
+        }
+    }
     let [x] = ends[..] else { bail!("{WHAT}: found {} channel rows", ends.len()) };
     Ok(x)
 }
@@ -3447,7 +3620,11 @@ impl Cave {
         let (a, b) = pe.function_range(row)?;
         let located = Regex::new(r"(?s-u)\x48\x8d\x15....\x48[\x8d\x89].{1,7}?\xe8")?;
         let mut n: HashMap<usize, usize> = HashMap::new();
-        for m in located.find_iter(pe.bytes(a, b - a).context("code")?) { if let Some((_, t)) = calls(pe, a + m.end() - 1, a + m.end() + 4).first() { *n.entry(*t).or_default() += 1 } }
+        for m in located.find_iter(pe.bytes(a, b - a).context("code")?) {
+            if let Some((_, t)) = calls(pe, a + m.end() - 1, a + m.end() + 4).first() {
+                *n.entry(*t).or_default() += 1
+            }
+        }
         let new = n.into_iter().max_by_key(|n| n.1).filter(|n| n.1 > 5).context("icons next to names: boxes not found")?.0;
         let after = pe.callers(new)?;
         let flex = usual(pe, &after, &|_| true).context("icons next to names: style not found")?;
@@ -3473,11 +3650,16 @@ impl Cave {
         let [(_, new), (_, add), ..] = c[..] else { bail!("{WHAT}: typing dots not found") };
         // mov dword [rsi + size], 3.2
         let d = pe.bytes(site, 0x60).context("code")?;
-        let size = memchr::memmem::find(d, &3.2f32.to_le_bytes()).filter(|i| d[i - 3..i - 1] == [0xc7, 0x46]).map(|i| d[i - 1]).context("icons next to names: size of the typing dots not found")?;
+        let size = memchr::memmem::find(d, &3.2f32.to_le_bytes())
+            .filter(|i| d[i - 3..i - 1] == [0xc7, 0x46])
+            .map(|i| d[i - 1])
+            .context("icons next to names: size of the typing dots not found")?;
         let (a, b) = pe.function_range(add)?;
         let c = calls(pe, a, b);
         let [(_, dots), (_, child), ..] = c[..] else { bail!("{WHAT}: typing dots not found") };
-        if !self.values.iter().any(|v| v.0 == 0xd8) { bail!("{WHAT}: a channel's id not found") }
+        if !self.values.iter().any(|v| v.0 == 0xd8) {
+            bail!("{WHAT}: a channel's id not found")
+        }
         // Of what makes icons, one is used by far the most.
         let mut icons = pe.users_of(b"leyline::hosted::icon::Icon")?.into_iter().map(|f| Ok((pe.callers(f)?.len(), f))).collect::<Result<Vec<_>>>()?;
         icons.sort();
@@ -3487,15 +3669,20 @@ impl Cave {
         // lea rax, [rcx + slot]; mov [rbp - 8], rax; cmp qword [rcx + slot], 0
         let slot = Regex::new(r"(?s-u)\x48\x8d\x81(....)\x48\x89\x45.\x48\x83\xb9....\x00")?;
         let (a, b) = pe.function_range(end_fn)?;
-        let mut slots: Vec<(u32, usize)> = calls(pe, a, b).into_iter().filter_map(|(_, t)| {
-            let (a, b) = pe.function_range(t).ok().filter(|r| r.1 - r.0 < 0xc0)?;
-            Some((u32::from_le_bytes(slot.captures(pe.bytes(a, b - a)?)?[1].try_into().ok()?), calls(pe, a, b).first()?.1))
-        }).collect();
+        let mut slots: Vec<(u32, usize)> = calls(pe, a, b)
+            .into_iter()
+            .filter_map(|(_, t)| {
+                let (a, b) = pe.function_range(t).ok().filter(|r| r.1 - r.0 < 0xc0)?;
+                Some((u32::from_le_bytes(slot.captures(pe.bytes(a, b - a)?)?[1].try_into().ok()?), calls(pe, a, b).first()?.1))
+            })
+            .collect();
         // There is one for buttons too; the one that takes a plain box is used by far the most.
         slots.sort_by_cached_key(|s| pe.callers(s.1).map_or(0, |c| c.len()));
         let Some(&(slot, any)) = slots.last() else { bail!("{WHAT}: end of a channel's row not found") };
         let mut c = vec![call(pe, end, end_fn, With::EndOfRow, 0)?];
-        for at in pe.callers(row)? { c.push(call(pe, at, row, With::Row, 0)?) }
+        for at in pe.callers(row)? {
+            c.push(call(pe, at, row, With::Row, 0)?)
+        }
         self.functions.extend(functions);
         self.functions.push((0x78, any));
         self.values.extend([(0x40, size as u64), (0x80, slot as u64)]);
@@ -3505,14 +3692,24 @@ impl Cave {
 
     /// The rows of text channels, which are made in another way than those of voice channels.
     pub fn text_rows(&mut self, pe: &Pe) -> Result<()> {
-        let one = |v: Vec<usize>, what: &str| -> Result<usize> { let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) }; Ok(x) };
+        let one = |v: Vec<usize>, what: &str| -> Result<usize> {
+            let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) };
+            Ok(x)
+        };
         let slop = pe.users_of(b"row-slop")?;
         let row = one(pe.users_of(b"sidebar-channel")?.into_iter().filter(|f| slop.contains(f)).collect(), "rows of text channels")?;
         let (a, b) = pe.function_range(row)?;
         let inside = calls(pe, a, b);
         // The row calls what makes that line, and that calls what makes the icon.
         let mut found = vec![];
-        for icon in pe.users_of(b"DESKTOP_CHANNEL_ICON_A11Y_LABEL")? { for c in pe.callers(icon)? { let f = pe.function_start(c)?; if inside.iter().any(|c| c.1 == f) { found.push((icon, f)) } } }
+        for icon in pe.users_of(b"DESKTOP_CHANNEL_ICON_A11Y_LABEL")? {
+            for c in pe.callers(icon)? {
+                let f = pe.function_start(c)?;
+                if inside.iter().any(|c| c.1 == f) {
+                    found.push((icon, f))
+                }
+            }
+        }
         found.dedup();
         let [(icon, line)] = found[..] else { bail!("{WHAT}: found {} lines with an icon and a name", found.len()) };
         // Where things are in what the row is made from.
@@ -3529,14 +3726,23 @@ impl Cave {
         // mov dl, [rbx + muted]; mov byte [..], 1; mov [..], rcx; mov [..], dl; call: whether it's shown as muted
         let muted = place(row, r"(?s-u)\x8a\x93(..\x00\x00)\xc6\x85....\x01\x48\x89\x8d....\x88\x95....\xe8", "look")?;
         let mut c = vec![];
-        for at in pe.callers(row)? { c.push(call(pe, at, row, With::TextRow, 0)?) }
-        for at in inside.iter().filter(|c| c.1 == line) { c.push(call(pe, at.0, line, With::TextLine, 0)?) }
+        for at in pe.callers(row)? {
+            c.push(call(pe, at, row, With::TextRow, 0)?)
+        }
+        for at in inside.iter().filter(|c| c.1 == line) {
+            c.push(call(pe, at.0, line, With::TextLine, 0)?)
+        }
         self.values.extend([(0xd8, id), (0xe0, number), (0xe8, muted)]);
         // mov al, [rbx + invite]; mov dl, [rbx + edit]; mov [..], al; mov [..], dl; or al, dl. Without it hidden channels only keep their buttons.
         let buttons = Regex::new(r"(?s-u)\x8a\x83(..\x00\x00)\x8a\x93(..\x00\x00)\x88\x85....\x88\x95....\x08\xd0")?;
         let (a, b) = pe.function_range(row)?;
-        let v: Vec<[u32; 2]> = buttons.captures_iter(pe.bytes(a, b - a).context("code")?).map(|m| [1, 2].map(|i| u32::from_le_bytes(m[i].try_into().unwrap()))).collect();
-        if let [[invite, edit]] = v[..] { if edit == invite + 1 { self.values.push((0x1100, invite as u64)) } }
+        let v: Vec<[u32; 2]> =
+            buttons.captures_iter(pe.bytes(a, b - a).context("code")?).map(|m| [1, 2].map(|i| u32::from_le_bytes(m[i].try_into().unwrap()))).collect();
+        if let [[invite, edit]] = v[..] {
+            if edit == invite + 1 {
+                self.values.push((0x1100, invite as u64))
+            }
+        }
         self.calls.extend(c);
         Ok(())
     }
@@ -3549,16 +3755,30 @@ impl Cave {
         let made = Regex::new(r"(?s-u)\x0f\x28\xf3\x0f\x28\xfa\x89\xd6\x48\x89\xcf")?;
         let has = pe.users_of(b"typing-dots")?;
         let mut dots = vec![];
-        for f in pe.users_of(b"typing-users-dots")? { let (a, b) = pe.function_range(f)?; dots.extend(calls(pe, a, b).into_iter().map(|c| c.1).filter(|t| has.contains(t))) }
-        dots.sort(); dots.dedup();
+        for f in pe.users_of(b"typing-users-dots")? {
+            let (a, b) = pe.function_range(f)?;
+            dots.extend(calls(pe, a, b).into_iter().map(|c| c.1).filter(|t| has.contains(t)))
+        }
+        dots.sort();
+        dots.dedup();
         dots.retain(|f| pe.bytes(*f, 0x50).is_some_and(|b| made.is_match(b)));
         let [dots] = dots[..] else { bail!("{WHAT}: found {} typing dots for text channels", dots.len()) };
         // The line adds its icon, name and what's after it with a function that wraps the box as a child of kind 0 and adds it.
         let wraps = Regex::new(r"(?s-u)\xc7\x02\x00\x00\x00\x00\x48\x89\x72\x08")?;
         let (a, b) = pe.function_range(line)?;
         let mut n: HashMap<usize, usize> = HashMap::new();
-        for (_, t) in calls(pe, a, b) { *n.entry(t).or_default() += 1 }
-        let add: Vec<usize> = n.into_iter().filter(|n| n.1 > 1).map(|n| n.0).filter(|t| pe.function_range(*t).is_ok_and(|(a, b)| b - a < 0x100 && calls(pe, a, b).iter().any(|c| c.1 == push) && pe.bytes(a, b - a).is_some_and(|b| wraps.is_match(b)))).collect();
+        for (_, t) in calls(pe, a, b) {
+            *n.entry(t).or_default() += 1
+        }
+        let add: Vec<usize> = n
+            .into_iter()
+            .filter(|n| n.1 > 1)
+            .map(|n| n.0)
+            .filter(|t| {
+                pe.function_range(*t)
+                    .is_ok_and(|(a, b)| b - a < 0x100 && calls(pe, a, b).iter().any(|c| c.1 == push) && pe.bytes(a, b - a).is_some_and(|b| wraps.is_match(b)))
+            })
+            .collect();
         let [add] = add[..] else { bail!("{WHAT}: found {} functions that add a box", add.len()) };
         self.functions.extend([(DOTS, dots), (0x918, add)]);
         Ok(())
@@ -3567,7 +3787,9 @@ impl Cave {
     /// Whether a voice channel looks muted: the same as for text channels, but Discord always leaves them bright.
     pub fn looks(&mut self, pe: &Pe) -> Result<()> {
         let row = channel_row(pe)?.2;
-        if !self.calls.iter().any(|c| matches!(c.with, With::Row) && c.to == row) { bail!("{WHAT}: rows of voice channels not found") }
+        if !self.calls.iter().any(|c| matches!(c.with, With::Row) && c.to == row) {
+            bail!("{WHAT}: rows of voice channels not found")
+        }
         // xor dl, 1; or dl, r8b; je; xor eax, eax; jmp; mov al, 1; cmp cx, 14; ja; mov eax, the types that can; shr eax, cl; and al, 1; ret
         let look = Regex::new(r"(?s-u)^\x80\xf2\x01\x44\x08\xc2\x74.\x31\xc0\xeb.\xb0\x01\x66\x83\xf9\x0e\x77.\xb8..\x00\x00\xd3\xe8\x24\x01\xc3")?;
         let (a, b) = pe.function_range(row)?;
@@ -3579,21 +3801,39 @@ impl Cave {
 
     /// Next to who wrote a message: Discord makes a line with role icons and the like there, if there is a reason to.
     pub fn messages(&mut self, pe: &Pe) -> Result<()> {
-        if !self.functions.iter().any(|f| f.0 == 0xf0) { bail!("{WHAT}: how to add icons not found") }
-        let small = |b: &[u8]| -> Result<u64> { Ok(match b.len() { 1 => b[0] as u64, _ => u32::from_le_bytes(b.try_into()?) as u64 }) };
+        if !self.functions.iter().any(|f| f.0 == 0xf0) {
+            bail!("{WHAT}: how to add icons not found")
+        }
+        let small = |b: &[u8]| -> Result<u64> {
+            Ok(match b.len() {
+                1 => b[0] as u64,
+                _ => u32::from_le_bytes(b.try_into()?) as u64,
+            })
+        };
         // The line: what calls the maker of role icons, and adds each of the things in it with the same function.
         // mov rbx, rdx: what it's made from; mov r8, [rbx + message]; add r8, header, for the role icon.
         let message = Regex::new(r"(?s-u)\x4c\x8b\x43(.)\x49\x83\xc0(.)")?;
         let mut lines = vec![];
-        for role in pe.users_of(b"author-role-icon")? { for c in pe.callers(role)? {
-            let (a, b) = pe.function_range(pe.function_start(c)?)?;
-            let d = pe.bytes(a, b - a).context("code")?;
-            let Some(m) = message.captures(&d[(c - a).saturating_sub(0x30)..c - a]).filter(|_| memchr::memmem::find(&d[..0x40.min(d.len())], &[0x48, 0x89, 0xd3]).is_some()) else { continue };
-            let inside = calls(pe, a, b);
-            let mut n: HashMap<usize, usize> = HashMap::new();
-            for (_, t) in &inside { *n.entry(*t).or_default() += 1 }
-            if let Some((add, _)) = n.into_iter().max_by_key(|n| n.1).filter(|n| n.1 > 4) { lines.push((role, small(&m[1])?, small(&m[2])?, inside.iter().find(|c| c.1 == add).context("code")?.0, add)) }
-        } }
+        for role in pe.users_of(b"author-role-icon")? {
+            for c in pe.callers(role)? {
+                let (a, b) = pe.function_range(pe.function_start(c)?)?;
+                let d = pe.bytes(a, b - a).context("code")?;
+                let Some(m) = message
+                    .captures(&d[(c - a).saturating_sub(0x30)..c - a])
+                    .filter(|_| memchr::memmem::find(&d[..0x40.min(d.len())], &[0x48, 0x89, 0xd3]).is_some())
+                else {
+                    continue;
+                };
+                let inside = calls(pe, a, b);
+                let mut n: HashMap<usize, usize> = HashMap::new();
+                for (_, t) in &inside {
+                    *n.entry(*t).or_default() += 1
+                }
+                if let Some((add, _)) = n.into_iter().max_by_key(|n| n.1).filter(|n| n.1 > 4) {
+                    lines.push((role, small(&m[1])?, small(&m[2])?, inside.iter().find(|c| c.1 == add).context("code")?.0, add))
+                }
+            }
+        }
         let [(role, message, header, first, add)] = lines[..] else { bail!("{WHAT}: found {} lines with a role icon", lines.len()) };
         // mov rcx, [r15 + author]; mov r8, [rcx + id], for the picture of the role.
         let (a, b) = pe.function_range(role)?;
@@ -3606,13 +3846,23 @@ impl Cave {
         let [reason] = v[..] else { bail!("{WHAT}: found {} reasons for a message's line", v.len()) };
         let d = pe.bytes(reason, 0x140).context("code")?;
         let takes = [0x4c, 0x89, 0x61, message as u8];
-        if memchr::memmem::find(d, &[0xf0, 0x49, 0xff, 0x04, 0x24]).is_none() || memchr::memmem::find(d, &takes).is_none() { bail!("{WHAT}: a message's line looks different") }
+        if memchr::memmem::find(d, &[0xf0, 0x49, 0xff, 0x04, 0x24]).is_none() || memchr::memmem::find(d, &takes).is_none() {
+            bail!("{WHAT}: a message's line looks different")
+        }
         // The same author, from there.
         let (a, b) = pe.function_range(reason)?;
         let mut same = vec![0x49, 0x8b, 0x84, 0x24];
         same.extend(((header + author) as u32).to_le_bytes());
-        if memchr::memmem::find(pe.bytes(a, b - a).context("code")?, &same).is_none() { bail!("{WHAT}: a message's author looks different") }
-        self.values.extend([(0x930, message), (0x938, header + author), (0x940, id), (0x948, u32::from_le_bytes(d[2..6].try_into()?) as u64), (0x950, header + author)]);
+        if memchr::memmem::find(pe.bytes(a, b - a).context("code")?, &same).is_none() {
+            bail!("{WHAT}: a message's author looks different")
+        }
+        self.values.extend([
+            (0x930, message),
+            (0x938, header + author),
+            (0x940, id),
+            (0x948, u32::from_le_bytes(d[2..6].try_into()?) as u64),
+            (0x950, header + author),
+        ]);
         self.calls.push(Call { at: reason, old: d[..6].into(), to: 0, with: With::Reason, place: 0 });
         self.calls.push(call(pe, first, add, With::Message, 0)?);
         Ok(())
@@ -3632,14 +3882,18 @@ impl Cave {
         let at = a + m.get(0).context("code")?.start();
         let to = calls(pe, at, at + 5).first().context("icons next to names: line of a direct message not found")?.1;
         let (x, y) = pe.function_range(to)?;
-        if y - x > 0x100 || !calls(pe, x, y).iter().any(|c| c.1 == child) { bail!("{WHAT}: line of a direct message looks different") }
+        if y - x > 0x100 || !calls(pe, x, y).iter().any(|c| c.1 == child) {
+            bail!("{WHAT}: line of a direct message looks different")
+        }
         // mov rax, [rbp + from]; mov r12, [rax]; mov rcx, [rax + 8]; mov [rbp + who], rcx. With r12 it decides if there is somebody,
         // and gives `who` to what makes the avatar: mov rdx, [rbp + who]; xor r8d, r8d; call.
         let from = &m[1];
         let who = Regex::new(r"(?s-u)\x48\x8b\x85(....)\x4c\x8b\x20\x48\x8b\x48\x08\x48\x89\x8d(....)")?;
         let who = who.captures(d).filter(|w| &w[1] == from).context("icons next to names: whom a direct message is with not found")?;
         let avatar: Vec<u8> = [&[0x48, 0x8b, 0x95], &who[2], &[0x45, 0x31, 0xc0, 0xe8]].concat();
-        if memchr::memmem::find(d, &avatar).is_none() || memchr::memmem::find(d, &[0x4d, 0x85, 0xe4]).is_none() { bail!("{WHAT}: whom a direct message is with looks different") }
+        if memchr::memmem::find(d, &avatar).is_none() || memchr::memmem::find(d, &[0x4d, 0x85, 0xe4]).is_none() {
+            bail!("{WHAT}: whom a direct message is with looks different")
+        }
         self.values.push((0x958, u32::from_le_bytes(from.try_into()?) as u64));
         self.calls.push(call(pe, at, to, With::Dm, 0)?);
         Ok(())
@@ -3647,27 +3901,40 @@ impl Cave {
     /// Next to the name on profiles.
     pub fn profiles(&mut self, pe: &Pe) -> Result<()> {
         let push = self.push.as_ref().context("icons next to names: adding a child not found")?.0;
-        if !self.functions.iter().any(|f| f.0 == SPACING) { bail!("{WHAT}: how to add icons not found") }
+        if !self.functions.iter().any(|f| f.0 == SPACING) {
+            bail!("{WHAT}: how to add icons not found")
+        }
         let names = pe.users_of(b"profile-name")?;
         let mut found = vec![];
         for (tagged, add, [new, flex, center, shrink, gap]) in lines(pe)? {
             let (x, y) = pe.function_range(add)?;
-            if !calls(pe, x, y).iter().any(|c| c.1 == push) { continue }
-            for at in pe.callers(tagged)? { let f = pe.function_start(at)?; if names.contains(&f) { found.push((f, at, add, [new, flex, center, shrink, gap])) } }
+            if !calls(pe, x, y).iter().any(|c| c.1 == push) {
+                continue;
+            }
+            for at in pe.callers(tagged)? {
+                let f = pe.function_start(at)?;
+                if names.contains(&f) {
+                    found.push((f, at, add, [new, flex, center, shrink, gap]))
+                }
+            }
         }
         let [(card, tagged, add, [new, flex, center, shrink, gap])] = found[..] else { bail!("{WHAT}: found {} profile names", found.len()) };
         // The last time something is put into a box before that: mov rcx, rdi; mov rdx, rax; call; nop; mov r14, rax.
         let (a, b) = pe.function_range(card)?;
         let at = calls(pe, a, tagged).into_iter().rfind(|c| c.1 == add).context("icons next to names: a profile's name not found")?.0;
         let around = pe.bytes(at - 6, 15).context("code")?;
-        if around[..6] != [0x48, 0x89, 0xf9, 0x48, 0x89, 0xc2] || around[11..] != [0x90, 0x49, 0x89, 0xc6] { bail!("{WHAT}: a profile's name looks different") }
+        if around[..6] != [0x48, 0x89, 0xf9, 0x48, 0x89, 0xc2] || around[11..] != [0x90, 0x49, 0x89, 0xc6] {
+            bail!("{WHAT}: a profile's name looks different")
+        }
         let d = pe.bytes(a, b - a).context("code")?;
         // mov rsi, rcx: what it's made from; mov rax, [rsi + id]; mov byte [rbp + ..], 24: the text "profile-card-name-{id}",
         // which has lea rax, [rsi + id] too.
         let id = Regex::new(r"(?s-u)\x48\x8b\x86(..\x00\x00)\xc6\x45.\x18")?;
         let id = &id.captures(&d[..at - a]).context("icons next to names: whose profile it is not found")?[1];
         let text = [&[0x48, 0x8d, 0x86], id].concat();
-        if memchr::memmem::find(&d[..0x80], &[0x48, 0x89, 0xce]).is_none() || memchr::memmem::find(&d[..at - a], &text).is_none() { bail!("{WHAT}: whose profile it is looks different") }
+        if memchr::memmem::find(&d[..0x80], &[0x48, 0x89, 0xce]).is_none() || memchr::memmem::find(&d[..at - a], &text).is_none() {
+            bail!("{WHAT}: whose profile it is looks different")
+        }
         self.functions.extend([(0x960, new), (0x968, flex), (0x970, centered(pe, center)?), (0x978, shrink), (0x980, gap)]);
         self.values.push((0x988, u32::from_le_bytes(id.try_into()?) as u64));
         self.calls.push(call(pe, at, add, With::Profile, 0)?);
@@ -3680,23 +3947,46 @@ impl Cave {
         let name = self.calls.iter().find(|c| matches!(c.with, With::Profile)).context("icons next to names: profiles not found")?.at;
         let (card, end) = pe.function_range(name)?;
         let d = pe.bytes(card, end - card).context("code")?;
-        let one = |re: &str, d: &[u8]| -> Result<usize> { let re = Regex::new(re)?; let mut m = re.find_iter(d).map(|m| m.end()); let (Some(at), None) = (m.next(), m.next()) else { bail!(LOOKS) }; Ok(at) };
+        let one = |re: &str, d: &[u8]| -> Result<usize> {
+            let re = Regex::new(re)?;
+            let mut m = re.find_iter(d).map(|m| m.end());
+            let (Some(at), None) = (m.next(), m.next()) else { bail!(LOOKS) };
+            Ok(at)
+        };
         // rdx is a list {room, start, length} or -1. Joined with the one before: [start, start, room, end] of both; lea rcx, [..]; call
-        let join = card + one(r"(?s-u)\x48\x8b\x02\x48\x83\xf8\xff\x0f\x94\x85....\x74.\x48\x8b\x4a\x08\x48\x8b\x52\x10\x4c\x8b\x85....\x4c\x8b\x8d....\x4c\x8b\x95....\x4f\x8d\x14\xd1\x4c\x8d\x1c\xd1\x48\x8d\x55.\x4c\x89\x0a\x4c\x89\x4a\x08\x4c\x89\x42\x10\x4c\x89\x52\x18\x48\x89\x4a\x20\x48\x89\x4a\x28\x48\x89\x42\x30\x4c\x89\x5a\x38\x48\x8d\x8d....\xe8", d)? - 1;
+        let join = card
+            + one(
+                r"(?s-u)\x48\x8b\x02\x48\x83\xf8\xff\x0f\x94\x85....\x74.\x48\x8b\x4a\x08\x48\x8b\x52\x10\x4c\x8b\x85....\x4c\x8b\x8d....\x4c\x8b\x95....\x4f\x8d\x14\xd1\x4c\x8d\x1c\xd1\x48\x8d\x55.\x4c\x89\x0a\x4c\x89\x4a\x08\x4c\x89\x42\x10\x4c\x89\x52\x18\x48\x89\x4a\x20\x48\x89\x4a\x28\x48\x89\x42\x30\x4c\x89\x5a\x38\x48\x8d\x8d....\xe8",
+                d,
+            )?
+            - 1;
         // Something is put into such a list: cmp r15, room; jne; lea rcx, [list]; call grow; nop; mov rax, start; mov [rax + r15 * 8], rdi; inc r15
         let grow = Regex::new(r"(?s-u)\x4c\x3b\xbd....\x75\x0d\x48\x8d\x8d....(\xe8)....\x90\x48\x8b\x85....\x4a\x89\x3c\xf8\x49\xff\xc7")?;
-        let mut grow: Vec<usize> = grow.captures_iter(d).filter_map(|m| { let at = card + m.get(1)?.start(); Some(calls(pe, at, at + 5).first()?.1) }).collect();
+        let mut grow: Vec<usize> = grow
+            .captures_iter(d)
+            .filter_map(|m| {
+                let at = card + m.get(1)?.start();
+                Some(calls(pe, at, at + 5).first()?.1)
+            })
+            .collect();
         grow.dedup();
         let [grow] = grow[..] else { bail!(LOOKS) };
         // The list: {1, tag or 0, .., .., .., badges or 0}, in what has the tag. What makes it from that calls what makes the badges.
         let [tags] = pe.users_of(b"fp-card-tag")?[..] else { bail!(LOOKS) };
         let (a, b) = pe.function_range(tags)?;
-        let made = a + one(r"(?s-u)\x48\xc7\x02\x01\x00\x00\x00\x48\x89\x42\x08\x4c\x89\x4a\x10\x48\x89\x4a\x18\x48\x89\x7a\x20\x4c\x89\x52\x28(?:\x44\x88\x85....|\x88\x9d....|\xc6\x85....[\x00\x01]){0,6}\x48\x8d\x4d.\xe8", pe.bytes(a, b - a).context("code")?)? - 1;
+        let made = a
+            + one(
+                r"(?s-u)\x48\xc7\x02\x01\x00\x00\x00\x48\x89\x42\x08\x4c\x89\x4a\x10\x48\x89\x4a\x18\x48\x89\x7a\x20\x4c\x89\x52\x28(?:\x44\x88\x85....|\x88\x9d....|\xc6\x85....[\x00\x01]){0,6}\x48\x8d\x4d.\xe8",
+                pe.bytes(a, b - a).context("code")?,
+            )?
+            - 1;
         let to = |at: usize| Some(calls(pe, at, at + 5).first()?.1);
         let (join_fn, made_fn) = (to(join).context(LOOKS)?, to(made).context(LOOKS)?);
         let (a, b) = pe.function_range(made_fn)?;
         let badges = pe.users_of(b"full-profile-badges")?;
-        if !calls(pe, a, b).iter().any(|c| badges.contains(&c.1)) { bail!(LOOKS) }
+        if !calls(pe, a, b).iter().any(|c| badges.contains(&c.1)) {
+            bail!(LOOKS)
+        }
         let two = [call(pe, made, made_fn, With::Tagged, 0)?, call(pe, join, join_fn, With::Badges, 0)?];
         self.functions.push((0xf8, grow));
         self.calls.extend(two);
@@ -3712,12 +4002,16 @@ impl Cave {
         let d = pe.bytes(a, b - a).context("code")?;
         // mov rcx, rsi: the box; mov rdx, rbx: your username; call; nop; mov rsi, rax; mov [rbp + ..], rax; cmp qword [r14 + badges], -1; je;
         // .. the length of the id; lea r9, [id]; call what makes the badges.
-        let re = Regex::new(r"(?s-u)\x48\x89\xf1\x48\x89\xda(\xe8)....\x90\x48\x89\xc6\x48\x89\x85....\x49\x83\x7e.\xff\x0f\x84.{4,64}?\x48\xc7\x44\x24\x20\x15\x00\x00\x00.{0,8}?\x4c\x8d\x0d(....)\xe8")?;
+        let re = Regex::new(
+            r"(?s-u)\x48\x89\xf1\x48\x89\xda(\xe8)....\x90\x48\x89\xc6\x48\x89\x85....\x49\x83\x7e.\xff\x0f\x84.{4,64}?\x48\xc7\x44\x24\x20\x15\x00\x00\x00.{0,8}?\x4c\x8d\x0d(....)\xe8",
+        )?;
         let found: Vec<_> = re.captures_iter(d).collect();
         let [m] = &found[..] else { bail!(LOOKS) };
         let id = a + m.get(2).context("code")?.end();
         let id = id.wrapping_add_signed(i32::from_le_bytes(m[2].try_into()?) as isize);
-        if pe.bytes(id, ID.len()) != Some(ID) { bail!(LOOKS) }
+        if pe.bytes(id, ID.len()) != Some(ID) {
+            bail!(LOOKS)
+        }
         let at = a + m.get(1).context("code")?.start();
         let to = calls(pe, at, at + 5).first().context(LOOKS)?.1;
         self.calls.push(call(pe, at, to, With::Account, 0)?);
@@ -3741,15 +4035,25 @@ impl Cave {
         let name = one(r"(?s-u)\x48\x89\xf1\x4c\x89\xf2(\xe8)....\x90\x48\x89\x85....\x0f\xb6\x87....\xa8\x01")?;
         // The badges: lea rcx, "profile-badges"; mov edx, 14; call; nop; mov rdx, rax; mov esi, ebx; jmp; xor edx, edx; ..; lea rcx, [list]; call
         let re = Regex::new(r"(?s-u)\x48\x8d\x0d(....)\xba\x0e\x00\x00\x00\xe8....\x90\x48\x89\xc2\x89\xde\xeb.\x31\xd2")?;
-        let ids: Vec<usize> = re.captures_iter(d).map(|m| { let g = m.get(1).unwrap(); (a + g.end()).wrapping_add_signed(int(g.as_bytes()) as isize) }).collect();
-        if !matches!(ids[..], [id] if pe.bytes(id, 14) == Some(b"profile-badges")) { bail!(LOOKS) }
+        let ids: Vec<usize> = re
+            .captures_iter(d)
+            .map(|m| {
+                let g = m.get(1).unwrap();
+                (a + g.end()).wrapping_add_signed(int(g.as_bytes()) as isize)
+            })
+            .collect();
+        if !matches!(ids[..], [id] if pe.bytes(id, 14) == Some(b"profile-badges")) {
+            bail!(LOOKS)
+        }
         let badges = one(r"(?s-u)\x90\x48\x89\xc2\x89\xde\xeb.\x31\xd2.{40,80}?\x48\x8d\x8d....(\xe8)")?;
         // Whose it is: mov rdi, rdx: what it's made from; ..; lea r14, [rdi + id]; mov rdx, r14; call; ..; mov r8, [r14]; lea rdx, [..]; mov byte [rdx + 16], 24: a text with it
         let whose = Regex::new(r"(?s-u)^.{0,80}\x48\x89\xd7.{0,200}?\x4c\x8d\xb7(....)\x4c\x89\xf2\xe8.{20,120}?\x4d\x8b\x06\x48\x8d\x95....\xc6\x42\x10\x18")?;
         let whose = whose.captures(d).context(LOOKS)?;
         // That's still in rdi between the two: there's no mov rdi, .. or lea rdi, ..
         let between = pe.bytes(badges.0, name.0.checked_sub(badges.0).context(LOOKS)?).context("code")?;
-        if Regex::new(r"(?s-u)\x48\x8b[\x38-\x3f\x78-\x7f\xb8-\xbf]|\x48\x89[\xc7\xcf\xd7\xdf\xe7\xef\xf7]|\x48\x8d[\x3d\x7d\xbd]")?.is_match(between) { bail!(LOOKS) }
+        if Regex::new(r"(?s-u)\x48\x8b[\x38-\x3f\x78-\x7f\xb8-\xbf]|\x48\x89[\xc7\xcf\xd7\xdf\xe7\xef\xf7]|\x48\x8d[\x3d\x7d\xbd]")?.is_match(between) {
+            bail!(LOOKS)
+        }
         self.calls.extend([call(pe, name.0, name.1, With::SmallName, 0)?, call(pe, badges.0, badges.1, With::SmallBadges, 0)?]);
         self.values.push((0xe88, int(&whose[1]) as u64));
         Ok(())
@@ -3765,7 +4069,8 @@ impl Cave {
         let to = |at: usize| calls(pe, a + at, a + at + 5).first().map(|c| c.1);
         // The line: .. gap; nop; ..; mov rcx, rax; call shrink; nop; mov [rbp + line], rax
         let line = Regex::new(r"(?s-u)\x0f\x28\xc8(\xe8)....\x90(?:\x88\x9d....){0,3}\x48\x89\xc1(\xe8)....\x90\x48\x89\x85(....)")?;
-        let line: Vec<_> = line.captures_iter(d).filter(|m| [(1, gap), (2, shrink)].iter().all(|(i, f)| m.get(*i).and_then(|c| to(c.start())) == Some(*f))).collect();
+        let line: Vec<_> =
+            line.captures_iter(d).filter(|m| [(1, gap), (2, shrink)].iter().all(|(i, f)| m.get(*i).and_then(|c| to(c.start())) == Some(*f))).collect();
         let [line] = &line[..] else { bail!(LOOKS) };
         // The name goes in: mov rcx, [rbp + line]; xor edx, edx; mov [rbp + ..], dl ..; mov rdx, rax; call
         let after = line.get(0).context("code")?.end();
@@ -3774,14 +4079,18 @@ impl Cave {
         let at = after + m.get(2).context("code")?.start();
         let add = to(at).context(LOOKS)?;
         let (x, y) = pe.function_range(add)?;
-        if at - after > 0x600 || !calls(pe, x, y).iter().any(|c| c.1 == push) { bail!(LOOKS) }
+        if at - after > 0x600 || !calls(pe, x, y).iter().any(|c| c.1 == push) {
+            bail!(LOOKS)
+        }
         // Who it is: mov [rbp + id], rdx at the start. What the name is drawn from in between has it after the text:
         // mov rcx, [rbp + id]; mov [rbp + from + 10h], rcx; movups [rbp + from], xmm0
         let int = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap());
         let first = Regex::new(r"(?s-u)\x48\x89\x95(....)")?;
         let id = &first.captures(&d[..0x80]).context(LOOKS)?[1];
         let from = Regex::new(r"(?s-u)\x48\x8b\x8d(....)\x48\x89\x8d(....)\x0f\x11\x85(....)")?;
-        if !from.captures_iter(&d[after..at]).any(|m| m[1] == *id && int(&m[2]) - int(&m[3]) == 16) { bail!(LOOKS) }
+        if !from.captures_iter(&d[after..at]).any(|m| m[1] == *id && int(&m[2]) - int(&m[3]) == 16) {
+            bail!(LOOKS)
+        }
         self.values.push((0xd40, int(id) as i64 as u64));
         self.calls.push(call(pe, a + at, add, With::Embed, 0)?);
         Ok(())
@@ -3789,27 +4098,40 @@ impl Cave {
     /// What makes lines, found with the profiles: the room between things, and that they may shrink.
     fn lines(&self) -> Result<(usize, usize)> {
         let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1);
-        let (Some(gap), Some(shrink), Some(_), Some(_)) = (has(0x980), has(0x978), has(0x918), has(SPACING)) else { bail!("{WHAT}: how to make lines not found") };
+        let (Some(gap), Some(shrink), Some(_), Some(_)) = (has(0x980), has(0x978), has(0x918), has(SPACING)) else {
+            bail!("{WHAT}: how to make lines not found")
+        };
         Ok((gap, shrink))
     }
     /// Texts for icons that are pointed at, and clicks on them.
     pub fn tips(&mut self, pe: &Pe) -> Result<()> {
         let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1);
         let (Some(new), Some(_)) = (has(0x48), has(0x70)) else { bail!("{WHAT}: how to add icons not found") };
-        let near = |f: usize| -> Result<(usize, &[u8], Vec<(usize, usize)>)> { let (a, b) = pe.function_range(f)?; Ok((a, pe.bytes(a, b - a).context("code")?, calls(pe, a, b))) };
+        let near = |f: usize| -> Result<(usize, &[u8], Vec<(usize, usize)>)> {
+            let (a, b) = pe.function_range(f)?;
+            Ok((a, pe.bytes(a, b - a).context("code")?, calls(pe, a, b)))
+        };
         let int = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap()) as isize;
         // Discord's clickable things start as a box with an id, and a hand for the pointer:
         // call style; nop; mov byte [rax + look], 5; lea rcx, [rsi + box]
         let look = only(pe, r"(?s-u)\xc6\x80....\x05\x48\x8d\x8e", "clickable things")?;
         let (_, _, c) = near(pe.function_start(look)?)?;
         let [(_, n), _, (_, id), (at, style), ..] = c[..] else { bail!("{WHAT}: clickable things look different") };
-        if n != new || at + 6 != look { bail!("{WHAT}: clickable things look different") }
+        if n != new || at + 6 != look {
+            bail!("{WHAT}: clickable things look different")
+        }
         let look = int(pe.bytes(look + 2, 4).context("code")?) as u64;
         // tooltip(result, box, text, distance): mov [..], rcx; .. dword [..], 100h; mov dword [rsp + 20h], 0; movss [..], xmm6; xorps
-        let tip = pe.function_start(only(pe, r"(?s-u)\xc7\x84\x24....\x00\x01\x00\x00\xc7\x44\x24\x20\x00\x00\x00\x00\xf3\x0f\x11\xb4\x24....\x0f\x57\xc0", "texts for things pointed at")?)?;
+        let tip = pe.function_start(only(
+            pe,
+            r"(?s-u)\xc7\x84\x24....\x00\x01\x00\x00\xc7\x44\x24\x20\x00\x00\x00\x00\xf3\x0f\x11\xb4\x24....\x0f\x57\xc0",
+            "texts for things pointed at",
+        )?)?;
         // Who uses it: lea rcx, [rbp + made]; ..; movaps xmm3, xmm6; call; nop; lea rdx, [rbp + box]; lea rcx, [..]; mov r8d, 88h;
         // call to copy; ..; lea rcx, [rbp + made]; call to drop the rest. Later the box becomes a child.
-        let used = Regex::new(r"(?s-u)\x48\x8d\x8d(....).{7,20}?\x0f\x28\xde\xe8....\x90\x48\x8d\x95(....)\x48\x8d\x8d....\x41\xb8\x88\x00\x00\x00\xe8.{4,24}?\x48\x8d\x8d(....)(\xe8)....\x90")?;
+        let used = Regex::new(
+            r"(?s-u)\x48\x8d\x8d(....).{7,20}?\x0f\x28\xde\xe8....\x90\x48\x8d\x95(....)\x48\x8d\x8d....\x41\xb8\x88\x00\x00\x00\xe8.{4,24}?\x48\x8d\x8d(....)(\xe8)....\x90",
+        )?;
         let at = *pe.callers(tip)?.first().context("icons next to names: texts for things pointed at not found")?;
         let (a, d, c) = near(at)?;
         let m = used.captures(&d[at - a - 40..]).context("icons next to names: texts for things pointed at look different")?;
@@ -3817,39 +4139,82 @@ impl Cave {
         let drop = at - 40 + m.get(4).context("code")?.start();
         let after = &c[c.iter().position(|c| c.0 == drop).context("icons next to names: texts for things pointed at look different")?..];
         let drop = after[0].1;
-        if m[1] != m[3] || inside != 0x48 || !c.iter().any(|c| c.1 == id) { bail!("{WHAT}: texts for things pointed at look different") }
+        if m[1] != m[3] || inside != 0x48 || !c.iter().any(|c| c.1 == id) {
+            bail!("{WHAT}: texts for things pointed at look different")
+        }
         // child(result, box, box with an id): makes a child of it, and puts it into the box's list (add rcx, list; jmp).
-        let child = after.iter().find_map(|c| match near(c.1).ok()?.2[..] { [(_, child), (_, push), _] if matches!(pe.bytes(push, 5), Some([0x48, 0x83, 0xc1, _, 0xe9])) => Some(child), _ => None }).context("icons next to names: boxes look different")?;
+        let child = after
+            .iter()
+            .find_map(|c| match near(c.1).ok()?.2[..] {
+                [(_, child), (_, push), _] if matches!(pe.bytes(push, 5), Some([0x48, 0x83, 0xc1, _, 0xe9])) => Some(child),
+                _ => None,
+            })
+            .context("icons next to names: boxes look different")?;
         // What a click on a clickable thing does: mov byte [r9 + goes on], 0; mov rsi, [rcx]; cmp byte [rsi + 20h], 1; ..
         let does = pe.function_start(only(pe, r"(?s-u)\x41\xc6\x81....\x00\x48\x8b\x31\x80\x7e\x20\x01\x75.\x80\x7a.\x02\x74", "clicks")?)?;
-        let tables: Vec<usize> = pe.find_rdata(&(pe.base + does).to_le_bytes())?.into_iter().filter(|t| pe.u64_at(t + 8) == Some(pe.base + does) && pe.u64_at(t - 24) == Some(8)).map(|t| t - 32).collect();
+        let tables: Vec<usize> = pe
+            .find_rdata(&(pe.base + does).to_le_bytes())?
+            .into_iter()
+            .filter(|t| pe.u64_at(t + 8) == Some(pe.base + does) && pe.u64_at(t - 24) == Some(8))
+            .map(|t| t - 32)
+            .collect();
         let mut clicks: Vec<usize> = pe.lea_refs_any(tables)?.into_iter().filter_map(|r| pe.function_start(r.0).ok()).collect();
         clicks.dedup();
         let [click] = clicks[..] else { bail!("{WHAT}: found {} ways to click", clicks.len()) };
         // It takes the handler, and 8 bytes more, from r8 into 28h bytes of new memory.
         let takes = Regex::new(r"(?s-u)\x41\x0f\x10\x00.{4,7}\x49\x8b\x40\x10.{4,7}\xe8....\xb9\x28\x00\x00\x00\xba\x08\x00\x00\x00\xe8")?;
         let (_, d, c) = near(click)?;
-        if !takes.is_match(d) { bail!("{WHAT}: clicks look different") }
+        if !takes.is_match(d) {
+            bail!("{WHAT}: clicks look different")
+        }
         let [(_, ready), (_, memory), ..] = c[..] else { bail!("{WHAT}: clicks look different") };
-        let text = only(pe, r"(?s-u)\x41\x57\x41\x56\x56\x57\x53\x48\x83\xec\x40\x4c\x89\xc7\x48\x89\xd3\x48\x89\xce\x4c\x8d\x74\x24\x28\x4c\x89\xf1\xe8....\x41\x80\x3e\xff\x74", "ways to make a text")?;
+        let text = only(
+            pe,
+            r"(?s-u)\x41\x57\x41\x56\x56\x57\x53\x48\x83\xec\x40\x4c\x89\xc7\x48\x89\xd3\x48\x89\xce\x4c\x8d\x74\x24\x28\x4c\x89\xf1\xe8....\x41\x80\x3e\xff\x74",
+            "ways to make a text",
+        )?;
         // Children that draw themselves: 168h bytes, with what Discord fills in for its own.
         let node = pe.function_start(only(pe, r"(?s-u)\x41\xb8\x68\x01\x00\x00\x48\x8b\x8d....\x48\x8b\x95....\xeb", "ways to draw")?)?;
-        let own = Regex::new(r"(?s-u)\x48\xc7\x06\x02\x00\x00\x00\x48\xc7\x46\x28\x11\x00\x00\x00\x48\x89\x46\x30\x48\x8d\x05(....)\x48\x89\x46\x38\xc6\x86\x40\x01\x00\x00\xff\x48\xc7\x86\x58\x01\x00\x00\x08\x00\x00\x00\x48\xc7\x86\x60\x01\x00\x00\x00\x00\x00\x00")?;
-        if pe.code_matches(&own)?.len() < 3 { bail!("{WHAT}: ways to draw look different") }
+        let own = Regex::new(
+            r"(?s-u)\x48\xc7\x06\x02\x00\x00\x00\x48\xc7\x46\x28\x11\x00\x00\x00\x48\x89\x46\x30\x48\x8d\x05(....)\x48\x89\x46\x38\xc6\x86\x40\x01\x00\x00\xff\x48\xc7\x86\x58\x01\x00\x00\x08\x00\x00\x00\x48\xc7\x86\x60\x01\x00\x00\x00\x00\x00\x00",
+        )?;
+        if pe.code_matches(&own)?.len() < 3 {
+            bail!("{WHAT}: ways to draw look different")
+        }
         // Who asks them: the fourth or fifth thing they can do, with the window and the app. 2 after the result means there is none.
-        only(pe, r"(?s-u)\x48\x8b\x40\x20\x48\xff\xca\x48\x83\xe2\xf0\x48\x01\xca\x48\x83\xc2\x10.{14}\x48\x89\x7c\x24\x20\x48\x8d\x8d....\x4c\x8d\x85....\x4d\x89\xe1\xff\x15....\x90\x0f\xb6\x9d....\x80\xfb\x02", "ways to have something drawn")?;
+        only(
+            pe,
+            r"(?s-u)\x48\x8b\x40\x20\x48\xff\xca\x48\x83\xe2\xf0\x48\x01\xca\x48\x83\xc2\x10.{14}\x48\x89\x7c\x24\x20\x48\x8d\x8d....\x4c\x8d\x85....\x4d\x89\xe1\xff\x15....\x90\x0f\xb6\x9d....\x80\xfb\x02",
+            "ways to have something drawn",
+        )?;
         let push = self.push.as_ref().context("icons next to names: adding a child not found")?.0;
-        let boxes: Vec<usize> = lines(pe)?.into_iter().filter(|l| pe.function_range(l.1).is_ok_and(|(x, y)| calls(pe, x, y).iter().any(|c| c.1 == push))).map(|l| l.2[0]).collect();
+        let boxes: Vec<usize> =
+            lines(pe)?.into_iter().filter(|l| pe.function_range(l.1).is_ok_and(|(x, y)| calls(pe, x, y).iter().any(|c| c.1 == push))).map(|l| l.2[0]).collect();
         let Some(other) = boxes.first().filter(|b| boxes.iter().all(|x| x == *b)) else { bail!("{WHAT}: boxes not found") };
         let post = pe.import("PostThreadMessageW").context("icons next to names: no way to tell")?;
-        self.functions.extend([(0x990, id), (0x998, tip), (0x9a0, click), (0x9a8, text), (0x9b0, child), (0x9b8, style), (0x9d0, node), (0x9d8, ready), (0x9e0, memory), (0x9e8, post), (0xa68, *other), (0xa70, drop)]);
+        self.functions.extend([
+            (0x990, id),
+            (0x998, tip),
+            (0x9a0, click),
+            (0x9a8, text),
+            (0x9b0, child),
+            (0x9b8, style),
+            (0x9d0, node),
+            (0x9d8, ready),
+            (0x9e0, memory),
+            (0x9e8, post),
+            (0xa68, *other),
+            (0xa70, drop),
+        ]);
         self.values.extend([(0x9c0, look), (0x9c8, inside as u64)]);
         Ok(())
     }
     /// UserVoiceShow: icons that can be clicked have the colours of Discord's own.
     pub fn colours(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "icons next to names: colours of icons look different";
-        if !self.functions.iter().any(|f| f.0 == 0x9b8) { bail!("{WHAT}: how to add things to click not found") }
+        if !self.functions.iter().any(|f| f.0 == 0x9b8) {
+            bail!("{WHAT}: how to add things to click not found")
+        }
         let (a, d) = friend(pe)?;
         let to = |at: usize| calls(pe, at, at + 5).first().map(|c| c.1);
         // Buttons for friends: mov rcx, [rbp + app]; call theme; nop; mov rcx, [rax + 10h]; mov rdx, [rax + 18h]; test rcx, rcx; then
@@ -3858,7 +4223,9 @@ impl Cave {
         let mut themes: Vec<_> = theme.captures_iter(d).filter_map(|m| Some((int(&m[1]), to(a + m.get(2)?.start())?))).collect();
         themes.dedup();
         let [(_, theme)] = themes[..] else { bail!("{LOOKS}: {} themes", themes.len()) };
-        if !Regex::new(r"(?s-u)\x83\xf9\x02\x75.\x48\x83\xc0\x10\xeb.\x48\x83\xc0\x70")?.is_match(d) { bail!("{LOOKS}: kinds of themes") }
+        if !Regex::new(r"(?s-u)\x83\xf9\x02\x75.\x48\x83\xc0\x10\xeb.\x48\x83\xc0\x70")?.is_match(d) {
+            bail!("{LOOKS}: kinds of themes")
+        }
         // The icon's: mov r8d, [rax + colour]; ..; call, which sets it in the style of its box: mov dword [rax + text], 1; movups xmm0, ..; movups [rax + text + 4], xmm0
         let (loads, sets) = (Regex::new(r"(?s-u)\x44\x8b\x80(....)")?, Regex::new(r"(?s-u)\xc7\x80(....)\x01\x00\x00\x00\x0f\x10\x85....\x0f\x11\x80(....)")?);
         let mut icons = vec![];
@@ -3866,44 +4233,80 @@ impl Cave {
             let at = a + m.get(0).context("code")?.end();
             let Some((_, f)) = calls(pe, at, at + 70).first().copied() else { continue };
             let Some((b, e)) = pe.function_range(f).ok().filter(|r| r.1 - r.0 < 0x100) else { continue };
-            if let Some(s) = sets.captures(pe.bytes(b, e - b).context("code")?) { if int(&s[2]) == int(&s[1]) + 4 { icons.push((int(&m[1]), int(&s[1]))) } }
+            if let Some(s) = sets.captures(pe.bytes(b, e - b).context("code")?) {
+                if int(&s[2]) == int(&s[1]) + 4 {
+                    icons.push((int(&m[1]), int(&s[1])))
+                }
+            }
         }
-        icons.sort(); icons.dedup();
+        icons.sort();
+        icons.dedup();
         let [(usual, text)] = icons[..] else { bail!("{LOOKS}: {icons:x?}") };
         // text colour(result, style, rgba): .. mov r8d, 280h; call to copy; nop; lea rcx, ..; mov edx, edi; call; nop; mov dword [rbp + text], 1; movups; movups
-        let coloured = only(pe, r"(?s-u)\x44\x89\xc7\x48\x89\xce\x48\x8d\x4d.\x41\xb8\x80\x02\x00\x00\xe8....\x90\x48\x8d\x8d....\x89\xfa\xe8....\x90\xc7\x45.\x01\x00\x00\x00\x0f\x10\x85....\x0f\x11\x45.", "ways to colour text")?;
+        let coloured = only(
+            pe,
+            r"(?s-u)\x44\x89\xc7\x48\x89\xce\x48\x8d\x4d.\x41\xb8\x80\x02\x00\x00\xe8....\x90\x48\x8d\x8d....\x89\xfa\xe8....\x90\xc7\x45.\x01\x00\x00\x00\x0f\x10\x85....\x0f\x11\x45.",
+            "ways to colour text",
+        )?;
         let b = pe.bytes(coloured, 72).context("code")?;
-        if (b[39] as i8 as i32 - b[9] as i8 as i32) != text || b[54] != b[39] + 4 { bail!("{LOOKS}: styles") }
+        if (b[39] as i8 as i32 - b[9] as i8 as i32) != text || b[54] != b[39] + 4 {
+            bail!("{LOOKS}: styles")
+        }
         let colour = to(coloured + 30 + 1).context(LOOKS)?;
         // Discord does that for what's pointed at, mostly with the colour after the usual one.
         let set = pe.function_start(coloured)?;
-        let next = pe.callers(set)?.into_iter().filter(|c| pe.bytes(c - 60, 60).and_then(|b| loads.captures_iter(b).last().map(|m| int(&m[1]))) == Some(usual + 4)).count();
-        if next < 10 { bail!("{LOOKS}: {next}") }
+        let next = pe
+            .callers(set)?
+            .into_iter()
+            .filter(|c| pe.bytes(c - 60, 60).and_then(|b| loads.captures_iter(b).last().map(|m| int(&m[1]))) == Some(usual + 4))
+            .count();
+        if next < 10 {
+            bail!("{LOOKS}: {next}")
+        }
         // Such a style gets memory of its own, and then a place: call what a box has; nop; mov rcx, rax; add rax, place; mov [rbp + ..], rax; cmp qword [rcx + place], 0; je
         // or, for groups: call; nop; add rax, place; mov [rbp + ..], rax; mov rcx, rax; call to drop; nop; movaps xmm0, ..
         let most = |re: &str| -> Result<(usize, u32)> {
             let re = Regex::new(re)?;
             let mut n: HashMap<(usize, u32), usize> = HashMap::new();
-            for at in pe.code_matches(&re)? { let m = re.captures(pe.bytes(at, 40).context("code")?).context("code")?; if let Some(f) = to(at) { *n.entry((f, int(&m[1]) as u32)).or_default() += 1 } }
+            for at in pe.code_matches(&re)? {
+                let m = re.captures(pe.bytes(at, 40).context("code")?).context("code")?;
+                if let Some(f) = to(at) {
+                    *n.entry((f, int(&m[1]) as u32)).or_default() += 1
+                }
+            }
             let mut n: Vec<_> = n.into_iter().map(|n| (n.1, n.0)).collect();
-            n.sort(); n.reverse();
-            match n[..] { [(x, f), (y, _), ..] if x > 20 && x * 2 > y * 3 => Ok(f), _ => bail!("{LOOKS}: {n:x?}") }
+            n.sort();
+            n.reverse();
+            match n[..] {
+                [(x, f), (y, _), ..] if x > 20 && x * 2 > y * 3 => Ok(f),
+                _ => bail!("{LOOKS}: {n:x?}"),
+            }
         };
         let (has, place) = most(r"(?s-u)\xe8....\x90\x48\x89\xc1\x48\x05(....)\x48\x89\x85....\x48\x83\xb9....\x00\x74")?;
         let (same, group) = most(r"(?s-u)\xe8....\x90\x48\x05(....)\x48\x89\x85....\x48\x89\xc1\xe8....\x90\x0f\x28\x85")?;
         // What makes a style is what comes first in those that colour text: lea rcx, ..; call; and then text colour, ready, memory.
         let (ready, memory) = (self.functions.iter().find(|f| f.0 == 0x9d8).context(LOOKS)?.1, self.functions.iter().find(|f| f.0 == 0x9e0).context(LOOKS)?.1);
-        let mut new: Vec<usize> = pe.callers(set)?.into_iter().filter_map(|c| {
-            let (x, y) = pe.function_range(c).ok().filter(|r| r.1 - r.0 < 0x200)?;
-            match calls(pe, x, y).iter().map(|c| c.1).collect::<Vec<_>>()[..] { [new, s, r, m, _, h, ..] if s == set && r == ready && m == memory && h == has => Some(new), _ => None }
-        }).collect();
-        new.sort(); new.dedup();
+        let mut new: Vec<usize> = pe
+            .callers(set)?
+            .into_iter()
+            .filter_map(|c| {
+                let (x, y) = pe.function_range(c).ok().filter(|r| r.1 - r.0 < 0x200)?;
+                match calls(pe, x, y).iter().map(|c| c.1).collect::<Vec<_>>()[..] {
+                    [new, s, r, m, _, h, ..] if s == set && r == ready && m == memory && h == has => Some(new),
+                    _ => None,
+                }
+            })
+            .collect();
+        new.sort();
+        new.dedup();
         let ([new], true) = (&new[..], same == has) else { bail!("{LOOKS}: {} styles", new.len()) };
         self.functions.extend([(0xde0, theme), (0xe00, colour), (0xe08, *new), (0xe20, has)]);
         // What puts icons next to names in messages and direct messages has no app, but the functions around that do.
         for (with, o) in [(false, 0xfd0), (true, 0xfd8)] {
             let Some(c) = self.calls.iter().find(|c| if with { matches!(c.with, With::Reason) } else { matches!(c.with, With::Dm) }) else { continue };
-            if let Some(app) = app(pe, c.at, theme)? { self.values.push((o, app as u64)) }
+            if let Some(app) = app(pe, c.at, theme)? {
+                self.values.push((o, app as u64))
+            }
         }
         self.values.extend([(0xde8, usual as u64), (0xdf0, usual as u64 + 4), (0xdf8, text as u64), (0xe10, place as u64), (0xe18, group as u64)]);
         Ok(())
@@ -3912,16 +4315,25 @@ impl Cave {
     pub fn friends(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "icons next to names: the list of friends looks different";
         let look = self.values.iter().find(|v| v.0 == 0x9c0).context(LOOKS)?.1 as i32;
-        if !self.functions.iter().any(|f| f.0 == 0xde0) { bail!("{WHAT}: colours of icons not found") }
+        if !self.functions.iter().any(|f| f.0 == 0xde0) {
+            bail!("{WHAT}: colours of icons not found")
+        }
         let (a, d) = friend(pe)?;
         let to = |at: usize| calls(pe, at, at + 5).first().map(|c| c.1);
         // Each button goes into a list: mov rsi, [rbp + length]; cmp rsi, [rbp + room]; jne; lea rcx, [rbp + room]; call grow; nop; mov rax, [rbp + start]; mov rcx, rsi; shl rcx, 5
-        let grows = Regex::new(r"(?s-u)\x48\x8b\xb5(....)\x48\x3b\xb5(....)\x75.\x48\x8d\x8d(....)(\xe8)....\x90\x48\x8b\x85(....)\x48\x89\xf1\x48\xc1\xe1\x05")?;
-        let mut lists: Vec<_> = grows.captures_iter(d).filter(|m| m[2] == m[3] && int(&m[1]) == int(&m[2]) + 16 && int(&m[5]) == int(&m[2]) + 8).filter_map(|m| Some((int(&m[2]), to(a + m.get(4)?.start())?))).collect();
+        let grows =
+            Regex::new(r"(?s-u)\x48\x8b\xb5(....)\x48\x3b\xb5(....)\x75.\x48\x8d\x8d(....)(\xe8)....\x90\x48\x8b\x85(....)\x48\x89\xf1\x48\xc1\xe1\x05")?;
+        let mut lists: Vec<_> = grows
+            .captures_iter(d)
+            .filter(|m| m[2] == m[3] && int(&m[1]) == int(&m[2]) + 16 && int(&m[5]) == int(&m[2]) + 8)
+            .filter_map(|m| Some((int(&m[2]), to(a + m.get(4)?.start())?)))
+            .collect();
         lists.dedup();
         let [(list, grow)] = lists[..] else { bail!("{LOOKS}: {} lists", lists.len()) };
         // The list goes into a box: mov rax, [rbp + length]; lea r8, ..; mov [r8 + 10h], rax; movups xmm0, [rbp + room]; movaps [r8], xmm0; ..; lea rcx, ..; lea rdx, ..; call
-        let used = Regex::new(r"(?s-u)\x48\x8b\x85(....)\x4c\x8d\x85....\x49\x89\x40\x10\x0f\x10\x85(....)\x41\x0f\x29\x00(?:\xc6\x85.....){0,4}\x48\x8d\x8d....\x48\x8d\x95....(\xe8)")?;
+        let used = Regex::new(
+            r"(?s-u)\x48\x8b\x85(....)\x4c\x8d\x85....\x49\x89\x40\x10\x0f\x10\x85(....)\x41\x0f\x29\x00(?:\xc6\x85.....){0,4}\x48\x8d\x8d....\x48\x8d\x95....(\xe8)",
+        )?;
         let used: Vec<_> = used.captures_iter(d).filter(|m| int(&m[2]) == list && int(&m[1]) == list + 16).collect();
         let [m] = &used[..] else { bail!("{LOOKS}: {} uses", used.len()) };
         let at = a + m.get(3).context("code")?.start();
@@ -3929,14 +4341,18 @@ impl Cave {
         // That takes the three parts of the list, 32 bytes for each thing in it, and copies the box.
         let (x, y) = pe.function_range(all)?;
         let takes = Regex::new(r"(?s-u)\x49\x8b\x00\x49\x8b\x48\x08\x4d\x8b\x40\x10\x49\xc1\xe0\x05\x49\x01\xc8.*\x41\xb8\x88\x00\x00\x00")?;
-        if !takes.is_match(pe.bytes(x, y - x).context("code")?) { bail!("{LOOKS}: how it's filled") }
+        if !takes.is_match(pe.bytes(x, y - x).context("code")?) {
+            bail!("{LOOKS}: how it's filled")
+        }
         // The row's id: lea r15, [rbp + user], later mov [r8], r15; lea rax, how it's written; ..; lea rdx, "friend-row:{}"
         let ids = Regex::new(r"(?s-u)\x4c\x8d\xbd(....)")?;
         let id = int(&ids.captures_iter(&d[..at - a]).last().context(LOOKS)?[1]);
         let named = Regex::new(r"(?s-u)^.{0,400}?\x4c\x8d\x85....\x4d\x89\x38\x48\x8d\x05....\x49\x89\x40\x08(?:\xc6\x85.....){0,3}\x48\x8d\x15(....)")?;
         let m = named.captures(&d[at - a..]).context("icons next to names: the list of friends looks different: ids")?;
         let g = m.get(1).context("code")?;
-        if pe.bytes((at + g.end()).wrapping_add(int(&m[1]) as isize as usize), 14) != Some(b"\x0bfriend-row:\xc0\x00") { bail!("{LOOKS}: ids") }
+        if pe.bytes((at + g.end()).wrapping_add(int(&m[1]) as isize as usize), 14) != Some(b"\x0bfriend-row:\xc0\x00") {
+            bail!("{LOOKS}: ids")
+        }
         // .. which is in what the row is made from: mov rax, [r14 + user]; ..; mov [rbp + user], rax
         let theme = Regex::new(r"(?s-u)\x48\x8b\x8d(....)\xe8....\x90\x48\x8b\x48\x10\x48\x8b\x50\x18\x48\x85\xc9")?;
         let app = int(&theme.captures(d).context(LOOKS)?[1]);
@@ -3946,52 +4362,110 @@ impl Cave {
         let corners = Regex::new(r"(?s-u)\x0f\x28\x05....\x0f\x11\x82(....)\x0f\x11\x82(....)")?;
         let none = Regex::new(r"(?s-u)\x0f\x28\x05....\x0f\x11\x82(....)\xb8\xff\xff\xff\xff\x48\x89\x82(....)")?;
         let byte = Regex::new(r"(?s-u)\xc6\x82(....)(.)\x41\xb8")?;
-        let fill = Regex::new(r"(?s-u)\x48\x8d\x4d(.)\x41\xb8....\xe8....\x90\x48\x8d\x8d....\x89\xfa\xe8....\x90\x48\xc7\x85(....)\x00\x00\x00\x00\x0f\x10\x85....\x0f\x11\x85")?;
+        let fill = Regex::new(
+            r"(?s-u)\x48\x8d\x4d(.)\x41\xb8....\xe8....\x90\x48\x8d\x8d....\x89\xfa\xe8....\x90\x48\xc7\x85(....)\x00\x00\x00\x00\x0f\x10\x85....\x0f\x11\x85",
+        )?;
         let mut seen: Vec<usize> = calls(pe, a, a + d.len()).into_iter().map(|c| c.1).collect();
-        seen.sort(); seen.dedup();
+        seen.sort();
+        seen.dedup();
         for f in seen {
             let Some((x, y)) = pe.function_range(f).ok().filter(|r| r.0 == f && r.1 - r.0 < 0x100) else { continue };
             let b = pe.bytes(x, y - x).context("code")?;
-            if let Some(m) = size.captures(b) { if int(&m[2]) == int(&m[1]) + 8 { width.push(int(&m[1])) } }
-            if let Some(m) = corners.captures(b) { if int(&m[2]) == int(&m[1]) + 16 { round.push(int(&m[1])) } }
-            if let Some(m) = none.captures(b) { fixed.push((int(&m[1]), int(&m[2]))) }
-            if let Some(m) = byte.captures(b) { bytes.push((int(&m[1]), m[2][0])) }
-            if let Some(m) = fill.captures(b) { back.push((f, int(&m[2]) - m[1][0] as i8 as i32)) }
+            if let Some(m) = size.captures(b) {
+                if int(&m[2]) == int(&m[1]) + 8 {
+                    width.push(int(&m[1]))
+                }
+            }
+            if let Some(m) = corners.captures(b) {
+                if int(&m[2]) == int(&m[1]) + 16 {
+                    round.push(int(&m[1]))
+                }
+            }
+            if let Some(m) = none.captures(b) {
+                fixed.push((int(&m[1]), int(&m[2])))
+            }
+            if let Some(m) = byte.captures(b) {
+                bytes.push((int(&m[1]), m[2][0]))
+            }
+            if let Some(m) = fill.captures(b) {
+                back.push((f, int(&m[2]) - m[1][0] as i8 as i32))
+            }
         }
-        let ([width], [round], [(grow_, basis)], [(fill, back)]) = (&width[..], &round[..], &fixed[..], &back[..]) else { bail!("{LOOKS}: {width:x?} {round:x?} {fixed:x?} {back:x?}") };
-        if [(look - 6, 1), (look - 4, 4), (look - 1, 4)].iter().any(|b| !bytes.contains(b)) { bail!("{LOOKS}: {bytes:x?}") }
+        let ([width], [round], [(grow_, basis)], [(fill, back)]) = (&width[..], &round[..], &fixed[..], &back[..]) else {
+            bail!("{LOOKS}: {width:x?} {round:x?} {fixed:x?} {back:x?}")
+        };
+        if [(look - 6, 1), (look - 4, 4), (look - 1, 4)].iter().any(|b| !bytes.contains(b)) {
+            bail!("{LOOKS}: {bytes:x?}")
+        }
         // Two backgrounds: mov r8d, [rax + colour]; ..; call fill. The second is for a row that's pointed at.
         let loads = Regex::new(r"(?s-u)\x44\x8b\x40(.)")?;
-        let mut colours: Vec<u8> = loads.captures_iter(d).filter(|m| { let at = a + m.get(0).unwrap().end(); calls(pe, at, at + 70).first().is_some_and(|c| c.1 == *fill) }).map(|m| m[1][0]).collect();
+        let mut colours: Vec<u8> = loads
+            .captures_iter(d)
+            .filter(|m| {
+                let at = a + m.get(0).unwrap().end();
+                calls(pe, at, at + 70).first().is_some_and(|c| c.1 == *fill)
+            })
+            .map(|m| m[1][0])
+            .collect();
         let first = colours.first().copied();
-        colours.sort(); colours.dedup();
+        colours.sort();
+        colours.dedup();
         let [usual, pointed] = colours[..] else { bail!("{LOOKS}: {colours:x?}") };
-        if first != Some(usual) || pointed != usual + 4 || !pe.users_of(b"friend-row")?.contains(&a) { bail!("{LOOKS}: {colours:x?}") }
+        if first != Some(usual) || pointed != usual + 4 || !pe.users_of(b"friend-row")?.contains(&a) {
+            bail!("{LOOKS}: {colours:x?}")
+        }
         self.functions.push((0xe68, grow));
-        self.values.extend([(0xe28, *grow_ as u64), (0xe30, *basis as u64), (0xe38, *round as u64), (0xe40, *back as u64), (0xe48, usual as u64), (0xe50, pointed as u64), (0xe58, id as i64 as u64), (0xe60, app as i64 as u64), (0xe70, *width as u64)]);
+        self.values.extend([
+            (0xe28, *grow_ as u64),
+            (0xe30, *basis as u64),
+            (0xe38, *round as u64),
+            (0xe40, *back as u64),
+            (0xe48, usual as u64),
+            (0xe50, pointed as u64),
+            (0xe58, id as i64 as u64),
+            (0xe60, app as i64 as u64),
+            (0xe70, *width as u64),
+        ]);
         self.calls.push(call(pe, at, all, With::Friend, 0)?);
         Ok(())
     }
     /// SortFriendRequests: a date before the buttons in the list of friends, in the font of code, with the colour of text there that's less important.
     pub fn dates(&mut self, pe: &Pe) -> Result<()> {
         let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1).or(self.values.iter().find(|v| v.0 == o).map(|v| v.1 as usize));
-        let (Some(colour), true) = (has(0xab8), [0x58, 0x78, 0x998, 0x9b0, 0x9b8, 0xaa0, 0xde0, 0xe28, 0xe68, 0x1008].iter().all(|o| has(*o).is_some())) else { bail!("{WHAT}: the list of friends, texts or tooltips not found") };
+        let (Some(colour), true) = (has(0xab8), [0x58, 0x78, 0x998, 0x9b0, 0x9b8, 0xaa0, 0xde0, 0xe28, 0xe68, 0x1008].iter().all(|o| has(*o).is_some())) else {
+            bail!("{WHAT}: the list of friends, texts or tooltips not found")
+        };
         let (a, d) = friend(pe)?;
         // The name's, and after it that of what's below: mov r8d, [rax + colour]; ..; call
         let loads = Regex::new(r"(?s-u)\x44\x8b\x80(....)")?;
-        let texts: Vec<i32> = loads.captures_iter(d).filter(|m| { let at = a + m.get(0).unwrap().end(); calls(pe, at, at + 70).first().is_some_and(|c| c.1 == colour) }).map(|m| int(&m[1])).collect();
+        let texts: Vec<i32> = loads
+            .captures_iter(d)
+            .filter(|m| {
+                let at = a + m.get(0).unwrap().end();
+                calls(pe, at, at + 70).first().is_some_and(|c| c.1 == colour)
+            })
+            .map(|m| int(&m[1]))
+            .collect();
         let [name, muted] = texts[..] else { bail!("{WHAT}: the list of friends looks different: texts {texts:x?}") };
         // Colours are in the order of their names: "text-muted", and a few later "text-strong".
-        if !(4..0x80).contains(&(name - muted)) { bail!("{WHAT}: the list of friends looks different: texts {texts:x?}") }
+        if !(4..0x80).contains(&(name - muted)) {
+            bail!("{WHAT}: the list of friends looks different: texts {texts:x?}")
+        }
         self.values.push((0x1000, muted as u64));
         Ok(())
     }
     /// CallTimer: how long you've been in a call, below the channel's name in the voice panel.
     pub fn panel(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "icons next to names: voice panel looks different";
-        if !self.functions.iter().any(|f| f.0 == 0xae8) { bail!("{WHAT}: how to show times not found") }
+        if !self.functions.iter().any(|f| f.0 == 0xae8) {
+            bail!("{WHAT}: how to show times not found")
+        }
         // The scope's window, and the rest of what it's found with: mov ebp, [rcx + id]; mov r15d, [rcx + id + 4]; movups xmm0, ..; movups xmm1, ..
-        let scope = pe.function_start(only(pe, r"(?s-u)\x8b\xa9....\x44\x8b\xb9....\x0f\x10\x81....\x0f\x10\x89....\x48\x8d\x4c\x24.\x0f\x11\x49\x18\x0f\x11\x41\x08\x89\x29\x44\x89\x79\x04\xe8", "scopes")?)?;
+        let scope = pe.function_start(only(
+            pe,
+            r"(?s-u)\x8b\xa9....\x44\x8b\xb9....\x0f\x10\x81....\x0f\x10\x89....\x48\x8d\x4c\x24.\x0f\x11\x49\x18\x0f\x11\x41\x08\x89\x29\x44\x89\x79\x04\xe8",
+            "scopes",
+        )?)?;
         // Those who show such times take a copy of it: 38h bytes, with something shared at +8, +20h and +28h.
         // mov r9, [rax + 20h]; lock inc [r9]; jle; mov r10, [rax + 30h]; mov r11, [rax + 10h]; mov .., [rax + 18h]; mov rax, [rax + 28h]; lock inc [rax]
         let copy = Regex::new(r"(?s-u)\x4c\x8b\x48\x20\xf0\x49\xff\x01\x0f\x8e....\x4c\x8b\x50\x30\x4c\x8b\x58\x10.\x8b.\x18\x48\x8b\x40\x28\xf0\x48\xff\x00")?;
@@ -4001,13 +4475,17 @@ impl Cave {
             let (a, b) = pe.function_range(c)?;
             copies += (calls(pe, a, b).iter().any(|c| c.1 == scope) && copy.is_match(pe.bytes(a, b - a).context("code")?)) as usize;
         }
-        if copies < 2 { bail!("{LOOKS}: {copies}") }
+        if copies < 2 {
+            bail!("{LOOKS}: {copies}")
+        }
         // Who asks children that draw themselves gives them the window, and then the app; the scope takes them in the same order.
         // That text has the line that says "Voice Connected" and then the channel's name: child(child(text, one), the other)
         let push = self.push.as_ref().context(LOOKS)?.0;
         let lines = pe.users_of(b"rtc-channel-line")?;
         let id = pe.lea_refs_any(pe.find_rdata(b"rtc-label-wrapper")?)?;
-        let [(at, f)] = id.iter().filter_map(|r| Some((r.0, pe.function_start(r.0).ok()?))).filter(|r| lines.contains(&r.1)).collect::<Vec<_>>()[..] else { bail!("{LOOKS}") };
+        let [(at, f)] = id.iter().filter_map(|r| Some((r.0, pe.function_start(r.0).ok()?))).filter(|r| lines.contains(&r.1)).collect::<Vec<_>>()[..] else {
+            bail!("{LOOKS}")
+        };
         let end = pe.function_range(f)?.1.min(at + 0x130);
         let c = calls(pe, at, end);
         let Some(n) = c.windows(3).position(|w| w[0].1 == w[1].1 && w[1].1 == w[2].1) else { bail!("{LOOKS}") };
@@ -4015,7 +4493,9 @@ impl Cave {
         let (x, y) = pe.function_range(add)?;
         // mov rcx, rax; mov rdx, r14; call; ..; mov rdx, [rbp + name]; ..; mov rcx, rax; call
         let both = Regex::new(r"(?s-u)^\x48\x89\xc1\x4c\x89\xf2\xe8....\x90\x48\x8b\x55..{0,24}\x48\x89\xc1$")?;
-        if !calls(pe, x, y).iter().any(|c| c.1 == push) || !both.is_match(pe.bytes(one - 6, two + 6 - one).context("code")?) { bail!("{LOOKS}") }
+        if !calls(pe, x, y).iter().any(|c| c.1 == push) || !both.is_match(pe.bytes(one - 6, two + 6 - one).context("code")?) {
+            bail!("{LOOKS}")
+        }
         self.functions.push((0xdd0, scope));
         self.calls.push(call(pe, two, add, With::Panel, 0)?);
         Ok(())
@@ -4026,41 +4506,64 @@ impl Cave {
         // call; nop; ..; test rax, rax; je; movzx .., word [rax + kind]; ..
         let find = |re: &str| -> Result<Vec<(usize, usize, usize, usize)>> {
             let re = Regex::new(re)?;
-            pe.code_matches(&re)?.into_iter().map(|at| {
-                let b = pe.bytes(at, 80).context("code")?;
-                let kind = int(&re.captures(b).context("code")?[1]) as usize;
-                Ok((at, (at + 5).wrapping_add_signed(int(&b[1..5]) as isize), kind, pe.function_start(at)?))
-            }).collect()
+            pe.code_matches(&re)?
+                .into_iter()
+                .map(|at| {
+                    let b = pe.bytes(at, 80).context("code")?;
+                    let kind = int(&re.captures(b).context("code")?[1]) as usize;
+                    Ok((at, (at + 5).wrapping_add_signed(int(&b[1..5]) as isize), kind, pe.function_start(at)?))
+                })
+                .collect()
         };
         // Whether a click joins it: none (-2) unless it's for voice (2) or a stage (13).
         let join = find(r"(?s-u)\xe8....\x90?\x48\x89.\x66.\xfe\xff\x48\x85\xc0\x74.\x0f\xb7.(..\x00\x00)\x83\xf8\x02\x74.\x83\xf8\x0d\x75")?;
         let [join] = join[..] else { bail!("{WHAT}: {LOOKS} (joining: {})", join.len()) };
         // Showing the chat, unless it's a forum or alike (14 to 16).
-        let chat = find(r"(?s-u)\xe8....\x90?\x48\x85\xc0\x74.\x44\x0f\xb7.(..\x00\x00)\xeb.\x66\x41.\xfe\xff\x48\x8d\x4d.\xe8....\x90?\x41\x0f\xbf.\x83\xc0\xf2\x66\x83\xf8\x03")?;
+        let chat = find(
+            r"(?s-u)\xe8....\x90?\x48\x85\xc0\x74.\x44\x0f\xb7.(..\x00\x00)\xeb.\x66\x41.\xfe\xff\x48\x8d\x4d.\xe8....\x90?\x41\x0f\xbf.\x83\xc0\xf2\x66\x83\xf8\x03",
+        )?;
         let [chat] = chat[..] else { bail!("{WHAT}: {LOOKS} (chat: {})", chat.len()) };
-        let within = |f: usize, to: usize| -> Result<bool> { let (a, b) = pe.function_range(f)?; Ok(calls(pe, a, b).iter().any(|c| c.1 == to)) };
+        let within = |f: usize, to: usize| -> Result<bool> {
+            let (a, b) = pe.function_range(f)?;
+            Ok(calls(pe, a, b).iter().any(|c| c.1 == to))
+        };
         // Showing the call of the first two, or else the chat.
         let call_view = find(r"(?s-u)\xe8....\x90?\x48\x85\xc0\x74.\x44\x0f\xb7.(..\x00\x00)\x48\x8d\x4d.\xe8....\x90?\x41\x83.\x02\x74.\x41\x83.\x0d\x75")?;
         let mut view = vec![];
-        for x in call_view { if within(x.3, chat.3)? { view.push(x) } }
+        for x in call_view {
+            if within(x.3, chat.3)? {
+                view.push(x)
+            }
+        }
         // What opening one starts with, which also needs its server: mov .., [rax]; mov .., [rax + 8]
         let mut first = vec![];
         for x in find(r"(?s-u)\xe8....\x90?\x48\x85\xc0\x74.\x44\x0f\xb7.(..\x00\x00)[\x48-\x4f]\x8b.[\x48-\x4f]\x8b.\x08\xeb.\x66\x41.\xfe\xff")? {
-            for c in pe.callers(x.3)? { if within(c, join.3)? { first.push(x); break } }
+            for c in pe.callers(x.3)? {
+                if within(c, join.3)? {
+                    first.push(x);
+                    break;
+                }
+            }
         }
         let ([view], [first]) = (&view[..], &first[..]) else { bail!("{WHAT}: {LOOKS} (views: {}, first: {})", view.len(), first.len()) };
         let all = [join, chat, *view, *first];
-        if all.iter().any(|x| (x.1, x.2) != (join.1, join.2)) || join.2 > 0x140 { bail!("{WHAT}: {LOOKS}") }
+        if all.iter().any(|x| (x.1, x.2) != (join.1, join.2)) || join.2 > 0x140 {
+            bail!("{WHAT}: {LOOKS}")
+        }
         self.values.push((0xe78, join.2 as u64));
         // Given a voice channel, this one joins it.
         self.functions.push((0xfe8, view.3));
-        for x in all { self.calls.push(call(pe, x.0, x.1, With::Kind, 0)?) }
+        for x in all {
+            self.calls.push(call(pe, x.0, x.1, With::Kind, 0)?)
+        }
         Ok(())
     }
     /// UserVoiceShow: joining a voice channel, which is what a click on it in the list does, when a link to it is opened.
     pub fn joining(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "going to channels looks different";
-        if !self.functions.iter().any(|f| f.0 == 0xfe8) { bail!("{WHAT}: how to join channels not found") }
+        if !self.functions.iter().any(|f| f.0 == 0xfe8) {
+            bail!("{WHAT}: how to join channels not found")
+        }
         // One of those that go somewhere: mov r12, [rdx]; mov rbx, [rdx + 0x28]; ..; cmp r12d, 8: what it is, and the channel
         let place = Regex::new(r"(?s-u)\x4c\x8b\x22\x48\x8b\x5a\x28.{0,80}?\x41\x83\xfc\x08\x75")?;
         // mov rcx, rsi; mov rdx, rbx; xor r8d, r8d; xor r9d, r9d; call
@@ -4072,15 +4575,21 @@ impl Cave {
         let at = a + m.get(1).unwrap().start();
         let [(_, go)] = calls(pe, at, at + 5)[..] else { bail!("{WHAT}: {LOOKS}") };
         // Its sixth argument is the context: mov [rsp + 0x28], r13
-        if !d.windows(5).any(|w| w == [0x4c, 0x89, 0x6c, 0x24, 0x28]) { bail!("{WHAT}: {LOOKS}") }
-        for at in pe.callers(go)? { self.calls.push(call(pe, at, go, With::Go, 0)?) }
+        if !d.windows(5).any(|w| w == [0x4c, 0x89, 0x6c, 0x24, 0x28]) {
+            bail!("{WHAT}: {LOOKS}")
+        }
+        for at in pe.callers(go)? {
+            self.calls.push(call(pe, at, go, With::Go, 0)?)
+        }
         Ok(())
     }
     /// The same for a call in a direct message: what a click on "Join Call" above the messages does. That only joins; starting one is
     /// something else, which asks Discord's server about it first.
     pub fn joining_calls(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "joining calls looks different";
-        if !self.calls.iter().any(|c| matches!(c.with, With::Go)) { bail!("{WHAT}: how to open links not found") }
+        if !self.calls.iter().any(|c| matches!(c.with, With::Go)) {
+            bail!("{WHAT}: how to open links not found")
+        }
         // Takes (what happened, channel, window, context): mov rcx, r8; mov rsi, rdx; mov rdi, [r9]; mov rdx, rdi; call for the window's account; cmp dword [rax], 1; ..;
         // mov dword [r9], 0 (no window to ask in); mov [rsp + 20h], rdi; mov rcx, rsi; xor edx, edx (no video); call
         let p = r"(?s-u)\x4c\x89\xc1\x48\x89\xd6\x49\x8b\x39\x48\x89\xfa\xe8....\x90?\x83\x38\x01.{60,140}?\x41\xc7\x01\x00\x00\x00\x00\x48\x89\x7c\x24\x20\x48\x89\xf1\x31\xd2(\xe8....)";
@@ -4090,18 +4599,24 @@ impl Cave {
         // Which ends in what's called that.
         let (a, b) = pe.function_range(join)?;
         let named = pe.users_of(b"join call")?;
-        if at - click > 0x30 || !calls(pe, a, b).iter().any(|c| named.contains(&c.1)) { bail!("{WHAT}: {LOOKS}") }
+        if at - click > 0x30 || !calls(pe, a, b).iter().any(|c| named.contains(&c.1)) {
+            bail!("{WHAT}: {LOOKS}")
+        }
         self.functions.push((8, click));
         Ok(())
     }
     /// Opening somebody's profile when a link to a channel is opened.
     pub fn profile_links(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "how to open profiles looks different";
-        if !self.calls.iter().any(|c| matches!(c.with, With::Go)) { bail!("{WHAT}: how to open links not found") }
+        if !self.calls.iter().any(|c| matches!(c.with, With::Go)) {
+            bail!("{WHAT}: how to open links not found")
+        }
         // Takes (workspace, user, a server or none, window, context), and makes from it what the page is about, with the user at 0x80:
         // mov rbx, rdx; mov rdi, rcx; mov rsi, [rsp + window]; mov r14, [rsp + context]; mov rdx, r8; mov r8, r9; mov r9, r14; call the server;
         // lea r8, [rsp + ..]; mov [r8 + 0x80], rbx; mov byte [r8 + ..], 0; mov [r8], rax; mov [r8 + 8], rdx; mov dword [r8 + tab], 0; xor eax, eax
-        let re = Regex::new(r"(?s-u)\x48\x89\xd3\x48\x89\xcf\x48\x8b\xb4\x24(....)\x4c\x8b\xb4\x24(....)\x4c\x89\xc2\x4d\x89\xc8\x4d\x89\xf1(\xe8....)\x4c\x8d\x44\x24.\x49\x89\x98\x80\x00\x00\x00\x41\xc6\x80....\x00\x49\x89\x00\x49\x89\x50\x08\x41\xc7\x80....\x00\x00\x00\x00\x31\xc0")?;
+        let re = Regex::new(
+            r"(?s-u)\x48\x89\xd3\x48\x89\xcf\x48\x8b\xb4\x24(....)\x4c\x8b\xb4\x24(....)\x4c\x89\xc2\x4d\x89\xc8\x4d\x89\xf1(\xe8....)\x4c\x8d\x44\x24.\x49\x89\x98\x80\x00\x00\x00\x41\xc6\x80....\x00\x49\x89\x00\x49\x89\x50\x08\x41\xc7\x80....\x00\x00\x00\x00\x31\xc0",
+        )?;
         let own = pe.users_of_file("nav\\profile_modal.rs")?;
         let mut found = vec![];
         for at in pe.code_matches(&re)? {
@@ -4109,7 +4624,9 @@ impl Cave {
             let m = re.captures(pe.bytes(at, b - at).context("code")?).context("code")?;
             let c = calls(pe, a, b);
             // What it calls first and last but one is from the same file, and the two it takes from the stack are next to each other.
-            if int(&m[2]) - int(&m[1]) != 8 || c.len() != 3 || !c[..2].iter().all(|c| own.contains(&c.1)) { bail!("{WHAT}: {LOOKS}") }
+            if int(&m[2]) - int(&m[1]) != 8 || c.len() != 3 || !c[..2].iter().all(|c| own.contains(&c.1)) {
+                bail!("{WHAT}: {LOOKS}")
+            }
             // The same for a click on something and for other things.
             found.push((pe.callers(a)?.len(), a));
         }
@@ -4120,17 +4637,26 @@ impl Cave {
     /// The same for the small one next to something.
     pub fn profile_popouts(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "how to open small profiles looks different";
-        if !self.functions.iter().any(|f| f.0 == 0x908) { bail!("{WHAT}: how to open profiles not found") }
+        if !self.functions.iter().any(|f| f.0 == 0x908) {
+            bail!("{WHAT}: how to open profiles not found")
+        }
         // Takes (workspace, user, a server or none, a channel or none, what it's next to or none, x, y, window, context). sub rsp, frame; mov r14, r9; mov r12, r8;
         // mov rsi, rdx; mov rdi, rcx; mov r15, [rsp + context]; mov r8, [rsp + window]; mov r13, [rsp + next to]; mov rax, [rsp + channel]; mov rbx, [rsp + is there one];
         // cmp dword [r13], 1; jne; add r13, 4; lea rcx, [zoom]; call; mulss xmm0, [8.]; lea rbp, [rsp + ..]; mov rcx, rbp; mov rdx, r13; mov r8b, 3 (to the right); movaps xmm3, xmm0; call
-        let re = Regex::new(r"(?s-u)\x48\x81\xec(....)\x4d\x89\xce\x4d\x89\xc4\x48\x89\xd6\x48\x89\xcf\x4c\x8b\xbc\x24(....)\x4c\x8b\x84\x24(....)\x4c\x8b\xac\x24(....)\x48\x8b\x84\x24(....)\x48\x8b\x9c\x24(....)\x41\x83\x7d\x00\x01\x0f\x85....\x49\x83\xc5\x04\x48\x8d\x0d....\xe8....\xf3\x0f\x59\x05....\x48\x8d\x6c\x24.\x48\x89\xe9\x4c\x89\xea\x41\xb0\x03\x0f\x28\xd8\xe8")?;
+        let re = Regex::new(
+            r"(?s-u)\x48\x81\xec(....)\x4d\x89\xce\x4d\x89\xc4\x48\x89\xd6\x48\x89\xcf\x4c\x8b\xbc\x24(....)\x4c\x8b\x84\x24(....)\x4c\x8b\xac\x24(....)\x48\x8b\x84\x24(....)\x48\x8b\x9c\x24(....)\x41\x83\x7d\x00\x01\x0f\x85....\x49\x83\xc5\x04\x48\x8d\x0d....\xe8....\xf3\x0f\x59\x05....\x48\x8d\x6c\x24.\x48\x89\xe9\x4c\x89\xea\x41\xb0\x03\x0f\x28\xd8\xe8",
+        )?;
         let [at] = pe.code_matches(&re)?[..] else { bail!("{WHAT}: {LOOKS}") };
         let open = pe.function_start(at)?;
         let m = re.captures(pe.bytes(at, 200).context("code")?).context("code")?;
         // Eight registers are kept first (12 bytes), then there's the frame: that says which arguments those are.
         let args = int(&m[1]) + 0x40;
-        if at - open != 12 || (2..7).any(|i| int(&m[i]) - args != [0x58, 0x50, 0x38, 0x30, 0x28][i - 2]) || !pe.users_of_file("nav\\profile_popout.rs")?.contains(&open) { bail!("{WHAT}: {LOOKS}") }
+        if at - open != 12
+            || (2..7).any(|i| int(&m[i]) - args != [0x58, 0x50, 0x38, 0x30, 0x28][i - 2])
+            || !pe.users_of_file("nav\\profile_popout.rs")?.contains(&open)
+        {
+            bail!("{WHAT}: {LOOKS}")
+        }
         self.functions.push((0x880, open));
         Ok(())
     }
@@ -4139,7 +4665,9 @@ impl Cave {
     pub fn conversations(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "how to open conversations looks different";
         const OF: &str = "discord_desktop_workspace::nav::nav_core::<impl discord_desktop_workspace::workspace::Workspace>::";
-        if !self.calls.iter().any(|c| matches!(c.with, With::Go)) { bail!("{WHAT}: how to open links not found") }
+        if !self.calls.iter().any(|c| matches!(c.with, With::Go)) {
+            bail!("{WHAT}: how to open links not found")
+        }
         // Takes (workspace, user, context), and makes a list of one from the user. mov rsi, r8; mov rbx, rdx; mov rdi, rcx; memory(8, 8); mov [rax], rbx; mov ecx, 1;
         // lea rdx, [the list]; mov [rdx], rcx; mov [rdx + 8], rax; mov [rdx + 10h], rcx; lea r8, [no channel]; mov qword [r8], 0; mov rcx, rdi; mov r9, rsi; call
         let re = r"(?s-u)\x56\x57\x53\x48\x83\xec.\x4c\x89\xc6\x48\x89\xd3\x48\x89\xcf\xe8....\xb9\x08\x00\x00\x00\xba\x08\x00\x00\x00\xe8....\x48\x85\xc0\x74.\x48\x89\x18\xb9\x01\x00\x00\x00\x48\x8d\x54\x24.\x48\x89\x0a\x48\x89\x42\x08\x48\x89\x4a\x10\x4c\x8d\x44\x24.\x49\xc7\x00\x00\x00\x00\x00\x48\x89\xf9\x49\x89\xf1(\xe8....)";
@@ -4148,9 +4676,16 @@ impl Cave {
         let show = calls(pe, open + m, open + m + 5).first().context(LOOKS)?.1;
         // That starts what is called this, by way of something in between.
         let mut starts = vec![];
-        for f in pe.users_of(format!("{OF}lookup_private_channel<{OF}resolve_private_channel<{OF}show_private_channel>").as_bytes())? { for c in pe.callers(f)? { starts.push(pe.function_start(c)?) } }
+        for f in pe.users_of(format!("{OF}lookup_private_channel<{OF}resolve_private_channel<{OF}show_private_channel>").as_bytes())? {
+            for c in pe.callers(f)? {
+                starts.push(pe.function_start(c)?)
+            }
+        }
         let (a, b) = pe.function_range(show)?;
-        if pe.function_start(open)? != open || !pe.users_of_file("nav\\nav_core.rs")?.contains(&show) || !calls(pe, a, b).iter().any(|c| starts.contains(&c.1)) { bail!("{WHAT}: {LOOKS}") }
+        if pe.function_start(open)? != open || !pe.users_of_file("nav\\nav_core.rs")?.contains(&show) || !calls(pe, a, b).iter().any(|c| starts.contains(&c.1))
+        {
+            bail!("{WHAT}: {LOOKS}")
+        }
         self.functions.push((0x8b0, open));
         Ok(())
     }
@@ -4159,7 +4694,9 @@ impl Cave {
         let row = channel_row(pe)?.2;
         let (a, b) = pe.function_range(row)?;
         // cmp ax, 2; setne cl; cmp ax, 13; setne dl; ..; and cl, dl; jne no; cmp byte [rbp + there], 0; jne no; xor ecx, ecx; jmp; no: mov cl, 1
-        let re = Regex::new(r"(?s-u)\x66\x83\xf8\x02\x0f\x95\xc1\x66\x83\xf8\x0d\x0f\x95\xc2.{0,40}?\x20\xd1\x75\x0d(\x80\xbd(..\x00\x00)\x00)\x75\x04\x31\xc9\xeb.\xb1\x01")?;
+        let re = Regex::new(
+            r"(?s-u)\x66\x83\xf8\x02\x0f\x95\xc1\x66\x83\xf8\x0d\x0f\x95\xc2.{0,40}?\x20\xd1\x75\x0d(\x80\xbd(..\x00\x00)\x00)\x75\x04\x31\xc9\xeb.\xb1\x01",
+        )?;
         let code = pe.bytes(a, b - a).context("code")?;
         let [ref m] = re.captures_iter(code).collect::<Vec<_>>()[..] else { bail!("{WHAT}: the button to open the chat of a voice channel looks different") };
         let old = m.get(1).unwrap();
@@ -4174,7 +4711,9 @@ impl Cave {
         // test r8b, 1; je; mov [..], r9
         let (a, b) = pe.function_range(make)?;
         let none = Regex::new(r"(?s-u)\x41\xf6\xc0\x01\x0f\x84....\x4c\x89")?;
-        if none.find_iter(pe.bytes(a, (b - a).min(0x140)).context("code")?).count() != 1 { bail!("{WHAT}: the toolbar looks different") }
+        if none.find_iter(pe.bytes(a, (b - a).min(0x140)).context("code")?).count() != 1 {
+            bail!("{WHAT}: the toolbar looks different")
+        }
         self.calls.push(call(pe, at, make, With::Header, 0)?);
         Ok(())
     }
@@ -4189,39 +4728,65 @@ impl Cave {
     pub fn favorites(&mut self, pe: &Pe) -> Result<()> {
         // It takes the workspace (rcx) and the app (rdx), finds what's open and returns a byte of it:
         // lea rax, [rdx+28h]; mov edx, [rcx+..]; mov r8d, [rcx+..]; mov rcx, rax; call; test rax, rax; je; ..; mov al, [rsi+..]
-        let re = Regex::new(r"(?s-u)\x56\x57\x48\x83\xec\x48\x48\x8d\x42\x28\x8b\x91....\x44\x8b\x81....\x48\x89\xc1\xe8....\x48\x85\xc0\x74.\x48\x89\xc6\x48\x8b\x42\x18\x48\x8d\x7c\x24\x30\x48\x89\xf9\x48\x89\xf2\xff\x15....\x66\x0f\x6f\x07\x66\x0f\x74\x05....\x66\x0f\xd7\xc0\x3d\xff\xff\x00\x00\x75.\x8a\x86....\x48\x83\xc4\x48\x5f\x5e\xc3")?;
+        let re = Regex::new(
+            r"(?s-u)\x56\x57\x48\x83\xec\x48\x48\x8d\x42\x28\x8b\x91....\x44\x8b\x81....\x48\x89\xc1\xe8....\x48\x85\xc0\x74.\x48\x89\xc6\x48\x8b\x42\x18\x48\x8d\x7c\x24\x30\x48\x89\xf9\x48\x89\xf2\xff\x15....\x66\x0f\x6f\x07\x66\x0f\x74\x05....\x66\x0f\xd7\xc0\x3d\xff\xff\x00\x00\x75.\x8a\x86....\x48\x83\xc4\x48\x5f\x5e\xc3",
+        )?;
         let [f] = pe.code_matches(&re)?[..] else { bail!("{WHAT}: what tells the favorites not found") };
-        if pe.function_start(f)? != f { bail!("{WHAT}: what tells the favorites looks different") }
+        if pe.function_start(f)? != f {
+            bail!("{WHAT}: what tells the favorites looks different")
+        }
         let (a, b) = pe.function_range(toolbar(pe)?.1)?;
         let at: Vec<usize> = pe.callers(f)?.into_iter().filter(|c| (a..b).contains(c)).collect();
-        if at.is_empty() { bail!("{WHAT}: the header doesn't ask about the favorites") }
-        for c in at { self.calls.push(call(pe, c, f, With::Favorites, 0)?) }
+        if at.is_empty() {
+            bail!("{WHAT}: the header doesn't ask about the favorites")
+        }
+        for c in at {
+            self.calls.push(call(pe, c, f, With::Favorites, 0)?)
+        }
         Ok(())
     }
     /// ShowHiddenChannels: no list of members and no button to follow for channels with a page of ours, and forums with one aren't shown as forums.
     pub fn bare(&mut self, pe: &Pe) -> Result<()> {
         let one = |re: &str, most: usize, what: &str| -> Result<usize> {
             let mut v = vec![];
-            for at in pe.code_matches(&Regex::new(re)?)? { let (a, b) = pe.function_range(at)?; if b - a <= most { v.push(a) } }
+            for at in pe.code_matches(&Regex::new(re)?)? {
+                let (a, b) = pe.function_range(at)?;
+                if b - a <= most {
+                    v.push(a)
+                }
+            }
             let [f] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) };
             Ok(f)
         };
         // Not in threads (11, 12) or a voice channel's (19), nor in a thread (10) of some channels:
         // movzx ecx, word [rax + kind]; lea edx, [rcx - 11]; cmp edx, 2; jb; cmp ecx, 19; je; mov edi, 1; cmp ecx, 10; jne
-        let members = one(r"(?s-u)\x0f\xb7\x88..\x00\x00\x8d\x51\xf5\x83\xfa\x02\x72.\x83\xf9\x13\x74.\xbf\x01\x00\x00\x00\x83\xf9\x0a\x75", 0x200, "places that say who has a list of members")?;
+        let members = one(
+            r"(?s-u)\x0f\xb7\x88..\x00\x00\x8d\x51\xf5\x83\xfa\x02\x72.\x83\xf9\x13\x74.\xbf\x01\x00\x00\x00\x83\xf9\x0a\x75",
+            0x200,
+            "places that say who has a list of members",
+        )?;
         // mov eax, [rax + kind]; add eax, -14; cmp ax, 3; setb
         let forum = one(r"(?s-u)\x8b\x80..\x00\x00\x83\xc0\xf2\x66\x83\xf8\x03.?\x0f\x92", 0xa0, "places that say what a forum is")?;
         let mut c = vec![];
         for (f, place) in [(members, 0), (forum, 1)] {
             let all = pe.callers(f)?;
-            if !(1..=6).contains(&all.len()) { bail!("{WHAT}: {} callers of what says something about channels", all.len()) }
-            for at in all { c.push(call(pe, at, f, With::No, place)?) }
+            if !(1..=6).contains(&all.len()) {
+                bail!("{WHAT}: {} callers of what says something about channels", all.len())
+            }
+            for at in all {
+                c.push(call(pe, at, f, With::No, place)?)
+            }
         }
         // Whether a channel can be followed: mov rcx, r8; call; nop; test al, al; je
         let [f] = pe.users_of(b"header-follow")?[..] else { bail!("{WHAT}: the button to follow looks different") };
         let (a, b) = pe.function_range(f)?;
         let m = Regex::new(r"(?s-u)\x4c\x89\xc1(\xe8....)\x90?\x84\xc0\x0f\x84")?;
-        let m = m.captures(pe.bytes(a, (b - a).min(0x80)).context("code")?).context("icons next to names: the button to follow looks different")?.get(1).unwrap().start();
+        let m = m
+            .captures(pe.bytes(a, (b - a).min(0x80)).context("code")?)
+            .context("icons next to names: the button to follow looks different")?
+            .get(1)
+            .unwrap()
+            .start();
         let [(at, to)] = calls(pe, a + m, a + m + 5)[..] else { bail!("{WHAT}: the button to follow looks different") };
         c.push(call(pe, at, to, With::No, 0)?);
         self.calls.extend(c);
@@ -4230,11 +4795,17 @@ impl Cave {
     /// ViewIcons: avatars and banners on profiles that can be clicked.
     pub fn pictures(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "icons next to names: pictures on profiles look different";
-        if !self.functions.iter().any(|f| f.0 == 0x9a0) { bail!("{WHAT}: how to add things to click not found") }
+        if !self.functions.iter().any(|f| f.0 == 0x9a0) {
+            bail!("{WHAT}: how to add things to click not found")
+        }
         let look = self.values.iter().find(|v| v.0 == 0x9c0).context(LOOKS)?.1;
         let one = |re: &str, d: &[u8]| -> Result<Vec<u64>> {
-            let mut v: Vec<Vec<u64>> = Regex::new(re)?.captures_iter(d).map(|m| m.iter().skip(1).flatten().map(|x| u32::from_le_bytes(x.as_bytes().try_into().unwrap()) as u64).collect()).collect();
-            v.sort(); v.dedup();
+            let mut v: Vec<Vec<u64>> = Regex::new(re)?
+                .captures_iter(d)
+                .map(|m| m.iter().skip(1).flatten().map(|x| u32::from_le_bytes(x.as_bytes().try_into().unwrap()) as u64).collect())
+                .collect();
+            v.sort();
+            v.dedup();
             let [x] = &v[..] else { bail!("{LOOKS}: {} {re}", v.len()) };
             Ok(x.clone())
         };
@@ -4243,82 +4814,147 @@ impl Cave {
         let (a, b) = pe.function_range(f)?;
         let d = pe.bytes(a, b - a).context("code")?;
         // The kinds of profiles, in their order.
-        if pe.find_rdata(b"PopoutModalPanelPreview")?.is_empty() { bail!("{WHAT}: kinds of profiles not found") }
+        if pe.find_rdata(b"PopoutModalPanelPreview")?.is_empty() {
+            bail!("{WHAT}: kinds of profiles not found")
+        }
         let kind = one(r"(?s-u)\x41\x8a\x94\x24(....)\x0f\xb6\xc2\x88\x85", d)?[0];
         // Whose it is: mov rax, [r12 + id]; lea rcx, "profile-avatar-wash". The default avatar is made from it: mov rdx, [r12 + id]
         let washes = pe.lea_refs_any(pe.find_rdata(b"profile-avatar-wash")?)?;
-        let ids: Vec<&[u8]> = washes.iter().filter(|w| (a..b).contains(&w.0)).filter_map(|w| d[w.0 - a - 8..w.0 - a].strip_prefix(&[0x49, 0x8b, 0x84, 0x24])).collect();
+        let ids: Vec<&[u8]> =
+            washes.iter().filter(|w| (a..b).contains(&w.0)).filter_map(|w| d[w.0 - a - 8..w.0 - a].strip_prefix(&[0x49, 0x8b, 0x84, 0x24])).collect();
         let Some(id) = ids.first().filter(|i| ids.iter().all(|x| x == *i)) else { bail!("{LOOKS}") };
-        if memchr::memmem::find(d, &[&[0x49, 0x8b, 0x94, 0x24], *id].concat()).is_none() { bail!("{LOOKS}") }
+        if memchr::memmem::find(d, &[&[0x49, 0x8b, 0x94, 0x24], *id].concat()).is_none() {
+            bail!("{LOOKS}")
+        }
         // The banner for the server: cmp dword [r12 + there], 2; je; cmp qword [r12 + banner], -1; je; lea rdx, [r12 + banner]; and the usual
         // one: mov r13, [r12 + banner]; test r13, r13; je; mov rbx, [r12 + length].
         let own = one(r"(?s-u)\x41\x83\xbc\x24(....)\x02\x74.\x49\x83\xbc\x24(....)\xff\x74.\x49\x8d\x94\x24(....)", d)?;
         let usual = one(r"(?s-u)\x4d\x8b\xac\x24(....)\x4d\x85\xed\x0f\x84....\x49\x8b\x9c\x24(....)", d)?;
-        if own[1] != own[2] || usual[0] + 8 != usual[1] { bail!("{LOOKS}") }
+        if own[1] != own[2] || usual[0] + 8 != usual[1] {
+            bail!("{LOOKS}")
+        }
         // Where each is put into its box: lea rdx, its name; .. mov rcx, rsi; call
         let mut found = vec![];
         for (name, place) in [(&b"profile-avatar-face"[..], 1), (b"profile-banner-art", 2)] {
             let adds = Regex::new(r"(?s-u)^\x48\x8d\x15.{4,60}?\x48\x8d\x95....\x48\x89\xf1(\xe8)")?;
-            let v: Vec<usize> = pe.lea_refs_any(pe.find_rdata(name)?)?.into_iter().map(|r| r.0).filter(|r| (a..b).contains(r)).filter_map(|r| Some(r + adds.captures(&d[r - a..(r - a + 0x60).min(d.len())])?.get(1)?.start())).collect();
+            let v: Vec<usize> = pe
+                .lea_refs_any(pe.find_rdata(name)?)?
+                .into_iter()
+                .map(|r| r.0)
+                .filter(|r| (a..b).contains(r))
+                .filter_map(|r| Some(r + adds.captures(&d[r - a..(r - a + 0x60).min(d.len())])?.get(1)?.start()))
+                .collect();
             let [at] = v[..] else { bail!("{LOOKS}: {} {place}", v.len()) };
             found.push((at, calls(pe, at, at + 5).first().context(LOOKS)?.1, place));
         }
         // Both with the same function, which adds a child of the kind that draws itself, and returns the box: mov dword [..], 0ah; .. add
         let push = self.push.as_ref().context(LOOKS)?.0;
         let (x, y) = pe.function_range(found[0].1)?;
-        if found[0].1 != found[1].1 || !calls(pe, x, y).iter().any(|c| c.1 == push) { bail!("{LOOKS}") }
+        if found[0].1 != found[1].1 || !calls(pe, x, y).iter().any(|c| c.1 == push) {
+            bail!("{LOOKS}")
+        }
         // Styles: mov rax, [rdx + 8]; mov rax, [rax + style]; then what's set; mov r8d, 88h. The same place as where the pointer's look is.
         let styles = |set: &str| -> Result<Vec<u64>> {
             let re = Regex::new(&format!(r"(?s-u)\x48\x8b\x42\x08\x48\x8b\x80....{set}\x41\xb8\x88\x00\x00\x00"))?;
-            let mut v: Vec<u64> = pe.code_matches(&re)?.into_iter().filter_map(|m| Some(u32::from_le_bytes(re.captures(pe.bytes(m, 60)?)?[1].try_into().ok()?) as u64)).collect();
-            v.sort(); v.dedup();
+            let mut v: Vec<u64> =
+                pe.code_matches(&re)?.into_iter().filter_map(|m| Some(u32::from_le_bytes(re.captures(pe.bytes(m, 60)?)?[1].try_into().ok()?) as u64)).collect();
+            v.sort();
+            v.dedup();
             Ok(v)
         };
-        if !styles(r"\xc6\x80(....)\x05")?.contains(&look) { bail!("{WHAT}: styles look different") }
+        if !styles(r"\xc6\x80(....)\x05")?.contains(&look) {
+            bail!("{WHAT}: styles look different")
+        }
         // 1 is said for flex, column and "absolute": the one that comes before the other two.
         let ones = styles(r"\xc6\x80(....)\x01")?;
         // 0 from the top and the left, which are the first and last of four; then come width and height, and both are all of it at once.
-        let (zeros, all) = (styles(r"\x48\xc7\x80(....)\x00\x00\x00\x00")?, styles(r"\x48\xb9\x02\x00\x00\x00\x00\x00\x80\x3f\x48\x89\x88(....)\x48\x89\x88....")?);
-        let ([free, flex, column], [top, left], [width]) = (&ones[..], &zeros[..], &all[..]) else { bail!("{WHAT}: styles look different: {ones:x?} {zeros:x?} {all:x?}") };
-        if free + 2 != *flex || flex + 1 != *column || top + 24 != *left || left + 8 != *width { bail!("{WHAT}: styles look different: {ones:x?} {zeros:x?} {all:x?}") }
-        self.values.extend([(0xd78, u32::from_le_bytes((*id).try_into()?) as u64), (0xd80, kind), (0xd88, usual[0]), (0xd90, own[0]), (0xd98, own[1]), (0xda0, *free), (0xda8, *top), (0xdb0, *left), (0xdb8, *width)]);
-        for (at, to, place) in found { self.calls.push(call(pe, at, to, With::Picture, place)?) }
+        let (zeros, all) =
+            (styles(r"\x48\xc7\x80(....)\x00\x00\x00\x00")?, styles(r"\x48\xb9\x02\x00\x00\x00\x00\x00\x80\x3f\x48\x89\x88(....)\x48\x89\x88....")?);
+        let ([free, flex, column], [top, left], [width]) = (&ones[..], &zeros[..], &all[..]) else {
+            bail!("{WHAT}: styles look different: {ones:x?} {zeros:x?} {all:x?}")
+        };
+        if free + 2 != *flex || flex + 1 != *column || top + 24 != *left || left + 8 != *width {
+            bail!("{WHAT}: styles look different: {ones:x?} {zeros:x?} {all:x?}")
+        }
+        self.values.extend([
+            (0xd78, u32::from_le_bytes((*id).try_into()?) as u64),
+            (0xd80, kind),
+            (0xd88, usual[0]),
+            (0xd90, own[0]),
+            (0xd98, own[1]),
+            (0xda0, *free),
+            (0xda8, *top),
+            (0xdb0, *left),
+            (0xdb8, *width),
+        ]);
+        for (at, to, place) in found {
+            self.calls.push(call(pe, at, to, With::Picture, place)?)
+        }
         Ok(())
     }
     /// The pictures of direct messages: at the top, and where the messages start.
     pub fn open_pictures(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "icons next to names: pictures of direct messages look different";
-        if !self.calls.iter().any(|c| matches!(c.with, With::Picture)) { bail!("{WHAT}: how to make pictures clickable not found") }
+        if !self.calls.iter().any(|c| matches!(c.with, With::Picture)) {
+            bail!("{WHAT}: how to make pictures clickable not found")
+        }
         let push = self.push.as_ref().context(LOOKS)?.0;
         // What adds a child to a box and returns that keeps the box, and does little else.
         let adds = |f: usize| pe.function_range(f).is_ok_and(|(a, b)| a == f && b - a < 0x100 && calls(pe, a, b).iter().any(|c| c.1 == push));
         // The first one after the name of the picture's box, which is said with its length: mov r8d, length
         let mut found = vec![];
         for (name, place, n) in [(&b"channel-header-avatar"[..], 3, 1), (b"dm-welcome-avatar", 4, 2)] {
-            let mut size = vec![0x41, 0xb8]; size.extend((name.len() as u32).to_le_bytes());
+            let mut size = vec![0x41, 0xb8];
+            size.extend((name.len() as u32).to_le_bytes());
             let mut v = vec![];
             for (r, _) in pe.lea_refs_any(pe.find_rdata(name)?)? {
-                if !pe.bytes(r, 24).is_some_and(|b| memchr::memmem::find(b, &size).is_some()) { continue }
+                if !pe.bytes(r, 24).is_some_and(|b| memchr::memmem::find(b, &size).is_some()) {
+                    continue;
+                }
                 let (_, end) = pe.function_range(r)?;
-                if let Some(c) = calls(pe, r, end).into_iter().find(|c| adds(c.1)) { v.push(c) }
+                if let Some(c) = calls(pe, r, end).into_iter().find(|c| adds(c.1)) {
+                    v.push(c)
+                }
             }
-            v.sort(); v.dedup();
-            if v.len() != n { bail!("{LOOKS}: {} {place}", v.len()) }
+            v.sort();
+            v.dedup();
+            if v.len() != n {
+                bail!("{LOOKS}: {} {place}", v.len())
+            }
             found.extend(v.into_iter().map(|c| (c, place)));
         }
-        for ((at, to), place) in found { self.calls.push(call(pe, at, to, With::OpenPicture, place)?) }
+        for ((at, to), place) in found {
+            self.calls.push(call(pe, at, to, With::OpenPicture, place)?)
+        }
         Ok(())
     }
     /// Avatars of who is typing, and how many more there are.
     pub fn avatars(&mut self, pe: &Pe) -> Result<()> {
         let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1);
-        let (Some(text), Some(child), Some(ready), Some(memory), Some(_)) = (has(0x9a8), has(0x70), has(0x9d8), has(0x9e0), has(0x30)) else { bail!("{WHAT}: how to add texts not found") };
-        let body = |f: usize| -> Result<&[u8]> { let (a, b) = pe.function_range(f)?; pe.bytes(a, b - a).context("code") };
-        let one = |mut v: Vec<usize>, what: &str| -> Result<usize> { v.sort(); v.dedup(); let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) }; Ok(x) };
+        let (Some(text), Some(child), Some(ready), Some(memory), Some(_)) = (has(0x9a8), has(0x70), has(0x9d8), has(0x9e0), has(0x30)) else {
+            bail!("{WHAT}: how to add texts not found")
+        };
+        let body = |f: usize| -> Result<&[u8]> {
+            let (a, b) = pe.function_range(f)?;
+            pe.bytes(a, b - a).context("code")
+        };
+        let one = |mut v: Vec<usize>, what: &str| -> Result<usize> {
+            v.sort();
+            v.dedup();
+            let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) };
+            Ok(x)
+        };
         // new avatar(result, Arc): mov rbx, [rdx]; lock inc [rbx]; ..; mov dword [rsi + ..], 2020202h; mov word [rsi + ..], 3ffh: no status, and the size.
         let set = Regex::new(r"(?s-u)\xc7\x86....\x02\x02\x02\x02\x66\xc7\x86(....)\xff\x03")?;
         let takes = Regex::new(r"(?s-u)\x48\x8b\x1a\xf0\x48\xff\x03\x0f\x8e")?;
-        let new = one(pe.code_matches(&set)?.into_iter().filter_map(|m| pe.function_start(m).ok()).filter(|f| body(*f).is_ok_and(|b| takes.is_match(&b[..b.len().min(0x60)]))).collect(), "ways to make an avatar")?;
+        let new = one(
+            pe.code_matches(&set)?
+                .into_iter()
+                .filter_map(|m| pe.function_start(m).ok())
+                .filter(|f| body(*f).is_ok_and(|b| takes.is_match(&b[..b.len().min(0x60)])))
+                .collect(),
+            "ways to make an avatar",
+        )?;
         let size = u32::from_le_bytes(set.captures(body(new)?).context("code")?[1].try_into()?) as u64 + 1;
         // lock dec [rbx]; jne; lea rcx, [..]; mov byte [..], 0; call: how it's given back.
         let back = Regex::new(r"(?s-u)\xf0\x48\xff\x0b\x75.\x48\x8d\x4d.\xc6\x45.\x00\xe8")?;
@@ -4326,26 +4962,64 @@ impl Cave {
         let free = calls(pe, at, at + 5).first().context("icons next to names: avatars look different")?.1;
         // The sizes, in pixels.
         let sizes: Vec<u8> = [16f32, 20., 24., 32., 40., 44., 48.].iter().flat_map(|f| f.to_le_bytes()).collect();
-        if pe.lea_refs_any(pe.find_rdata(&sizes)?)?.is_empty() { bail!("{WHAT}: sizes of avatars not found") }
+        if pe.lea_refs_any(pe.find_rdata(&sizes)?)?.is_empty() {
+            bail!("{WHAT}: sizes of avatars not found")
+        }
         // avatar to child(result, avatar): lea rcx, ..; mov r8d, 180h; call to copy; ..
         let copies = Regex::new(r"(?s-u)^.{8,20}\x48\x8d\x8c\x24....\x41\xb8(....)\xe8")?;
         let whole = |b: &[u8]| copies.captures(b).is_some_and(|c| (size..size + 9).contains(&(u32::from_le_bytes(c[1].try_into().unwrap()) as u64)));
-        let add = one(pe.users_of(b"mana_gpui::components::avatar::Avatar")?.into_iter().filter(|f| body(*f).is_ok_and(|b| b.len() < 0xc0 && whole(b)) && pe.callers(*f).is_ok_and(|c| c.len() > 20)).collect(), "ways to add an avatar")?;
+        let add = one(
+            pe.users_of(b"mana_gpui::components::avatar::Avatar")?
+                .into_iter()
+                .filter(|f| body(*f).is_ok_and(|b| b.len() < 0xc0 && whole(b)) && pe.callers(*f).is_ok_and(|c| c.len() > 20))
+                .collect(),
+            "ways to add an avatar",
+        )?;
         // text(result, start, length): lea rcx, ..; call text; .. mov ecx, 98h; mov edx, 8; call memory
-        let styled = Regex::new(r"(?s-u)\x48\x89\xce\x48\x8d\x4d.\xe8....(?:\x48\xc7\x45.\xff\xff\xff\xff){3}\xe8....\xb9.\x00\x00\x00\xba\x08\x00\x00\x00\xe8")?;
-        let made = one(pe.code_matches(&styled)?.into_iter().filter_map(|m| pe.function_start(m).ok()).filter(|f| pe.function_range(*f).is_ok_and(|(a, b)| calls(pe, a, b).iter().take(3).map(|c| c.1).eq([text, ready, memory]))).collect(), "ways to make a text")?;
+        let styled =
+            Regex::new(r"(?s-u)\x48\x89\xce\x48\x8d\x4d.\xe8....(?:\x48\xc7\x45.\xff\xff\xff\xff){3}\xe8....\xb9.\x00\x00\x00\xba\x08\x00\x00\x00\xe8")?;
+        let made = one(
+            pe.code_matches(&styled)?
+                .into_iter()
+                .filter_map(|m| pe.function_start(m).ok())
+                .filter(|f| pe.function_range(*f).is_ok_and(|(a, b)| calls(pe, a, b).iter().take(3).map(|c| c.1).eq([text, ready, memory])))
+                .collect(),
+            "ways to make a text",
+        )?;
         // add text(result, box, text): takes 78h bytes from r8, and puts a child into the box.
         let takes = Regex::new(r"(?s-u)\x49\x8b\x40\x70\x48\x89\x45.\x41\x0f\x10\x40\x60")?;
-        let put = one(pe.callers(child)?.into_iter().filter_map(|c| pe.function_start(c).ok()).filter(|f| body(*f).is_ok_and(|b| b.len() < 0x120 && takes.is_match(b))).collect(), "ways to add a text")?;
+        let put = one(
+            pe.callers(child)?
+                .into_iter()
+                .filter_map(|c| pe.function_start(c).ok())
+                .filter(|f| body(*f).is_ok_and(|b| b.len() < 0x120 && takes.is_match(b)))
+                .collect(),
+            "ways to add a text",
+        )?;
         // The text styles: name, length, size, ..; whoever uses them is called by style(result, box, which).
-        let names: Vec<usize> = pe.find_rdata(b"heading-xs/medium")?.into_iter().flat_map(|n| pe.find_rdata(&[(pe.base + n).to_le_bytes(), 17usize.to_le_bytes()].concat()).unwrap_or_default()).collect();
-        let small = |t: &usize| { let n = pe.u64_at(t + 13 * 40)?; pe.bytes(n.checked_sub(pe.base)?, 14).filter(|n| *n == b"body-xs/medium" && pe.u64_at(t + 13 * 40 + 8) == Some(14) && pe.bytes(t + 13 * 40 + 16, 4) == Some(&12f32.to_le_bytes())) };
+        let names: Vec<usize> = pe
+            .find_rdata(b"heading-xs/medium")?
+            .into_iter()
+            .flat_map(|n| pe.find_rdata(&[(pe.base + n).to_le_bytes(), 17usize.to_le_bytes()].concat()).unwrap_or_default())
+            .collect();
+        let small = |t: &usize| {
+            let n = pe.u64_at(t + 13 * 40)?;
+            pe.bytes(n.checked_sub(pe.base)?, 14)
+                .filter(|n| *n == b"body-xs/medium" && pe.u64_at(t + 13 * 40 + 8) == Some(14) && pe.bytes(t + 13 * 40 + 16, 4) == Some(&12f32.to_le_bytes()))
+        };
         let names: Vec<usize> = names.into_iter().filter(|t| small(t).is_some()).collect();
         // The one of code that's as large as "body-xs/normal" (which it is without one): the kind of font is behind the size, height, spacing and weight.
-        let mono = |t: &usize| (14..64).take_while(|i| pe.u64_at(t + i * 40).is_some_and(|n| n > pe.base) && pe.u64_at(t + i * 40 + 8).is_some_and(|l| (1..64).contains(&l))).find(|i| {
-            let (at, plain) = (t + i * 40, t + 12 * 40);
-            pe.u64_at(at + 8) == Some(14) && pe.u64_at(at).and_then(|n| pe.bytes(n - pe.base, 14)) == Some(b"mono-md/normal") && pe.bytes(at + 16, 14) == pe.bytes(plain + 16, 14) && pe.bytes(at + 30, 1) != pe.bytes(plain + 30, 1)
-        });
+        let mono = |t: &usize| {
+            (14..64).take_while(|i| pe.u64_at(t + i * 40).is_some_and(|n| n > pe.base) && pe.u64_at(t + i * 40 + 8).is_some_and(|l| (1..64).contains(&l))).find(
+                |i| {
+                    let (at, plain) = (t + i * 40, t + 12 * 40);
+                    pe.u64_at(at + 8) == Some(14)
+                        && pe.u64_at(at).and_then(|n| pe.bytes(n - pe.base, 14)) == Some(b"mono-md/normal")
+                        && pe.bytes(at + 16, 14) == pe.bytes(plain + 16, 14)
+                        && pe.bytes(at + 30, 1) != pe.bytes(plain + 30, 1)
+                },
+            )
+        };
         let monos: Vec<Option<usize>> = names.iter().map(mono).collect();
         let mono = monos.first().copied().flatten().filter(|m| monos.iter().all(|x| *x == Some(*m))).unwrap_or(12);
         // mov di, r8w; ..; mov r8d, 88h; ..; mov r8d, edi; mov r9d, eax; call
@@ -4355,48 +5029,99 @@ impl Cave {
             let by = pe.function_start(at)?;
             // It says so in the box's text style: call; nop; mov dword [rax + ..], 0; movss [rax + ..], xmm6
             let says = Regex::new(r"(?s-u)(\xe8)....\x90\xc7\x40.\x00\x00\x00\x00\xf3\x0f\x11\x70")?;
-            let Some(says) = says.captures(body(by)?).map(|c| c.get(1).unwrap().start() + by).and_then(|at| Some(calls(pe, at, at + 5).first()?.1)) else { continue };
-            for c in pe.callers(by)? { let f = pe.function_start(c)?; if body(f)?.len() < 0x80 && style.captures(body(f)?).is_some_and(|m| f + m.get(1).unwrap().start() == c) && pe.callers(f)?.len() > 100 { styles.push((f, says)) } }
+            let Some(says) = says.captures(body(by)?).map(|c| c.get(1).unwrap().start() + by).and_then(|at| Some(calls(pe, at, at + 5).first()?.1)) else {
+                continue;
+            };
+            for c in pe.callers(by)? {
+                let f = pe.function_start(c)?;
+                if body(f)?.len() < 0x80 && style.captures(body(f)?).is_some_and(|m| f + m.get(1).unwrap().start() == c) && pe.callers(f)?.len() > 100 {
+                    styles.push((f, says))
+                }
+            }
         }
-        styles.sort(); styles.dedup();
+        styles.sort();
+        styles.dedup();
         let [(style, says)] = styles[..] else { bail!("{WHAT}: found {} text styles", styles.len()) };
         // colour(result, box, rgba): mov edi, r8d; ..; mov r8d, 88h; ..; call the text's style; nop; mov dword [rax + ..], 1; movups xmm0, ..; movups [rax + ..], xmm0
         let sets = Regex::new(r"(?s-u)^.{20,45}\x44\x89\xc7.*\x41\xb8\x88\x00\x00\x00.*(\xe8)....\x90\xc7\x80....\x01\x00\x00\x00\x0f\x10\x45.\x0f\x11\x80")?;
         let mut colors: Vec<(usize, usize)> = vec![];
-        for c in pe.callers(says)? { let f = pe.function_start(c)?; let b = body(f)?; if b.len() < 0xa0 && sets.captures(b).is_some_and(|m| f + m.get(1).unwrap().start() == c) && !colors.iter().any(|x| x.1 == f) { colors.push((pe.callers(f)?.len(), f)) } }
+        for c in pe.callers(says)? {
+            let f = pe.function_start(c)?;
+            let b = body(f)?;
+            if b.len() < 0xa0 && sets.captures(b).is_some_and(|m| f + m.get(1).unwrap().start() == c) && !colors.iter().any(|x| x.1 == f) {
+                colors.push((pe.callers(f)?.len(), f))
+            }
+        }
         // One for the text and one for what's behind it; the first is used by far the most.
         colors.sort();
-        let color = colors.pop().filter(|c| c.0 > 100 && colors.last().is_none_or(|d| d.0 * 5 < c.0)).context("icons next to names: colours of texts not found")?.1;
+        let color =
+            colors.pop().filter(|c| c.0 > 100 && colors.last().is_none_or(|d| d.0 * 5 < c.0)).context("icons next to names: colours of texts not found")?.1;
         self.functions.extend([(0xa80, new), (0xa90, add), (0xa98, free), (0xaa0, made), (0xaa8, put), (0xab0, style), (0xab8, color)]);
         self.values.extend([(0xa88, size), (0x1008, mono as u64)]);
         // Without this, times move a bit as they count.
-        match digits(pe, says) { Ok(f) => self.functions.push((0x8b8, f)), Err(e) => eprintln!("{WHAT}: digits of the same width: {e:#}") }
+        match digits(pe, says) {
+            Ok(f) => self.functions.push((0x8b8, f)),
+            Err(e) => eprintln!("{WHAT}: digits of the same width: {e:#}"),
+        }
         Ok(())
     }
     /// Avatars that overlap, each cut out where the next one is, like Discord has them next to each other.
     pub fn stacks(&mut self, pe: &Pe) -> Result<()> {
-        if !self.functions.iter().any(|f| f.0 == 0xa80) || !self.functions.iter().any(|f| f.0 == 0x9a0) { bail!("{WHAT}: how to add avatars not found") }
-        let body = |f: usize| -> Result<&[u8]> { let (a, b) = pe.function_range(f)?; pe.bytes(a, b - a).context("code") };
-        let one = |mut v: Vec<usize>, what: &str| -> Result<usize> { v.sort(); v.dedup(); let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) }; Ok(x) };
+        if !self.functions.iter().any(|f| f.0 == 0xa80) || !self.functions.iter().any(|f| f.0 == 0x9a0) {
+            bail!("{WHAT}: how to add avatars not found")
+        }
+        let body = |f: usize| -> Result<&[u8]> {
+            let (a, b) = pe.function_range(f)?;
+            pe.bytes(a, b - a).context("code")
+        };
+        let one = |mut v: Vec<usize>, what: &str| -> Result<usize> {
+            v.sort();
+            v.dedup();
+            let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) };
+            Ok(x)
+        };
         // stacked avatars to child(result, 98h bytes, source): lea rcx, ..; mov r8d, 98h; call to copy; ..
         let copies = Regex::new(r"(?s-u)^.{8,20}\x48\x8d\x8c\x24....\x41\xb8\x98\x00\x00\x00\xe8")?;
-        let add = one(pe.users_of(b"mana_gpui::components::stacked_avatars::StackedAvatars")?.into_iter().filter(|f| body(*f).is_ok_and(|b| b.len() < 0xc0 && copies.is_match(b))).collect(), "ways to add avatars next to each other")?;
+        let add = one(
+            pe.users_of(b"mana_gpui::components::stacked_avatars::StackedAvatars")?
+                .into_iter()
+                .filter(|f| body(*f).is_ok_and(|b| b.len() < 0xc0 && copies.is_match(b)))
+                .collect(),
+            "ways to add avatars next to each other",
+        )?;
         // Who does it like us: 0 at +91, +95 and +18, -1 at +20, an id at +28, ffh at +50, at most at +68, 0 at +70, +80 and +90, 0 and a size at +96.
-        let made = Regex::new(r"(?s-u)\x31\xc0\x89\x82\x91\x00\x00\x00\x88\x82\x95\x00\x00\x00\x89\x42\x18\xc7\x42\x20\xff\xff\xff\xff\xc6\x42\x28..{20,40}\xc6\x42\x50\xff\x48\x89\x72\x68\x48\x89\x42\x70\x48\x89\x82\x80\x00\x00\x00\x88\x82\x90\x00\x00\x00\x66\xc7\x82\x96\x00\x00\x00\x00[\x00-\x03].{7,24}\xe8")?;
+        let made = Regex::new(
+            r"(?s-u)\x31\xc0\x89\x82\x91\x00\x00\x00\x88\x82\x95\x00\x00\x00\x89\x42\x18\xc7\x42\x20\xff\xff\xff\xff\xc6\x42\x28..{20,40}\xc6\x42\x50\xff\x48\x89\x72\x68\x48\x89\x42\x70\x48\x89\x82\x80\x00\x00\x00\x88\x82\x90\x00\x00\x00\x66\xc7\x82\x96\x00\x00\x00\x00[\x00-\x03].{7,24}\xe8",
+        )?;
         let like = pe.code_matches(&made)?;
         let [like] = like[..] else { bail!("{WHAT}: avatars next to each other look different") };
-        if !calls(pe, like + 0x40, like + 0x80).iter().any(|c| c.1 == add) { bail!("{WHAT}: avatars next to each other look different") }
+        if !calls(pe, like + 0x40, like + 0x80).iter().any(|c| c.1 == add) {
+            bail!("{WHAT}: avatars next to each other look different")
+        }
         // The sizes, and how far they overlap.
         let sizes: Vec<u8> = [16f32, 20., 24., 32., 4., 6., 8., 10.].iter().flat_map(|f| f.to_le_bytes()).collect();
-        if pe.lea_refs_any(pe.find_rdata(&sizes)?)?.is_empty() { bail!("{WHAT}: sizes of avatars not found") }
+        if pe.lea_refs_any(pe.find_rdata(&sizes)?)?.is_empty() {
+            bail!("{WHAT}: sizes of avatars not found")
+        }
         // One of them, from its picture (xmm0, xmm1) and name (xmm2, rcx): imul rax, rdx, 38h; mov rcx, ..; mov [list + rax + 30h], rcx; ..;
         // movups [list + rax + 20h], xmm2; movups [list + rax + 10h], xmm1; movups [list + rax], xmm0
-        only(pe, r"(?s-u)\x48\x6b\xc2\x38\x48\x8b\x4d.\x49\x89\x4c\x04\x30\x0f\x28\x55.\x41\x0f\x11\x54\x04\x20\x41\x0f\x11\x4c\x04\x10\x41\x0f\x11\x04\x04", "lists of avatars")?;
+        only(
+            pe,
+            r"(?s-u)\x48\x6b\xc2\x38\x48\x8b\x4d.\x49\x89\x4c\x04\x30\x0f\x28\x55.\x41\x0f\x11\x54\x04\x20\x41\x0f\x11\x4c\x04\x10\x41\x0f\x11\x04\x04",
+            "lists of avatars",
+        )?;
         // picture(result, text, size, app): mov rbx, r9; movaps xmm6, xmm2; mov rdi, rdx; mov rsi, rcx; ..; is there "://"? ..; mov byte [rsp + 30h], 0;
         // mov byte [rsp + 28h], 1; mov byte [rsp + 20h], 2; mov rcx, rsi; mov rdx, rbx; movaps xmm2, xmm6; movaps xmm3, xmm6; call
-        let whole = Regex::new(r"(?s-u)^.{0,24}\x4c\x89\xcb\x0f\x28\xf2\x48\x89\xd7\x48\x89\xce.{1,60}\xba\x03\x00\x00\x00.{1,80}\xc6\x44\x24\x30\x00\xc6\x44\x24\x28\x01\xc6\x44\x24\x20\x02\x48\x89\xf1\x48\x89\xda\x0f\x28\xd6\x0f\x28\xde\xe8")?;
-        let near = pe.code_matches(&Regex::new(r"(?s-u)\xc6\x44\x24\x30\x00\xc6\x44\x24\x28\x01\xc6\x44\x24\x20\x02\x48\x89\xf1\x48\x89\xda\x0f\x28\xd6\x0f\x28\xde\xe8")?)?;
-        let picture = one(near.into_iter().filter_map(|m| pe.function_start(m).ok()).filter(|f| body(*f).is_ok_and(|b| b.len() < 0x100 && whole.is_match(b))).collect(), "ways to get a picture")?;
+        let whole = Regex::new(
+            r"(?s-u)^.{0,24}\x4c\x89\xcb\x0f\x28\xf2\x48\x89\xd7\x48\x89\xce.{1,60}\xba\x03\x00\x00\x00.{1,80}\xc6\x44\x24\x30\x00\xc6\x44\x24\x28\x01\xc6\x44\x24\x20\x02\x48\x89\xf1\x48\x89\xda\x0f\x28\xd6\x0f\x28\xde\xe8",
+        )?;
+        let near = pe.code_matches(&Regex::new(
+            r"(?s-u)\xc6\x44\x24\x30\x00\xc6\x44\x24\x28\x01\xc6\x44\x24\x20\x02\x48\x89\xf1\x48\x89\xda\x0f\x28\xd6\x0f\x28\xde\xe8",
+        )?)?;
+        let picture = one(
+            near.into_iter().filter_map(|m| pe.function_start(m).ok()).filter(|f| body(*f).is_ok_and(|b| b.len() < 0x100 && whole.is_match(b))).collect(),
+            "ways to get a picture",
+        )?;
         self.functions.extend([(0xd00, add), (0xd08, picture)]);
         Ok(())
     }
@@ -4405,19 +5130,30 @@ impl Cave {
         let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1);
         let (Some(new), Some(flex), Some(_), Some(_)) = (has(0x48), has(0x50), has(0xaa0), has(0x9e8)) else { bail!("{WHAT}: how to add texts not found") };
         let other = pe.users_of(b"guild-tooltip-sort")?;
-        let [f] = pe.users_of(b"guild-tooltip-affinity-answers")?.into_iter().filter(|f| other.contains(f)).collect::<Vec<_>>()[..] else { bail!("{WHAT}: servers' tooltips not found") };
+        let [f] = pe.users_of(b"guild-tooltip-affinity-answers")?.into_iter().filter(|f| other.contains(f)).collect::<Vec<_>>()[..] else {
+            bail!("{WHAT}: servers' tooltips not found")
+        };
         let (a, b) = pe.function_range(f)?;
         let d = pe.bytes(a, b - a).context("code")?;
         // mov [rbp + ..], rdx; mov r15, rcx; ..; mov rax, [rbp + ..]; lea rsi, [rax + store]; mov r13, [rax + id]; ..; mov rdx, r13; call.
         // mov qword [r15], 0 for nothing; at the end mov rax, r15; and only pushes at the start.
-        let takes = Regex::new(r"(?s-u)^((?:[\x50-\x57]|\x41[\x50-\x57])+)\x48\x81\xec.*?\x48\x89\x95(....).{0,8}\x49\x89\xcf.*?\x48\x8b\x85(....)\x48\x8d\x70.\x4c\x8b\x68(.)\x4c\x8d\x05.{4,16}\x48\x89\xf2\xe8.{4,24}?\x4c\x89\xea\xe8.*\x49\xc7\x07\x00\x00\x00\x00.*\x4c\x89\xf8.{8,40}\xc3")?;
+        let takes = Regex::new(
+            r"(?s-u)^((?:[\x50-\x57]|\x41[\x50-\x57])+)\x48\x81\xec.*?\x48\x89\x95(....).{0,8}\x49\x89\xcf.*?\x48\x8b\x85(....)\x48\x8d\x70.\x4c\x8b\x68(.)\x4c\x8d\x05.{4,16}\x48\x89\xf2\xe8.{4,24}?\x4c\x89\xea\xe8.*\x49\xc7\x07\x00\x00\x00\x00.*\x4c\x89\xf8.{8,40}\xc3",
+        )?;
         let m = takes.captures(d).filter(|m| m[2] == m[3]).context("icons next to names: servers' tooltips look different")?;
         let mut n = 0;
-        while n < 5 { n += 1 + (d[n] == 0x41) as usize }
+        while n < 5 {
+            n += 1 + (d[n] == 0x41) as usize
+        }
         // A box, flex, and then that it's a column: mov byte [rax + ..], 1
         let c = calls(pe, a, b);
         let column = Regex::new(r"(?s-u)\x48\x8b\x80....\xc6\x80....\x01\x41\xb8\x88\x00\x00\x00")?;
-        let mut columns: Vec<usize> = c.windows(3).filter(|w| w[0].1 == new && w[1].1 == flex).map(|w| w[2].1).filter(|f| pe.function_range(*f).is_ok_and(|(a, b)| b - a < 0x80 && pe.bytes(a, b - a).is_some_and(|b| column.is_match(b)))).collect();
+        let mut columns: Vec<usize> = c
+            .windows(3)
+            .filter(|w| w[0].1 == new && w[1].1 == flex)
+            .map(|w| w[2].1)
+            .filter(|f| pe.function_range(*f).is_ok_and(|(a, b)| b - a < 0x80 && pe.bytes(a, b - a).is_some_and(|b| column.is_match(b))))
+            .collect();
         columns.dedup();
         let ([column], true) = (&columns[..], n <= m[1].len()) else { bail!("{WHAT}: servers' tooltips look different") };
         self.functions.push((0xac0, *column));
@@ -4429,11 +5165,19 @@ impl Cave {
     pub fn members(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "icons next to names: the list of members looks different";
         let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1);
-        let (Some(flex), Some(center), Some(_), Some(_), Some(_), Some(_), Some(_), Some(_)) = (has(0x968), has(0x970), has(0x918), has(0x9d0), has(0x998), has(0xaa0), has(0xac0), has(0xf0)) else { bail!("{WHAT}: how to add texts not found") };
+        let (Some(flex), Some(center), Some(_), Some(_), Some(_), Some(_), Some(_), Some(_)) =
+            (has(0x968), has(0x970), has(0x918), has(0x9d0), has(0x998), has(0xaa0), has(0xac0), has(0xf0))
+        else {
+            bail!("{WHAT}: how to add texts not found")
+        };
         let [list] = pe.users_of(b"member-list-rows")?[..] else { bail!(LOOKS) };
-        let code = |f: usize| -> Option<(usize, &[u8])> { let (a, b) = pe.function_range(f).ok()?; Some((a, pe.bytes(a, b - a)?)) };
+        let code = |f: usize| -> Option<(usize, &[u8])> {
+            let (a, b) = pe.function_range(f).ok()?;
+            Some((a, pe.bytes(a, b - a)?))
+        };
         // sub rsp, 48h; movaps [..], xmm7; movaps [..], xmm6; mov rax, [rcx]; cmp rdx, [rax + length]; jae; mov rax, [rax + heights]; movss xmm6, [rax + rdx * 4]
-        let high = Regex::new(r"(?s-u)^(\x48\x83\xec\x48\x0f\x29\x7c\x24\x30)\x0f\x29\x74\x24\x20\x48\x8b\x01\x48\x3b\x50.\x73.\x48\x8b\x40.\xf3\x0f\x10\x34\x90")?;
+        let high =
+            Regex::new(r"(?s-u)^(\x48\x83\xec\x48\x0f\x29\x7c\x24\x30)\x0f\x29\x74\x24\x20\x48\x8b\x01\x48\x3b\x50.\x73.\x48\x8b\x40.\xf3\x0f\x10\x34\x90")?;
         // mov rbx, [r13 + whether it's a server]; mov rax, [r13 + which]; mov [rbp + ..], rax
         let whose = Regex::new(r"(?s-u)\x49\x8b\x5d(.)\x49\x8b\x45(.)\x48\x89\x85(....)")?;
         // The list is given functions for the height of a row and for the row itself, each in a table: drop, size, alignment, then in three ways.
@@ -4444,38 +5188,67 @@ impl Cave {
         for (_, w) in calls(pe, a, b) {
             let Some((at, d)) = code(w).filter(|c| c.1.len() < 0x200) else { continue };
             for i in 0..d.len().saturating_sub(7) {
-                if d[i] & 0xfb != 0x48 || d[i + 1] != 0x8d || d[i + 2] & 0xc7 != 5 { continue }
+                if d[i] & 0xfb != 0x48 || d[i + 1] != 0x8d || d[i + 2] & 0xc7 != 5 {
+                    continue;
+                }
                 let table = (at + i + 7).wrapping_add_signed(int(&d[i + 3..i + 7]) as isize);
                 let Some((f, d)) = pe.u64_at(table + 0x28).and_then(|f| code(f.checked_sub(pe.base)?)).filter(|c| c.1.len() < 0x200) else { continue };
-                if let Some(m) = high.captures(d) { heights.push((f, m[1].to_vec())); continue }
-                if let Some(m) = state.captures(d) { states.push(int(&m[1]) as u64); continue }
+                if let Some(m) = high.captures(d) {
+                    heights.push((f, m[1].to_vec()));
+                    continue;
+                }
+                if let Some(m) = state.captures(d) {
+                    states.push(int(&m[1]) as u64);
+                    continue;
+                }
                 for (_, one) in calls(pe, f, f + d.len()) {
                     let Some((a, d)) = code(one).filter(|c| c.1.len() < 0x200) else { continue };
-                    for (at, row) in calls(pe, a, a + d.len()) { if let Some(m) = code(row).filter(|c| c.1.len() > 0x1000).and_then(|c| whose.captures(c.1)) { rows.push((at, row, m[1][0], m[2][0])) } }
+                    for (at, row) in calls(pe, a, a + d.len()) {
+                        if let Some(m) = code(row).filter(|c| c.1.len() > 0x1000).and_then(|c| whose.captures(c.1)) {
+                            rows.push((at, row, m[1][0], m[2][0]))
+                        }
+                    }
                 }
             }
         }
-        for v in [heights.len(), rows.len()] { if v == 0 { bail!("{WHAT}: rows of the list of members not found") } }
-        heights.dedup(); rows.dedup();
+        for v in [heights.len(), rows.len()] {
+            if v == 0 {
+                bail!("{WHAT}: rows of the list of members not found")
+            }
+        }
+        heights.dedup();
+        rows.dedup();
         let ([height], &[(at, row, server, which)]) = (&heights[..], &rows[..]) else { bail!(LOOKS) };
-        if which != server + 8 { bail!(LOOKS) }
+        if which != server + 8 {
+            bail!(LOOKS)
+        }
         // mov rdi, [rbx + how many]; mov rax, [rbx + heights]; inc qword [rax]; je; ..; call: what it's drawn from is still in rbx there.
-        let drawn = Regex::new(r"(?s-u)\x48\x8b\xbb....\x48\x8b\x83(....)\x48\xff\x00\x0f\x84....\x44\x8a\xab....(?:\x48\x89\x85....)*\xc6\x85....\x01\x48\x8d\x8d....\xe8")?;
+        let drawn = Regex::new(
+            r"(?s-u)\x48\x8b\xbb....\x48\x8b\x83(....)\x48\xff\x00\x0f\x84....\x44\x8a\xab....(?:\x48\x89\x85....)*\xc6\x85....\x01\x48\x8d\x8d....\xe8",
+        )?;
         let m = drawn.captures(pe.bytes(a, b - a).context("code")?).context(LOOKS)?;
         let starts = a + m.get(0).context("code")?.end() - 1;
         let to = calls(pe, starts, starts + 5).first().context(LOOKS)?.1;
         // Next to each other in what a box looks like: flex, row or column, items (centered); and 3 further where they are in the line.
         let (off, items) = (style(pe, flex)?, style(pe, center)?);
-        if (off.1, items.1, items.0) != (1, 4, off.0 + 2) { bail!("{WHAT}: style looks different") }
+        if (off.1, items.1, items.0) != (1, 4, off.0 + 2) {
+            bail!("{WHAT}: style looks different")
+        }
         self.functions.push((0x1108, styled(pe, flex, items.0 + 3, 4)?));
         self.values.extend([(0x1128, server as u64), (0x1130, which as u64), (0x1138, int(&m[1]) as u64)]);
         // Without these it's right only when the list is opened.
         // mov rcx, [rax + for all]; mov [rbp + ..], rcx; mov byte [rbp + ..], 1; mov rcx, rax; call (rows and how many); nop; cmp rdi, rdx; jae; shl rdi, 4; mov rax, [rax + rdi + 8]
-        let versions = only(pe, r"(?s-u)\x48\x8b\x88....\x48\x89\x8d....\xc6\x85....\x01\x48\x89\xc1\xe8....\x90\x48\x39\xd7\x0f\x83....\x48\xc1\xe7\x04\x48\x8b\x44\x38\x08", "which rows are new");
+        let versions = only(
+            pe,
+            r"(?s-u)\x48\x8b\x88....\x48\x89\x8d....\xc6\x85....\x01\x48\x89\xc1\xe8....\x90\x48\x39\xd7\x0f\x83....\x48\xc1\xe7\x04\x48\x8b\x44\x38\x08",
+            "which rows are new",
+        );
         states.dedup();
         if let (&[state], Ok(at)) = (&states[..], versions) {
             let slice = calls(pe, at + 24, at + 29).first().and_then(|c| pe.bytes(c.1, 9));
-            if slice == Some(b"\x48\x8b\x41\x08\x48\x8b\x51\x10\xc3") { self.values.extend([(0x1140, state), (0x1148, int(pe.bytes(at + 3, 4).context("code")?) as u64)]) }
+            if slice == Some(b"\x48\x8b\x41\x08\x48\x8b\x51\x10\xc3") {
+                self.values.extend([(0x1140, state), (0x1148, int(pe.bytes(at + 3, 4).context("code")?) as u64)])
+            }
         }
         self.height = Some(height.clone());
         self.calls.push(call(pe, starts, to, With::Members, 0)?);
@@ -4492,7 +5265,9 @@ impl Cave {
         let (a, b) = pe.function_range(tip)?;
         let (d, c) = (pe.bytes(a, b - a).context("code")?, calls(pe, a, b));
         let &[_, (at, make)] = &c[..] else { bail!(LOOKS) };
-        if !d[..at - a].ends_with(b"\x4c\x8d\x44\x24\x20\x48\x89\xf1\x48\x89\xfa") { bail!(LOOKS) }
+        if !d[..at - a].ends_with(b"\x4c\x8d\x44\x24\x20\x48\x89\xf1\x48\x89\xfa") {
+            bail!(LOOKS)
+        }
         // Servers' have three functions in what they ask for, one after the other, the second of them for what's in it: movups xmm2..4, [r..], [.. + 10h],
         // [.. + 20h]; movups [r9 + ..], xmm4, xmm3, xmm2. From there they go to what the tooltip is: movups xmm0, [r8 + ..]; movups [rsi + ..], xmm0; ..
         let int = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap());
@@ -4501,17 +5276,29 @@ impl Cave {
             let m = r.captures(pe.bytes(at, 64).context("code")?).context(LOOKS)?;
             Ok((at, m.iter().skip(1).flatten().map(|m| int(m.as_bytes())).collect()))
         };
-        let (_, from) = one(r"(?s-u)\x0f\x10[\x10-\x13\x16\x17]\x0f\x10[\x58-\x5b\x5d-\x5f]\x10\x0f\x10[\x60-\x63\x65-\x67]\x20\x41\x0f\x11\xa1(....)\x41\x0f\x11\x99(....)\x41\x0f\x11\x91(....)")?;
+        let (_, from) = one(
+            r"(?s-u)\x0f\x10[\x10-\x13\x16\x17]\x0f\x10[\x58-\x5b\x5d-\x5f]\x10\x0f\x10[\x60-\x63\x65-\x67]\x20\x41\x0f\x11\xa1(....)\x41\x0f\x11\x99(....)\x41\x0f\x11\x91(....)",
+        )?;
         let (goes, m) = one(r"(?s-u)\x41\x0f\x10\x80(....)\x0f\x11\x86(....)\x41\x0f\x10\x80(....)\x0f\x11\x86(....)\x41\x0f\x10\x80(....)\x0f\x11\x86(....)")?;
-        if [from[2], from[1], from[0]] != [m[0], m[2], m[4]] || m[3] != m[1] + 16 || m[5] != m[3] + 16 { bail!(LOOKS) }
+        if [from[2], from[1], from[0]] != [m[0], m[2], m[4]] || m[3] != m[1] + 16 || m[5] != m[3] + 16 {
+            bail!(LOOKS)
+        }
         // Nothing, in a tooltip with only a text: mov qword [rsp + 20h + ..], 0
         let none = [&[0x48, 0xc7, 0x84, 0x24][..], &(0x20 + m[3]).to_le_bytes(), &[0; 4]].concat();
-        if memchr::memmem::find(d, &none).is_none() { bail!(LOOKS) }
+        if memchr::memmem::find(d, &none).is_none() {
+            bail!(LOOKS)
+        }
         // Both ways end in the same function.
         let (x, y) = pe.function_range(make)?;
         let ends: Vec<usize> = calls(pe, x, y).into_iter().map(|c| c.1).collect();
-        let same = pe.callers(pe.function_start(goes)?)?.into_iter().any(|c| pe.function_range(c).is_ok_and(|(x, y)| y - x < 0x100 && calls(pe, x, y).iter().any(|c| ends.contains(&c.1) && pe.function_range(c.1).is_ok_and(|(a, b)| b - a > 0x800))));
-        if !same { bail!(LOOKS) }
+        let same = pe.callers(pe.function_start(goes)?)?.into_iter().any(|c| {
+            pe.function_range(c).is_ok_and(|(x, y)| {
+                y - x < 0x100 && calls(pe, x, y).iter().any(|c| ends.contains(&c.1) && pe.function_range(c.1).is_ok_and(|(a, b)| b - a > 0x800))
+            })
+        });
+        if !same {
+            bail!(LOOKS)
+        }
         self.values.push((0x8c8, m[3] as u64));
         self.calls.push(call(pe, at, make, With::Inside, 0)?);
         Ok(())
@@ -4520,8 +5307,12 @@ impl Cave {
     pub fn mentions(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "icons next to names: mentions look different";
         let has = |o: usize| self.functions.iter().find(|f| f.0 == o).map(|f| f.1).or(self.values.iter().find(|v| v.0 == o).map(|v| v.1 as usize));
-        let (Some(colour), true) = (has(0xe00), [0x8c8, 0x9b8, 0xde0, 0xdf8, 0xe38, 0xe40].iter().all(|o| has(*o).is_some())) else { bail!("{WHAT}: tooltips, colours or corners not found") };
-        let one = |p: &str| -> Result<regex::bytes::Captures> { Ok(Regex::new(p)?.captures(pe.bytes(only(pe, p, "colours of mentions")?, 128).context("code")?).context(LOOKS)?) };
+        let (Some(colour), true) = (has(0xe00), [0x8c8, 0x9b8, 0xde0, 0xdf8, 0xe38, 0xe40].iter().all(|o| has(*o).is_some())) else {
+            bail!("{WHAT}: tooltips, colours or corners not found")
+        };
+        let one = |p: &str| -> Result<regex::bytes::Captures> {
+            Ok(Regex::new(p)?.captures(pe.bytes(only(pe, p, "colours of mentions")?, 128).context("code")?).context(LOOKS)?)
+        };
         let to = |at: usize| calls(pe, at, at + 5).first().map(|c| c.1);
         // The text of a mention: mov edx, [rdi + colour]; lea rdi, ..; mov rcx, rdi; call; lea rax, ..; cmp byte [rax - 4], 0 (whether it has one of its own); cmovne rdi, rax
         let p = r"(?s-u)\x8b\x97(....)\x48\x8d\x7c\x24.\x48\x89\xf9(\xe8)....\x48\x8d\x44\x24.\x80\x78\xfc\x00\x48\x0f\x45\xf8";
@@ -4531,16 +5322,28 @@ impl Cave {
         let p = r"(?s-u)\x80\x7b.\x00\x74.\x41\x8b\x56.\xeb.\x41\x8b\x96(....)\xeb.\x41\x8b\x96....\xeb.\x80\x7b.\x00\x0f\x84....\x41\x8b\x96....\x48\x8d\x4c\x24.(\xe8)....\xeb.\x41\x8b\x96(....)\x48\x8d\x4c\x24.\xe8";
         let m = one(p)?;
         let (back, fills) = (int(&m[1]), only(pe, p, "colours of mentions")? + m.get(2).context("code")?.start());
-        if text != back + 4 || int(&m[3]) != back || to(sets) != Some(colour) || to(fills) != Some(colour) { bail!("{LOOKS}: {text:x} {back:x}") }
+        if text != back + 4 || int(&m[3]) != back || to(sets) != Some(colour) || to(fills) != Some(colour) {
+            bail!("{LOOKS}: {text:x} {back:x}")
+        }
         self.values.extend([(0xcf0, text as u64), (0xcf8, back as u64)]);
         Ok(())
     }
     /// How long somebody has been in a voice channel, on their card there.
     pub fn times(&mut self, pe: &Pe) -> Result<()> {
         const LOOKS: &str = "icons next to names: cards of people in voice channels look different";
-        if !self.functions.iter().any(|f| f.0 == 0xac0) || !self.functions.iter().any(|f| f.0 == 0x9d0) { bail!("{WHAT}: how to add texts not found") }
-        let body = |f: usize| -> Result<(usize, usize, &[u8])> { let (a, b) = pe.function_range(f)?; Ok((a, b, pe.bytes(a, b - a).context("code")?)) };
-        let single = |mut v: Vec<usize>| -> Result<usize> { v.sort(); v.dedup(); let [x] = v[..] else { bail!("{LOOKS}: {}", v.len()) }; Ok(x) };
+        if !self.functions.iter().any(|f| f.0 == 0xac0) || !self.functions.iter().any(|f| f.0 == 0x9d0) {
+            bail!("{WHAT}: how to add texts not found")
+        }
+        let body = |f: usize| -> Result<(usize, usize, &[u8])> {
+            let (a, b) = pe.function_range(f)?;
+            Ok((a, b, pe.bytes(a, b - a).context("code")?))
+        };
+        let single = |mut v: Vec<usize>| -> Result<usize> {
+            v.sort();
+            v.dedup();
+            let [x] = v[..] else { bail!("{LOOKS}: {}", v.len()) };
+            Ok(x)
+        };
         let int = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap()) as i64 as u64;
         let other = pe.users_of(b"voice-user-popout-sections")?;
         let card = single(pe.users_of(b"voice-user-popout-card")?.into_iter().filter(|f| other.contains(f)).collect())?;
@@ -4551,17 +5354,23 @@ impl Cave {
         // Who makes it: with the user's id first, and what that needs to draw with.
         let maker = single(pe.callers(card)?.into_iter().filter_map(|c| pe.function_start(c).ok()).collect())?;
         let (a, b, d) = body(maker)?;
-        let who = Regex::new(r"(?s-u)\x48\x8d\x95....\x48\x8b\x85(....)\x48\x89\x02\x48\x8b\x85....\x48\x89\x42\x08\x48\x8b\x85....\x48\x89\x42\x10\xc6\x85....\x01\x48\x8d\x8d....\x4c\x8d\x85(....)\x4d\x89\xe1\xe8")?;
+        let who = Regex::new(
+            r"(?s-u)\x48\x8d\x95....\x48\x8b\x85(....)\x48\x89\x02\x48\x8b\x85....\x48\x89\x42\x08\x48\x8b\x85....\x48\x89\x42\x10\xc6\x85....\x01\x48\x8d\x8d....\x4c\x8d\x85(....)\x4d\x89\xe1\xe8",
+        )?;
         let who = who.captures(d).context(LOOKS)?;
         // The times: mov [rdx + 30h], rdi (window); mov [rdx + 38h], r12 (app); ..; call
         let clock = single(pe.users_of(b"voice-user-popout-clock")?)?;
         let clocks: Vec<usize> = pe.callers(clock)?.into_iter().filter_map(|c| pe.function_start(c).ok()).collect();
         let at = single(calls(pe, a, b).into_iter().filter(|c| clocks.contains(&c.1)).map(|c| c.0).collect())?;
         let given = Regex::new(r"(?s-u)\x48\x89\x7a\x30\x4c\x89\x62\x38\xc6\x85....\x01\x48\x8d\x8d....$")?;
-        if at - a < 64 || !given.is_match(&d[at - a - 64..at - a]) { bail!(LOOKS) }
+        if at - a < 64 || !given.is_match(&d[at - a - 64..at - a]) {
+            bail!(LOOKS)
+        }
         // Each: mov rbx, rdx; ..; an id made of a text and a number; ..; r14 the window; rbx the app; ..;
         // [rsp + 28h], rbx; [rsp + 20h], r14; r8 when it was; r9 paused; call; ..; seconds * 1000, if there are any (al)
-        let each = Regex::new(r"(?s-u)\x48\x89\xd3.*\xc6\x45(.)\x18\x48\x8d\x05....\x48\x89\x45.\x48\xc7\x45.\x17\x00\x00\x00\x48\x89\x55.\xc6\x45(.)\x05\x4c\x8b\x73\x30\x48\x8b\x5b\x38.*\x48\x89\x5c\x24\x28\x4c\x89\x74\x24\x20\x49\x89\xf8\x45\x89\xf9(\xe8)....\x90\x48\x89\xc3\x49\x89\xd6.{4,24}\x49\x69\xc6\xe8\x03\x00\x00.{0,4}\xf6\xc3\x01")?;
+        let each = Regex::new(
+            r"(?s-u)\x48\x89\xd3.*\xc6\x45(.)\x18\x48\x8d\x05....\x48\x89\x45.\x48\xc7\x45.\x17\x00\x00\x00\x48\x89\x55.\xc6\x45(.)\x05\x4c\x8b\x73\x30\x48\x8b\x5b\x38.*\x48\x89\x5c\x24\x28\x4c\x89\x74\x24\x20\x49\x89\xf8\x45\x89\xf9(\xe8)....\x90\x48\x89\xc3\x49\x89\xd6.{4,24}\x49\x69\xc6\xe8\x03\x00\x00.{0,4}\xf6\xc3\x01",
+        )?;
         let (c, _, e) = body(clock)?;
         let each = each.captures(e).filter(|m| m[1][0].wrapping_sub(m[2][0]) == 0x10).context(LOOKS)?;
         let tick = c + each.get(3).unwrap().start();
@@ -4569,7 +5378,9 @@ impl Cave {
         // Nothing to show: cmp cl, 0ffh; jne; mov qword [r12], -1. Asked by somebody the maker asks.
         let bare = only(pe, r"(?s-u)\x80\xf9\xff\x75.\x49\xc7\x04\x24\xff\xff\xff\xff\x48\x8d\x4d.\xe8", "cards of people in voice channels")? + 3;
         let asks = single(pe.callers(pe.function_start(bare)?)?.into_iter().filter_map(|c| pe.function_start(c).ok()).collect())?;
-        if !calls(pe, a, b).iter().any(|c| c.1 == asks) { bail!(LOOKS) }
+        if !calls(pe, a, b).iter().any(|c| c.1 == asks) {
+            bail!(LOOKS)
+        }
         let to = |at: usize| Some(calls(pe, at, at + 5).first()?.1);
         let two = [call(pe, at, to(at).context(LOOKS)?, With::Clock, 0)?, call(pe, top, to(top).context(LOOKS)?, With::Card, 0)?];
         self.functions.push((0xae8, tick));
@@ -4589,20 +5400,34 @@ impl Cave {
     /// The names in the member list.
     pub fn names(&mut self, pe: &Pe) -> Result<()> {
         // A list with room for one 32-byte child inside: "if full, grow", then append.
-        let push = only(pe, r"(?s-u)\x55\x56\x57\x53\x48\x83\xec.\x48\x8d\x6c\x24.\x48\xc7\x45.\xfe\xff\xff\xff\x48\x89\xce\x48\x8d\x99....\x48\x8b\x81....\x48\x83\xf8\x02\x48\x8b\x89....\x48\x0f\x42\xc8\x41\xb8\x01\x00\x00\x00\x4c\x0f\x43\xc0\x4c\x39\xc1\x75", "functions that add a child")?;
+        let push = only(
+            pe,
+            r"(?s-u)\x55\x56\x57\x53\x48\x83\xec.\x48\x8d\x6c\x24.\x48\xc7\x45.\xfe\xff\xff\xff\x48\x89\xce\x48\x8d\x99....\x48\x8b\x81....\x48\x83\xf8\x02\x48\x8b\x89....\x48\x0f\x42\xc8\x41\xb8\x01\x00\x00\x00\x4c\x0f\x43\xc0\x4c\x39\xc1\x75",
+            "functions that add a child",
+        )?;
         // They are made by the function that knows role gradients, called from the rows.
         let rows = pe.users_of(b"member-row")?;
         let mut names = vec![];
         for to in pe.users_of(b"member-role-name-gradient")? {
-            for at in pe.callers(to)? { if pe.function_start(at).is_ok_and(|s| rows.contains(&s)) { names.push(call(pe, at, to, With::Name, MEMBERS)?) } }
+            for at in pe.callers(to)? {
+                if pe.function_start(at).is_ok_and(|s| rows.contains(&s)) {
+                    names.push(call(pe, at, to, With::Name, MEMBERS)?)
+                }
+            }
         }
-        if names.is_empty() { bail!("{WHAT}: member rows not found") }
+        if names.is_empty() {
+            bail!("{WHAT}: member rows not found")
+        }
         // Some code has a list with more icons than the rest; what most agree on is the client's.
         let lists = pe.icon_names()?;
         let list = lists.iter().max_by_key(|a| lists.iter().filter(|b| a == b).count()).context("icons next to names: no list of icons")?;
         self.numbers = list.iter().enumerate().map(|(i, n)| (n.clone(), i as u16)).collect();
         // The platforms are Discord's own icons, unless it takes ours.
-        for (name, like, ..) in shapes::PLATFORMS { if let Some(n) = self.numbers.get(like).copied() { self.numbers.insert(name.into(), n); } }
+        for (name, like, ..) in shapes::PLATFORMS {
+            if let Some(n) = self.numbers.get(like).copied() {
+                self.numbers.insert(name.into(), n);
+            }
+        }
         self.push = Some((push, pe.bytes(push, 8).context("code")?.into()));
         self.calls.extend(names);
         Ok(())
@@ -4611,8 +5436,12 @@ impl Cave {
     pub const LEN: usize = LEN;
     pub const CODE: usize = CODE;
     /// Cards for people in voice channels who have nothing else to show: jne to where there is something, always.
-    pub fn cards(&self) -> Vec<Patch> { self.bare.iter().map(|(at, old)| Patch { what: WHAT.into(), rva: *at, old: old.clone(), new: vec![0xeb, old[1]] }).collect() }
-    pub fn changes(&self) -> usize { self.calls.len() + self.push.is_some() as usize + self.server.is_some() as usize }
+    pub fn cards(&self) -> Vec<Patch> {
+        self.bare.iter().map(|(at, old)| Patch { what: WHAT.into(), rva: *at, old: old.clone(), new: vec![0xeb, old[1]] }).collect()
+    }
+    pub fn changes(&self) -> usize {
+        self.calls.len() + self.push.is_some() as usize + self.server.is_some() as usize
+    }
     /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`.
     pub fn place(&self, base: usize, at: usize) -> Result<(Vec<u8>, Vec<Patch>)> {
         let mut b = code().to_vec();
@@ -4626,7 +5455,11 @@ impl Cave {
         };
         let (mut p, mut data) = (vec![], self.values.clone());
         data.extend(self.functions.iter().map(|(o, f)| (*o, (base + f) as u64)));
-        for (on, to, with) in [(&self.push, 0, &raw const cute_cave_push), (&self.server, 0xac8, &raw const cute_cave_server), (&self.height, 0x1120, &raw const cute_cave_height)] {
+        for (on, to, with) in [
+            (&self.push, 0, &raw const cute_cave_push),
+            (&self.server, 0xac8, &raw const cute_cave_server),
+            (&self.height, 0x1120, &raw const cute_cave_height),
+        ] {
             let Some((push, start)) = on else { continue };
             // Its first bytes, then on to the rest of it.
             b.resize(b.len().next_multiple_of(16), 0xcc);
@@ -4640,15 +5473,54 @@ impl Cave {
         for c in &self.calls {
             b.resize(b.len().next_multiple_of(16), 0xcc);
             let s = at + b.len();
-            let with = match c.with { With::Name => &raw const cute_cave_name, With::Row => &raw const cute_cave_row, With::EndOfRow => &raw const cute_cave_end_of_row,
-                With::TextRow => &raw const cute_cave_text_row, With::TextLine => &raw const cute_cave_text_line, With::Reason => &raw const cute_cave_reason, With::Message => &raw const cute_cave_message, With::Dm => &raw const cute_cave_dm, With::Profile => &raw const cute_cave_profile, With::Look => &raw const cute_cave_look, With::Clock => &raw const cute_cave_clock, With::Card => &raw const cute_cave_card, With::Tagged => &raw const cute_cave_tagged, With::Badges => &raw const cute_cave_badges, With::Account => &raw const cute_cave_account, With::SmallName => &raw const cute_cave_small_name, With::SmallBadges => &raw const cute_cave_small_badges, With::Embed => &raw const cute_cave_embed, With::Picture => &raw const cute_cave_picture, With::OpenPicture => &raw const cute_cave_open_picture, With::Panel => &raw const cute_cave_panel, With::Friend => &raw const cute_cave_friend, With::Kind => &raw const cute_cave_kind, With::Chat => &raw const cute_cave_chat, With::No => &raw const cute_cave_no, With::Header => &raw const cute_cave_header, With::Home => &raw const cute_cave_home, With::Favorites => &raw const cute_cave_favorites, With::Go => &raw const cute_cave_go, With::Inside => &raw const cute_cave_inside, With::Members => &raw const cute_cave_members, With::Member => &raw const cute_cave_member };
-            if matches!(c.with, With::Reason) { p.push(patch(c.at, &c.old, 0xe8, entry(with))?); continue }
+            let with = match c.with {
+                With::Name => &raw const cute_cave_name,
+                With::Row => &raw const cute_cave_row,
+                With::EndOfRow => &raw const cute_cave_end_of_row,
+                With::TextRow => &raw const cute_cave_text_row,
+                With::TextLine => &raw const cute_cave_text_line,
+                With::Reason => &raw const cute_cave_reason,
+                With::Message => &raw const cute_cave_message,
+                With::Dm => &raw const cute_cave_dm,
+                With::Profile => &raw const cute_cave_profile,
+                With::Look => &raw const cute_cave_look,
+                With::Clock => &raw const cute_cave_clock,
+                With::Card => &raw const cute_cave_card,
+                With::Tagged => &raw const cute_cave_tagged,
+                With::Badges => &raw const cute_cave_badges,
+                With::Account => &raw const cute_cave_account,
+                With::SmallName => &raw const cute_cave_small_name,
+                With::SmallBadges => &raw const cute_cave_small_badges,
+                With::Embed => &raw const cute_cave_embed,
+                With::Picture => &raw const cute_cave_picture,
+                With::OpenPicture => &raw const cute_cave_open_picture,
+                With::Panel => &raw const cute_cave_panel,
+                With::Friend => &raw const cute_cave_friend,
+                With::Kind => &raw const cute_cave_kind,
+                With::Chat => &raw const cute_cave_chat,
+                With::No => &raw const cute_cave_no,
+                With::Header => &raw const cute_cave_header,
+                With::Home => &raw const cute_cave_home,
+                With::Favorites => &raw const cute_cave_favorites,
+                With::Go => &raw const cute_cave_go,
+                With::Inside => &raw const cute_cave_inside,
+                With::Members => &raw const cute_cave_members,
+                With::Member => &raw const cute_cave_member,
+            };
+            if matches!(c.with, With::Reason) {
+                p.push(patch(c.at, &c.old, 0xe8, entry(with))?);
+                continue;
+            }
             // lea r11, [to]; mov r10d, place; jmp with
-            b.extend([0x4c, 0x8d, 0x1d]); b.extend(rel(base + c.to, s + 7)?);
-            b.extend([0x41, 0xba, c.place, 0, 0, 0, 0xe9]); b.extend(rel(entry(with), s + 18)?);
+            b.extend([0x4c, 0x8d, 0x1d]);
+            b.extend(rel(base + c.to, s + 7)?);
+            b.extend([0x41, 0xba, c.place, 0, 0, 0, 0xe9]);
+            b.extend(rel(entry(with), s + 18)?);
             p.push(patch(c.at, &c.old, 0xe8, s)?);
         }
-        if b.len() > CODE { bail!("{WHAT}: too much code") }
+        if b.len() > CODE {
+            bail!("{WHAT}: too much code")
+        }
         b.resize(LEN, 0);
         // Where our things are "in the source code", their name, and the colour of the dots.
         const NAME: &[u8; 15] = b"cutecord-typing";
@@ -4657,16 +5529,39 @@ impl Cave {
         // draws itself can do: those three, say what's in it, draw, draw for the last time, and forget.
         let ours = |p: *const u8| entry(p) as u64;
         let (click, draw) = (ours(&raw const cute_cave_click), ours(&raw const cute_cave_draw));
-        data.extend([0, 8, 8, click, click, click, ours(&raw const cute_cave_gone), 32, 8, ours(&raw const cute_cave_tree), draw, draw, ours(&raw const cute_cave_nothing)].into_iter().enumerate().map(|(i, v)| (0xa00 + i * 8, v)));
+        data.extend(
+            [
+                0,
+                8,
+                8,
+                click,
+                click,
+                click,
+                ours(&raw const cute_cave_gone),
+                32,
+                8,
+                ours(&raw const cute_cave_tree),
+                draw,
+                draw,
+                ours(&raw const cute_cave_nothing),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| (0xa00 + i * 8, v)),
+        );
         let nothing = ours(&raw const cute_cave_nothing);
         data.extend([0, 8, 8, nothing, nothing, nothing].into_iter().enumerate().map(|(i, v)| (0xd10 + i * 8, v)));
         let view = ours(&raw const cute_cave_view);
         data.extend([0, 16, 8, view, view, view].into_iter().enumerate().map(|(i, v)| (0xd48 + i * 8, v)));
         let who = ours(&raw const cute_cave_who);
         data.extend([0, 8, 8, who, who, who].into_iter().enumerate().map(|(i, v)| (0x8d0 + i * 8, v)));
-        for (o, v) in data { b[CODE + o..][..8].copy_from_slice(&v.to_le_bytes()) }
+        for (o, v) in data {
+            b[CODE + o..][..8].copy_from_slice(&v.to_le_bytes())
+        }
         b[CODE + 0xc0..][..NAME.len()].copy_from_slice(NAME);
-        for (i, v) in [0f32, 0., 0.65, 1.].iter().enumerate() { b[CODE + 0x90 + i * 4..][..4].copy_from_slice(&v.to_le_bytes()) }
+        for (i, v) in [0f32, 0., 0.65, 1.].iter().enumerate() {
+            b[CODE + 0x90 + i * 4..][..4].copy_from_slice(&v.to_le_bytes())
+        }
         Ok((b, p))
     }
 }
@@ -4674,53 +5569,117 @@ impl Cave {
 /// An icon's colour as it is in the table, with what it does.
 fn look(x: &Icon) -> u32 {
     let does = shapes::PLATFORMS.iter().position(|p| p.0 == x.name).map_or(0xff, |i| i as u32 + 1);
-    if x.places == 0 { return if *x == BARE_PAGE { BARE } else { CLOSED } }
-    if x.name == "EyeSlash" { return HIDDEN }
-    if x.color != PLAIN { x.color << 8 | does } else if x.places & (MEMBERS | DMS | MESSAGES | PROFILE) != 0 { VOICE } else { 0 }
+    if x.places == 0 {
+        return if *x == BARE_PAGE { BARE } else { CLOSED };
+    }
+    if x.name == "EyeSlash" {
+        return HIDDEN;
+    }
+    if x.color != PLAIN {
+        x.color << 8 | does
+    } else if x.places & (MEMBERS | DMS | MESSAGES | PROFILE) != 0 {
+        VOICE
+    } else {
+        0
+    }
 }
 
 /// Who is typing in a channel: the text that says so, the addresses of avatars, how many more there are, and what to show.
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct Typing { pub channel: u64, pub text: String, pub avatars: Vec<String>, pub more: usize, pub show: u16 }
+pub struct Typing {
+    pub channel: u64,
+    pub text: String,
+    pub avatars: Vec<String>,
+    pub more: usize,
+    pub show: u16,
+}
 /// What the tooltip about a voice channel says: all of it as text, and in Vencord's look what kind of channel it is, its name, whether it's locked, the
 /// addresses of who is there, and how many more there are.
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct Room { pub text: String, pub title: String, pub name: String, /// The name as a mention has it, without the server's.
-    pub channel: String, pub icon: &'static str, pub locked: bool, pub avatars: Vec<String>, pub more: usize }
+pub struct Room {
+    pub text: String,
+    pub title: String,
+    pub name: String,
+    /// The name as a mention has it, without the server's.
+    pub channel: String,
+    pub icon: &'static str,
+    pub locked: bool,
+    pub avatars: Vec<String>,
+    pub more: usize,
+}
 /// That as `cute_cave_people` reads it.
 fn people(t: &Typing) -> Vec<u8> {
     let more = if t.more > 0 { format!("+{}", t.more) } else { String::new() };
     several([&t.text, &more].into_iter().chain(&t.avatars))
 }
 /// Texts, each after its length.
-fn several<'a>(t: impl IntoIterator<Item = &'a String>) -> Vec<u8> { t.into_iter().flat_map(|t| [&(t.len() as u32).to_le_bytes(), t.as_bytes()].concat()).collect() }
+fn several<'a>(t: impl IntoIterator<Item = &'a String>) -> Vec<u8> {
+    t.into_iter().flat_map(|t| [&(t.len() as u32).to_le_bytes(), t.as_bytes()].concat()).collect()
+}
 
 /// The table in Discord's memory.
-pub struct Table { process: *mut c_void, base: usize, at: usize, numbers: HashMap<String, u16>, rows: HashMap<u64, usize>, used: Vec<u64>, plugins: Vec<bool>, texts: Texts, counts: HashMap<u64, Option<(Option<u64>, u64)>>, lists: HashMap<u64, Option<[String; 3]>>, listing: Option<(bool, bool)>, /// Whether channels can look like mentions.
-    mentions: bool, /// How many friend requests have had a date, if there's a place for them.
-    dates: Option<usize>, /// Whether the voice panel has a timer of its own.
-    pub panel: bool, joins: bool, calls: bool, profiles: bool, popouts: bool, messages: bool, covers: bool }
+pub struct Table {
+    process: *mut c_void,
+    base: usize,
+    at: usize,
+    numbers: HashMap<String, u16>,
+    rows: HashMap<u64, usize>,
+    used: Vec<u64>,
+    plugins: Vec<bool>,
+    texts: Texts,
+    counts: HashMap<u64, Option<(Option<u64>, u64)>>,
+    lists: HashMap<u64, Option<[String; 3]>>,
+    listing: Option<(bool, bool)>,
+    /// Whether channels can look like mentions.
+    mentions: bool,
+    /// How many friend requests have had a date, if there's a place for them.
+    dates: Option<usize>,
+    /// Whether the voice panel has a timer of its own.
+    pub panel: bool,
+    joins: bool,
+    calls: bool,
+    profiles: bool,
+    popouts: bool,
+    messages: bool,
+    covers: bool,
+}
 /// The texts in Discord's memory, by what they are about: their places and what they say; and where the next one goes.
 #[derive(Default)]
-struct Texts { all: HashMap<u64, (usize, Vec<u8>)>, half: usize, used: usize }
+struct Texts {
+    all: HashMap<u64, (usize, Vec<u8>)>,
+    half: usize,
+    used: usize,
+}
 impl Texts {
     /// What to write where (from `SLOTS`) for a place to say something, if there's room: first the text, then where it is.
     fn put(&mut self, place: usize, text: &[u8]) -> Option<Vec<(usize, Vec<u8>)>> {
-        if text.is_empty() { return Some(vec![(place * 4, vec![0; 4])]) }
+        if text.is_empty() {
+            return Some(vec![(place * 4, vec![0; 4])]);
+        }
         let (at, n) = (TEXTS * 4 + self.half * HALF + self.used, (text.len() + 4).next_multiple_of(8));
-        if self.used + n > HALF { return None }
+        if self.used + n > HALF {
+            return None;
+        }
         self.used += n;
         Some(vec![(at, [&(text.len() as u32).to_le_bytes(), text].concat()), (place * 4, (at as u32).to_le_bytes().into())])
     }
     #[cfg(test)]
-    fn set(&mut self, id: u64, text: &str) -> Vec<(usize, Vec<u8>)> { self.put_in(id, text.into()) }
+    fn set(&mut self, id: u64, text: &str) -> Vec<(usize, Vec<u8>)> {
+        self.put_in(id, text.into())
+    }
     fn put_in(&mut self, id: u64, text: Vec<u8>) -> Vec<(usize, Vec<u8>)> {
         let next = FIXED.len() + 1 + self.all.len();
-        if self.all.get(&id).map_or(text.is_empty() || next >= TEXTS, |x| x.1 == text) { return vec![] }
+        if self.all.get(&id).map_or(text.is_empty() || next >= TEXTS, |x| x.1 == text) {
+            return vec![];
+        }
         let x = self.all.entry(id).or_insert((next, vec![]));
         x.1 = text.clone();
         let place = x.0;
-        self.put(place, &text).unwrap_or_else(|| { self.half ^= 1; self.used = 0; self.start() })
+        self.put(place, &text).unwrap_or_else(|| {
+            self.half ^= 1;
+            self.used = 0;
+            self.start()
+        })
     }
     /// Everything, into the half that's next.
     fn start(&mut self) -> Vec<(usize, Vec<u8>)> {
@@ -4730,79 +5689,157 @@ impl Texts {
 }
 unsafe impl Send for Table {}
 impl Table {
-    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self { Self { process, base: at, at: at + TABLE, numbers: c.numbers.clone(), rows: HashMap::new(), used: vec![0; ROWS], plugins: vec![], texts: Texts::default(), counts: HashMap::new(), lists: HashMap::new(), listing: None, mentions: c.values.iter().any(|v| v.0 == 0xcf0), dates: c.values.iter().any(|v| v.0 == 0x1000).then_some(0), panel: c.calls.iter().any(|c| matches!(c.with, With::Panel)), joins: c.calls.iter().any(|c| matches!(c.with, With::Go)), calls: c.functions.iter().any(|f| f.0 == 8), profiles: c.functions.iter().any(|f| f.0 == 0x908), popouts: c.functions.iter().any(|f| f.0 == 0x880), messages: c.functions.iter().any(|f| f.0 == 0x8b0), covers: c.calls.iter().any(|c| matches!(c.with, With::Picture)) }.start() }
-    fn start(mut self) -> Self { let t = self.texts.start(); self.say(t); self }
-    fn say(&self, t: Vec<(usize, Vec<u8>)>) { for (at, b) in t { self.write(self.base + SLOTS + at, &b) } }
+    pub fn new(process: *mut c_void, at: usize, c: &Cave) -> Self {
+        Self {
+            process,
+            base: at,
+            at: at + TABLE,
+            numbers: c.numbers.clone(),
+            rows: HashMap::new(),
+            used: vec![0; ROWS],
+            plugins: vec![],
+            texts: Texts::default(),
+            counts: HashMap::new(),
+            lists: HashMap::new(),
+            listing: None,
+            mentions: c.values.iter().any(|v| v.0 == 0xcf0),
+            dates: c.values.iter().any(|v| v.0 == 0x1000).then_some(0),
+            panel: c.calls.iter().any(|c| matches!(c.with, With::Panel)),
+            joins: c.calls.iter().any(|c| matches!(c.with, With::Go)),
+            calls: c.functions.iter().any(|f| f.0 == 8),
+            profiles: c.functions.iter().any(|f| f.0 == 0x908),
+            popouts: c.functions.iter().any(|f| f.0 == 0x880),
+            messages: c.functions.iter().any(|f| f.0 == 0x8b0),
+            covers: c.calls.iter().any(|c| matches!(c.with, With::Picture)),
+        }
+        .start()
+    }
+    fn start(mut self) -> Self {
+        let t = self.texts.start();
+        self.say(t);
+        self
+    }
+    fn say(&self, t: Vec<(usize, Vec<u8>)>) {
+        for (at, b) in t {
+            self.write(self.base + SLOTS + at, &b)
+        }
+    }
     /// What icons about a voice channel say when they're pointed at.
     pub fn room(&mut self, about: u64, r: &Room) {
-        let icon = self.numbers.get(if r.locked { "VoiceLock" } else { "VoiceNormal" }).map_or(vec![], |n| (*n as u64 | 18 << 24 | (VOICE as u64) << 32).to_le_bytes().to_vec());
+        let icon = self
+            .numbers
+            .get(if r.locked { "VoiceLock" } else { "VoiceNormal" })
+            .map_or(vec![], |n| (*n as u64 | 18 << 24 | (VOICE as u64) << 32).to_le_bytes().to_vec());
         let more = if r.more > 0 { format!("+{}", r.more) } else { String::new() };
         // Without the icon it's still a mention.
-        let (name, mention) = if self.mentions { (&r.channel, self.numbers.get(r.icon).map_or(0, |n| *n as u64 | 14 << 24).to_le_bytes().to_vec()) } else { (&r.name, vec![]) };
-        let all = [r.text.as_bytes(), r.title.as_bytes(), name.as_bytes(), &mention, &icon, more.as_bytes()].into_iter().chain(r.avatars.iter().map(|a| a.as_bytes()));
+        let (name, mention) =
+            if self.mentions { (&r.channel, self.numbers.get(r.icon).map_or(0, |n| *n as u64 | 14 << 24).to_le_bytes().to_vec()) } else { (&r.name, vec![]) };
+        let all = [r.text.as_bytes(), r.title.as_bytes(), name.as_bytes(), &mention, &icon, more.as_bytes()]
+            .into_iter()
+            .chain(r.avatars.iter().map(|a| a.as_bytes()));
         let t = self.texts.put_in(about, if r.text.is_empty() { vec![] } else { all.flat_map(|t| [&(t.len() as u32).to_le_bytes(), t].concat()).collect() });
         self.say(t)
     }
     /// The thread that hears about clicks.
-    pub fn listener(&self, thread: u32) { self.write(self.base + CODE + 0x9f0, &thread.to_le_bytes()) }
+    pub fn listener(&self, thread: u32) {
+        self.write(self.base + CODE + 0x9f0, &thread.to_le_bytes())
+    }
     /// Discord took our own icons, the first with this number.
-    pub fn number(&self, name: &str) -> Option<u16> { self.numbers.get(name).copied() }
-    pub fn own_icons(&mut self, first: usize) { for (i, x) in shapes::all().enumerate() { self.numbers.insert(x.0.into(), (first + i) as u16); } }
+    pub fn number(&self, name: &str) -> Option<u16> {
+        self.numbers.get(name).copied()
+    }
+    pub fn own_icons(&mut self, first: usize) {
+        for (i, x) in shapes::all().enumerate() {
+            self.numbers.insert(x.0.into(), (first + i) as u16);
+        }
+    }
     /// Where an id's row is or will be: close to where its hash points, so that the code finds it.
     fn row(&mut self, id: u64) -> Option<usize> {
-        if let Some(r) = self.rows.get(&id) { return Some(*r) }
+        if let Some(r) = self.rows.get(&id) {
+            return Some(*r);
+        }
         let h = (id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize;
         let r = (0..32).map(|i| (h + i) % ROWS).find(|r| self.used[*r] == 0)?;
         self.used[r] = id;
         self.rows.insert(id, r);
         Some(r)
     }
-    fn write(&self, at: usize, b: &[u8]) { unsafe { windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory(self.process, at as _, b.as_ptr() as _, b.len(), std::ptr::null_mut()); } }
+    fn write(&self, at: usize, b: &[u8]) {
+        unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory(self.process, at as _, b.as_ptr() as _, b.len(), std::ptr::null_mut());
+        }
+    }
     /// The channels where somebody is typing, and what their rows show.
     pub fn typing(&mut self, all: &[Typing]) {
         let all = &all[..all.len().min(MOST)];
-        let what: Vec<u8> = all.iter().flat_map(|t| {
-            let about = t.channel | 1 << 63; // the channel's own number is for who's in there
-            let w = self.texts.put_in(about, people(t));
-            self.say(w);
-            // Without room for a text there are always dots.
-            self.texts.all.get(&about).map_or(TYPING_DOTS, |x| x.0 as u16 | t.show).to_le_bytes()
-        }).collect();
+        let what: Vec<u8> = all
+            .iter()
+            .flat_map(|t| {
+                let about = t.channel | 1 << 63; // the channel's own number is for who's in there
+                let w = self.texts.put_in(about, people(t));
+                self.say(w);
+                // Without room for a text there are always dots.
+                self.texts.all.get(&about).map_or(TYPING_DOTS, |x| x.0 as u16 | t.show).to_le_bytes()
+            })
+            .collect();
         self.write(self.base + PEOPLE, &what);
         let ids: Vec<u64> = all.iter().map(|t| t.channel).collect();
         self.write(self.base + TYPING, &std::iter::once(ids.len() as u64).chain(ids).flat_map(u64::to_le_bytes).collect::<Vec<_>>());
     }
     /// How many members of a server are online, if that's known, and how many it has, for its tooltip.
     pub fn count(&mut self, guild: u64, n: Option<(Option<u64>, u64)>) {
-        if self.counts.get(&guild).copied().unwrap_or(None) == n { return }
+        if self.counts.get(&guild).copied().unwrap_or(None) == n {
+            return;
+        }
         self.counts.insert(guild, n);
         let id = guild | 1 << 62;
         let Some((online, all)) = n else { return self.set(id, &[], None, 0) };
         let w = self.texts.put_in(id, several(&[online.map_or("?".into(), compact), compact(all)]));
         self.say(w);
-        self.set(id, &[Icon { name: "disc", places: SERVER, size: 18, color: 0x45a366 }, Icon { name: "ring", places: SERVER, size: 15, color: 0x80848e }], Some(id), 0);
+        self.set(
+            id,
+            &[Icon { name: "disc", places: SERVER, size: 18, color: 0x45a366 }, Icon { name: "ring", places: SERVER, size: 15, color: 0x80848e }],
+            Some(id),
+            0,
+        );
     }
     /// Whether lists of members say how many there are, and who is in voice; whether that changed.
-    pub fn listing(&mut self, how: (bool, bool)) -> bool { self.listing.replace(how) != Some(how) }
+    pub fn listing(&mut self, how: (bool, bool)) -> bool {
+        self.listing.replace(how) != Some(how)
+    }
     /// The same above its list of members: online (or "?"), all, and in voice channels if there's anybody.
     pub fn listed(&mut self, guild: u64, n: Option<[String; 3]>) {
-        if self.lists.get(&guild).unwrap_or(&None) == &n { return }
+        if self.lists.get(&guild).unwrap_or(&None) == &n {
+            return;
+        }
         let id = guild | 3 << 61;
         if let Some([online, all, voice]) = &n {
             let mut t = vec![online.clone(), format!("{online} online in this channel"), all.clone(), format!("{all} total server members")];
-            let mut icons = vec![Icon { name: "disc", places: SERVER, size: 18, color: 0x45a366 }, Icon { name: "ring", places: SERVER, size: 15, color: 0x80848e }];
-            if !voice.is_empty() { t.extend([voice.clone(), format!("{voice} members in voice")]); icons.push(Icon { name: "mic", places: SERVER, size: 15, color: 0x80848e }) }
+            let mut icons =
+                vec![Icon { name: "disc", places: SERVER, size: 18, color: 0x45a366 }, Icon { name: "ring", places: SERVER, size: 15, color: 0x80848e }];
+            if !voice.is_empty() {
+                t.extend([voice.clone(), format!("{voice} members in voice")]);
+                icons.push(Icon { name: "mic", places: SERVER, size: 15, color: 0x80848e })
+            }
             // What doesn't fit starts another line. A digit is about 9.5 pixels wide, a comma 4.
             let (mut x, mut lines) = (0., 1);
             for (i, n) in icons.iter_mut().zip(t.iter().step_by(2)) {
                 let w = i.size as f32 + 8. + n.chars().map(|c| if c == ',' { 4. } else { 9.5 }).sum::<f32>();
-                if x > 0. && x + 14. + w > LISTED { i.places |= 1; lines += 1; x = w } else { x += w + if x > 0. { 14. } else { 0. } }
+                if x > 0. && x + 14. + w > LISTED {
+                    i.places |= 1;
+                    lines += 1;
+                    x = w
+                } else {
+                    x += w + if x > 0. { 14. } else { 0. }
+                }
             }
             let w = self.texts.put_in(id, several(&t));
             self.say(w);
             let new = t.iter().flat_map(|t| t.bytes()).fold(1u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)).max(1);
             self.put(id, &icons, Some(id), 16 + lines * 20 + (lines - 1) * 14, new);
-        } else { self.set(id, &[], None, 0) }
+        } else {
+            self.set(id, &[], None, 0)
+        }
         self.lists.insert(guild, n);
     }
     /// SortFriendRequests: when somebody's friend request was sent, or that there's none anymore. Whether its row shows that now.
@@ -4810,88 +5847,185 @@ impl Table {
         // Bits that no id has.
         let id = user | 3 << 62;
         let (known, Some(n)) = (self.rows.contains_key(&id), self.dates) else { return false };
-        let Some(since) = since.filter(|_| user != 0) else { self.set(id, &[], None, 0); return false };
+        let Some(since) = since.filter(|_| user != 0) else {
+            self.set(id, &[], None, 0);
+            return false;
+        };
         // The table is for others, too.
-        if !known && n >= 512 { return false }
+        if !known && n >= 512 {
+            return false;
+        }
         let w = self.texts.put_in(id, several(&[crate::server::day(since), crate::server::moment(since, "F").unwrap_or_default()]));
         self.say(w);
         self.set(id, &[], Some(id), since as u32);
         let shown = self.rows.contains_key(&id) && self.texts.all.contains_key(&id);
-        if shown && !known { self.dates = Some(n + 1) }
+        if shown && !known {
+            self.dates = Some(n + 1)
+        }
         shown
     }
     /// One in this process with a place for dates.
     #[cfg(test)]
-    pub fn dated(at: usize) -> Self { Self::new(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() }, if at != 0 { at } else { vec![0u8; LEN].leak().as_ptr() as usize }, &Cave { values: vec![(0x1000, 0)], ..Default::default() }) }
+    pub fn dated(at: usize) -> Self {
+        Self::new(
+            unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() },
+            if at != 0 { at } else { vec![0u8; LEN].leak().as_ptr() as usize },
+            &Cave { values: vec![(0x1000, 0)], ..Default::default() },
+        )
+    }
     /// One in this process that can mark channels, and whether a click on one opens it instead of joining.
     #[cfg(test)]
-    pub fn locks(at: usize) -> Self { Self::new(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() }, at, &Cave { numbers: [("Lock".to_string(), 1u16)].into(), ..Default::default() }) }
+    pub fn locks(at: usize) -> Self {
+        Self::new(
+            unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() },
+            at,
+            &Cave { numbers: [("Lock".to_string(), 1u16)].into(), ..Default::default() },
+        )
+    }
     #[cfg(test)]
-    pub fn opens(&self, id: u64) -> bool { self.rows.get(&id).is_some_and(|r| unsafe { std::slice::from_raw_parts((self.at + r * ROW) as *const u8, ROW) }[8..112].chunks(8).any(|c| c[0] != 0 && c[4] == CLOSED as u8)) }
+    pub fn opens(&self, id: u64) -> bool {
+        self.rows.get(&id).is_some_and(|r| {
+            let row = unsafe { std::slice::from_raw_parts((self.at + r * ROW) as *const u8, ROW) };
+            row[8..112].chunks(8).any(|c| c[0] != 0 && c[4] == CLOSED as u8)
+        })
+    }
     /// One in this process that can open conversations.
     #[cfg(test)]
-    pub fn talking() -> Self { Self::new(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() }, vec![0u8; LEN].leak().as_ptr() as usize, &Cave { functions: vec![(0x8b0, 1)], ..Default::default() }) }
+    pub fn talking() -> Self {
+        Self::new(
+            unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() },
+            vec![0u8; LEN].leak().as_ptr() as usize,
+            &Cave { functions: vec![(0x8b0, 1)], ..Default::default() },
+        )
+    }
     /// The server whose tooltip was drawn since this was asked last.
     pub fn pointed(&self) -> Option<u64> {
         let (at, mut id) = (self.base + CODE + 0xff0, 0u64);
-        unsafe { windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(self.process, at as _, &mut id as *mut _ as _, 8, std::ptr::null_mut()); }
-        if id != 0 { self.write(at, &[0; 8]) }
+        unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(self.process, at as _, &mut id as *mut _ as _, 8, std::ptr::null_mut());
+        }
+        if id != 0 {
+            self.write(at, &[0; 8])
+        }
         (id != 0).then_some(id)
     }
     /// The channel whose header was made last, or 1 for the list of friends.
     pub fn open(&self) -> Option<u64> {
         let mut id = 0u64;
-        unsafe { windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(self.process, (self.base + CODE + 0x900) as _, &mut id as *mut _ as _, 8, std::ptr::null_mut()); }
+        unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
+                self.process,
+                (self.base + CODE + 0x900) as _,
+                &mut id as *mut _ as _,
+                8,
+                std::ptr::null_mut(),
+            );
+        }
         (id != 0).then_some(id)
     }
     /// Whether that's in the favorites.
     pub fn favorites(&self) -> bool {
         let mut is = 0u8;
-        unsafe { windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(self.process, (self.base + CODE + 0x8a8) as _, &mut is as *mut _ as _, 1, std::ptr::null_mut()); }
+        unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
+                self.process,
+                (self.base + CODE + 0x8a8) as _,
+                &mut is as *mut _ as _,
+                1,
+                std::ptr::null_mut(),
+            );
+        }
         is == 1
     }
     /// Notes which plugins want icons; whether that changed.
-    pub fn show(&mut self, plugins: &[bool]) -> bool { let new = self.plugins != plugins; if new { self.plugins = plugins.into() } new }
+    pub fn show(&mut self, plugins: &[bool]) -> bool {
+        let new = self.plugins != plugins;
+        if new {
+            self.plugins = plugins.into()
+        }
+        new
+    }
     /// CallTimer: since when you're in a voice channel, if that's to be shown. Whether there's a place for it.
-    pub fn joined(&self, since: Option<u64>) { if self.panel { self.write(self.base + CODE + 0xdc8, &since.unwrap_or(0).to_le_bytes()) } }
+    pub fn joined(&self, since: Option<u64>) {
+        if self.panel {
+            self.write(self.base + CODE + 0xdc8, &since.unwrap_or(0).to_le_bytes())
+        }
+    }
     /// UserVoiceShow: the voice channel, or call in a direct message, that's joined instead of opened when Discord is told to go there. Whether it can be.
     pub fn join(&self, channel: u64, call: bool) -> bool {
         let can = if call { self.calls } else { self.joins };
-        if can { self.write(self.base + CODE + 0xfe0, &(channel | (call as u64) << 63).to_le_bytes()) }
+        if can {
+            self.write(self.base + CODE + 0xfe0, &(channel | (call as u64) << 63).to_le_bytes())
+        }
         can
     }
     /// Whose profile is opened when Discord is told to go anywhere. Whether it can be.
-    pub fn profile(&self, user: u64) -> bool { if self.profiles { self.write(self.base + CODE + 0x890, &[0; 4]); self.write(self.base + CODE + 0xff8, &user.to_le_bytes()) } self.profiles }
+    pub fn profile(&self, user: u64) -> bool {
+        if self.profiles {
+            self.write(self.base + CODE + 0x890, &[0; 4]);
+            self.write(self.base + CODE + 0xff8, &user.to_le_bytes())
+        }
+        self.profiles
+    }
     /// The same for the small one, to the right of something: where that is in Discord's window (x, y, width, height).
     pub fn popout(&self, user: u64, guild: u64, by: [f32; 4]) -> bool {
         if self.popouts {
-            self.write(self.base + CODE + 0x888, &guild.to_le_bytes().into_iter().chain(1u32.to_le_bytes()).chain(by.into_iter().flat_map(f32::to_le_bytes)).collect::<Vec<_>>());
+            self.write(
+                self.base + CODE + 0x888,
+                &guild.to_le_bytes().into_iter().chain(1u32.to_le_bytes()).chain(by.into_iter().flat_map(f32::to_le_bytes)).collect::<Vec<_>>(),
+            );
             self.write(self.base + CODE + 0xff8, &user.to_le_bytes());
         }
         self.popouts
     }
     /// The same for the messages with somebody, whether there are any yet or not.
-    pub fn message(&self, user: u64) -> bool { if self.messages { self.write(self.base + CODE + 0x890, &2u32.to_le_bytes()); self.write(self.base + CODE + 0xff8, &user.to_le_bytes()) } self.messages }
-    pub fn messages(&self) -> bool { self.messages }
+    pub fn message(&self, user: u64) -> bool {
+        if self.messages {
+            self.write(self.base + CODE + 0x890, &2u32.to_le_bytes());
+            self.write(self.base + CODE + 0xff8, &user.to_le_bytes())
+        }
+        self.messages
+    }
+    pub fn messages(&self) -> bool {
+        self.messages
+    }
     /// None of them any more, if Discord never went there.
     pub fn stay(&self, id: u64) {
         for (on, o) in [(self.joins, 0xfe0), (self.profiles || self.messages, 0xff8)] {
             let (at, mut now) = (self.base + CODE + o, 0u64);
-            unsafe { windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(self.process, at as _, &mut now as *mut _ as _, 8, std::ptr::null_mut()); }
-            if on && now & !(1 << 63) == id { self.write(at, &[0; 8]) }
+            unsafe {
+                windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(self.process, at as _, &mut now as *mut _ as _, 8, std::ptr::null_mut());
+            }
+            if on && now & !(1 << 63) == id {
+                self.write(at, &[0; 8])
+            }
         }
     }
     /// WhoReacted: what makes the avatars in reactions open profiles, or 0.
-    pub fn reactors(&self) -> u64 { if self.covers && self.profiles { (self.base + addr(&raw const cute_cave_reactors) - addr(&raw const cute_cave)) as u64 } else { 0 } }
+    pub fn reactors(&self) -> u64 {
+        if self.covers && self.profiles {
+            (self.base + addr(&raw const cute_cave_reactors) - addr(&raw const cute_cave)) as u64
+        } else {
+            0
+        }
+    }
     /// ViewIcons: whether pictures on profiles can be clicked.
-    pub fn clickable(&self, on: bool) { self.write(self.base + CODE + 0xdc0, &[on as u8]) }
+    pub fn clickable(&self, on: bool) {
+        self.write(self.base + CODE + 0xdc0, &[on as u8])
+    }
     /// Whether times have letters.
-    pub fn letters(&self, on: bool) { self.write(self.base + CODE + 0xaf8, &[on as u8]) }
+    pub fn letters(&self, on: bool) {
+        self.write(self.base + CODE + 0xaf8, &[on as u8])
+    }
     /// The icons of somebody or a channel; those of the voice channel somebody is in say what's about that. And when they came there, or 0.
-    pub fn set(&mut self, id: u64, icons: &[Icon], about: Option<u64>, since: u32) { self.put(id, icons, about, since, 0) }
+    pub fn set(&mut self, id: u64, icons: &[Icon], about: Option<u64>, since: u32) {
+        self.put(id, icons, about, since, 0)
+    }
     /// The same with a number that's another one when what it says is.
     fn put(&mut self, id: u64, icons: &[Icon], about: Option<u64>, since: u32, new: u32) {
-        if id == 0 || icons.is_empty() && since == 0 && !self.rows.contains_key(&id) { return }
+        if id == 0 || icons.is_empty() && since == 0 && !self.rows.contains_key(&id) {
+            return;
+        }
         let Some(r) = self.row(id) else { return };
         let mut b = [0u8; ROW];
         for (i, (n, x)) in icons.iter().filter_map(|x| Some((*self.numbers.get(x.name)?, x))).take(13).enumerate() {
@@ -4911,7 +6045,8 @@ mod tests {
     // `cave_test_call` calls a function with eight arguments and tells whether it kept what it has to keep.
     // The others stand in for Discord's: they note who was called with what, check the stack, and leave rubbish in
     // everything a function may change. `cave_test_row` makes a line on the way, like Discord's rows.
-    core::arch::global_asm!(r#"
+    core::arch::global_asm!(
+        r#"
     cave_test_call:
         .irp r, rbx, rbp, rsi, rdi, r12, r13, r14, r15
         push \r
@@ -5087,14 +6222,37 @@ mod tests {
     .p2align 4
     cave_test_heap: .skip 0x4000
     .text
-    "#);
+    "#
+    );
     extern "C" {
         fn cave_test_call(f: usize, args: *const u64, out: *mut u64) -> u32;
-        fn cave_test_row(); fn cave_test_1(); fn cave_test_2(); fn cave_test_3(); fn cave_test_4(); fn cave_test_5(); fn cave_test_6(); fn cave_test_7(); fn cave_test_8(); fn cave_test_9(); fn cave_test_room(); fn cave_test_seconds(); fn cave_test_more(); fn cave_test_picture(); fn cave_test_stack(); fn cave_test_popout();
-        static mut cave_test_bytes: [u64; 32]; static mut cave_test_kept: [u64; 19]; static mut cave_test_log: *mut u64; static mut cave_test_line: usize;
+        fn cave_test_row();
+        fn cave_test_1();
+        fn cave_test_2();
+        fn cave_test_3();
+        fn cave_test_4();
+        fn cave_test_5();
+        fn cave_test_6();
+        fn cave_test_7();
+        fn cave_test_8();
+        fn cave_test_9();
+        fn cave_test_room();
+        fn cave_test_seconds();
+        fn cave_test_more();
+        fn cave_test_picture();
+        fn cave_test_stack();
+        fn cave_test_popout();
+        static mut cave_test_bytes: [u64; 32];
+        static mut cave_test_kept: [u64; 19];
+        static mut cave_test_log: *mut u64;
+        static mut cave_test_line: usize;
     }
     /// Our code in this process, with stand-ins for Discord's functions.
-    struct Here { at: usize, entries: Vec<usize>, log: Vec<u64> }
+    struct Here {
+        at: usize,
+        entries: Vec<usize>,
+        log: Vec<u64>,
+    }
     /// What the stand-ins store is kept in one place.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     impl Here {
@@ -5102,41 +6260,75 @@ mod tests {
             use windows_sys::Win32::System::{Memory::*, Threading::GetCurrentProcess};
             unsafe {
                 let at = crate::launch::near(GetCurrentProcess(), code().as_ptr() as usize & !0xffff, LEN + 0x1000).unwrap() as usize;
-                let c = Cave { functions: functions.iter().map(|f| (f.0, f.1 as usize)).collect(), values: values.into(), calls: calls.iter().enumerate().map(|(i, c)| Call { at: at + LEN + i * 5, old: vec![0; 5], to: c.1 as usize, with: c.0, place: c.2 }).collect(), ..Default::default() };
+                let c = Cave {
+                    functions: functions.iter().map(|f| (f.0, f.1 as usize)).collect(),
+                    values: values.into(),
+                    calls: calls
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| Call { at: at + LEN + i * 5, old: vec![0; 5], to: c.1 as usize, with: c.0, place: c.2 })
+                        .collect(),
+                    ..Default::default()
+                };
                 let (b, p) = c.place(0, at).unwrap();
                 std::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, b.len());
                 assert!(VirtualProtect(at as _, CODE, PAGE_EXECUTE_READ, &mut 0) != 0);
-                Self { at, entries: p.iter().map(|p| (p.rva + 5).wrapping_add_signed(i32::from_le_bytes(p.new[1..5].try_into().unwrap()) as isize)).collect(), log: vec![0; 256 * 8] }
+                Self {
+                    at,
+                    entries: p.iter().map(|p| (p.rva + 5).wrapping_add_signed(i32::from_le_bytes(p.new[1..5].try_into().unwrap()) as isize)).collect(),
+                    log: vec![0; 256 * 8],
+                }
             }
         }
-        fn put(&self, o: usize, v: &[u64]) { unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), (self.at + CODE + o) as *mut u64, v.len()) } }
-        fn read(&self, o: usize) -> u64 { unsafe { *((self.at + CODE + o) as *const u64) } }
+        fn put(&self, o: usize, v: &[u64]) {
+            unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), (self.at + CODE + o) as *mut u64, v.len()) }
+        }
+        fn read(&self, o: usize) -> u64 {
+            unsafe { *((self.at + CODE + o) as *const u64) }
+        }
         /// The icons of an id, as cutecord writes them.
         fn icons(&self, id: u64, icons: &[(u16, u8, u8, u32)]) {
-            let v: Vec<u64> = std::iter::once(id).chain(icons.iter().map(|i| i.0 as u64 | (i.1 as u64) << 16 | (i.2 as u64) << 24 | (i.3 as u64) << 32)).chain([0]).collect();
+            let v: Vec<u64> =
+                std::iter::once(id).chain(icons.iter().map(|i| i.0 as u64 | (i.1 as u64) << 16 | (i.2 as u64) << 24 | (i.3 as u64) << 32)).chain([0]).collect();
             self.put(TABLE - CODE + (id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize * ROW, &v);
         }
         /// `run` can't set rbx and rbp: another entry that does, to the same, around one of ours.
         fn with_rbx(&mut self, entry: usize, v: u64) {
-            let mut b = vec![0x53, 0x55, 0x48, 0xbb]; b.extend(v.to_le_bytes()); // push rbx; push rbp; mov rbx, v
-            b.extend([0x48, 0x89, 0xdd, 0x48, 0x83, 0xec, 0x28, 0x48, 0xb8]); b.extend((entry as u64).to_le_bytes()); // mov rbp, rbx; sub rsp, 40; mov rax, entry
+            let mut b = vec![0x53, 0x55, 0x48, 0xbb];
+            b.extend(v.to_le_bytes()); // push rbx; push rbp; mov rbx, v
+            b.extend([0x48, 0x89, 0xdd, 0x48, 0x83, 0xec, 0x28, 0x48, 0xb8]);
+            b.extend((entry as u64).to_le_bytes()); // mov rbp, rbx; sub rsp, 40; mov rax, entry
             b.extend([0xff, 0xd0, 0x48, 0x83, 0xc4, 0x28, 0x5d, 0x5b, 0xc3]); // call rax; add rsp, 40; pop rbp; pop rbx; ret
             use windows_sys::Win32::System::Memory::*;
-            unsafe { let m = VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8; std::ptr::copy_nonoverlapping(b.as_ptr(), m, b.len()); self.entries.push(m as usize) }
+            unsafe {
+                let m = VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
+                std::ptr::copy_nonoverlapping(b.as_ptr(), m, b.len());
+                self.entries.push(m as usize)
+            }
         }
         /// The same for rsi.
         fn with_rsi(&mut self, entry: usize, v: u64) {
             let n = self.entries.len();
             self.with_rbx(entry, v);
             // push rsi; push rbp; mov rsi, v; mov rbp, rsi; ..; pop rbp; pop rsi; ret
-            unsafe { let m = self.entries[n] as *mut u8; for (o, x) in [(0, 0x56), (3, 0xbe), (14, 0xf5), (36, 0x5e)] { *m.add(o) = x } }
+            unsafe {
+                let m = self.entries[n] as *mut u8;
+                for (o, x) in [(0, 0x56), (3, 0xbe), (14, 0xf5), (36, 0x5e)] {
+                    *m.add(o) = x
+                }
+            }
         }
         /// The same for rdi.
         fn with_rdi(&mut self, entry: usize, v: u64) {
             let n = self.entries.len();
             self.with_rbx(entry, v);
             // push rdi; push rbp; mov rdi, v; mov rbp, rdi; ..; pop rbp; pop rdi; ret
-            unsafe { let m = self.entries[n] as *mut u8; for (o, x) in [(0, 0x57), (3, 0xbf), (14, 0xfd), (36, 0x5f)] { *m.add(o) = x } }
+            unsafe {
+                let m = self.entries[n] as *mut u8;
+                for (o, x) in [(0, 0x57), (3, 0xbf), (14, 0xfd), (36, 0x5f)] {
+                    *m.add(o) = x
+                }
+            }
         }
         /// Runs one entry; what it returned, and what was called.
         fn run(&mut self, entry: usize, args: [u64; 8]) -> (u64, Vec<[u64; 8]>) {
@@ -5157,7 +6349,11 @@ mod tests {
         let (id, other) = (600_000_000_000_000_002, 77);
         let mut channel = [0u64; 0x24];
         channel[0xd8 / 8] = id;
-        let mut h = Here::new(&[(0, cave_test_3), (SPACING, cave_test_4), (DOTS, cave_test_5), (0x918, cave_test_6)], &[(0xd8, 0xd8), (0xe0, 0xfe), (0xe8, 0x104), (0x1100, 0x100)], &[(With::TextRow, cave_test_row, 0), (With::TextLine, cave_test_2, 0)]);
+        let mut h = Here::new(
+            &[(0, cave_test_3), (SPACING, cave_test_4), (DOTS, cave_test_5), (0x918, cave_test_6)],
+            &[(0xd8, 0xd8), (0xe0, 0xfe), (0xe8, 0x104), (0x1100, 0x100)],
+            &[(With::TextRow, cave_test_row, 0), (With::TextLine, cave_test_2, 0)],
+        );
         unsafe { cave_test_line = h.entries[1] }
         let a = [channel.as_ptr() as u64, 2, 3, 4, 5, 6, 7, 8];
         let who = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).collect::<Vec<_>>();
@@ -5194,12 +6390,14 @@ mod tests {
     /// rdx the third. Returns rdx, and checks that nothing else changed.
     fn with_registers(entry: usize, rbp: *const u64, r12: *const u64, rdx: u64) -> u64 {
         let (out, same): (u64, u64);
-        unsafe { std::arch::asm!("push rbp", "push r12", "push rbx", "mov rbp, rsi", "mov rbx, rsp", "and rsp, -16", "mov r12, rdi",
+        unsafe {
+            std::arch::asm!("push rbp", "push r12", "push rbx", "mov rbp, rsi", "mov rbx, rsp", "and rsp, -16", "mov r12, rdi",
             "mov rcx, 1", "mov r8, 2", "mov r9, 3", "mov r10, 4", "mov r11, 5", "mov rsi, 6", "mov rdi, 7", "call rax",
             "sub rcx, 1", "sub r8, 2", "sub r9, 3", "sub r10, 4", "sub r11, 5", "sub rsi, 6", "sub rdi, 7",
             "or rcx, r8", "or rcx, r9", "or rcx, r10", "or rcx, r11", "or rcx, rsi", "or rcx, rdi",
             "mov rsp, rbx", "pop rbx", "pop r12", "pop rbp",
-            inout("rax") entry => _, inout("rsi") rbp => _, inout("rdi") r12 => _, inout("rdx") rdx => out, out("rcx") same, out("r8") _, out("r9") _, out("r10") _, out("r11") _) }
+            inout("rax") entry => _, inout("rsi") rbp => _, inout("rdi") r12 => _, inout("rdx") rdx => out, out("rcx") same, out("r8") _, out("r9") _, out("r10") _, out("r11") _)
+        }
         assert_eq!(same, 0, "registers changed");
         out
     }
@@ -5213,15 +6411,33 @@ mod tests {
         let mut message = [0u64; 16];
         message[8] = author.as_ptr() as u64;
         let line = [0, 0, 0, message.as_ptr() as u64, 0];
-        let mut h = Here::new(&[(0x48, cave_test_1), (0x50, cave_test_2), (0x58, cave_test_3), (0x60, cave_test_4), (0x68, cave_test_5), (0x70, cave_test_6), (0x78, cave_test_7), (0xf0, cave_test_8)],
-            &[(0x930, 0x18), (0x938, 0x40), (0x940, 8), (0x948, 0x20), (0x950, 0x40)], &[(With::Reason, cave_test_9, 0), (With::Message, cave_test_9, 0)]);
-        let reason = |h: &Here, own: u64, before: u64| { let mut frame = line; frame[4] = own; with_registers(h.entries[0], frame.as_ptr(), message.as_ptr(), before) };
+        let mut h = Here::new(
+            &[
+                (0x48, cave_test_1),
+                (0x50, cave_test_2),
+                (0x58, cave_test_3),
+                (0x60, cave_test_4),
+                (0x68, cave_test_5),
+                (0x70, cave_test_6),
+                (0x78, cave_test_7),
+                (0xf0, cave_test_8),
+            ],
+            &[(0x930, 0x18), (0x938, 0x40), (0x940, 8), (0x948, 0x20), (0x950, 0x40)],
+            &[(With::Reason, cave_test_9, 0), (With::Message, cave_test_9, 0)],
+        );
+        let reason = |h: &Here, own: u64, before: u64| {
+            let mut frame = line;
+            frame[4] = own;
+            with_registers(h.entries[0], frame.as_ptr(), message.as_ptr(), before)
+        };
         let entry = h.entries[1];
         h.with_rbx(entry, line.as_ptr() as u64);
         let a = [0x1111, 0x2222, 0x3333, 0, 0, 0, 0, 0];
         // Nobody we know, or somebody with icons only elsewhere: as without us.
         for icons in [None, Some(MEMBERS | END)] {
-            if let Some(p) = icons { h.icons(id, &[(290, p, 20, 0)]) }
+            if let Some(p) = icons {
+                h.icons(id, &[(290, p, 20, 0)])
+            }
             assert_eq!((reason(&h, 0, 0x500), reason(&h, 1, 0x500), reason(&h, 0, 0x501)), (0x500, 0x501, 0x501));
             let (r, l) = h.run(2, a);
             assert!(r == 9 << 12 && l.len() == 1 && l[0][..4] == [9, 0x1111, 0x2222, 0x3333]);
@@ -5243,12 +6459,27 @@ mod tests {
         let id = 600_000_000_000_000_005;
         let mut from = [1u64, id];
         let frame = [0, 0, from.as_ptr() as u64];
-        let mut h = Here::new(&[(0x48, cave_test_1), (0x50, cave_test_2), (0x58, cave_test_3), (0x60, cave_test_4), (0x68, cave_test_5), (0x70, cave_test_6), (0x78, cave_test_7), (0xf0, cave_test_8)],
-            &[(0x958, 0x10)], &[(With::Dm, cave_test_9, 0)]);
+        let mut h = Here::new(
+            &[
+                (0x48, cave_test_1),
+                (0x50, cave_test_2),
+                (0x58, cave_test_3),
+                (0x60, cave_test_4),
+                (0x68, cave_test_5),
+                (0x70, cave_test_6),
+                (0x78, cave_test_7),
+                (0xf0, cave_test_8),
+            ],
+            &[(0x958, 0x10)],
+            &[(With::Dm, cave_test_9, 0)],
+        );
         let entry = h.entries[0];
         h.with_rbx(entry, frame.as_ptr() as u64);
         let a = [0x1111, 0x2222, 0x3333, 0, 0, 0, 0, 0];
-        let alone = |h: &mut Here| { let (r, l) = h.run(1, a); r == 9 << 12 && l.len() == 1 && l[0][..4] == [9, 0x1111, 0x2222, 0x3333] };
+        let alone = |h: &mut Here| {
+            let (r, l) = h.run(1, a);
+            r == 9 << 12 && l.len() == 1 && l[0][..4] == [9, 0x1111, 0x2222, 0x3333]
+        };
         assert!(alone(&mut h));
         h.icons(id, &[(290, MESSAGES, 20, 0)]);
         assert!(alone(&mut h));
@@ -5266,13 +6497,26 @@ mod tests {
         let _one = ONE.lock().unwrap();
         let id = 600_000_000_000_000_006;
         let from = [0u64, id];
-        let mut h = Here::new(&[(0, cave_test_1), (SPACING, cave_test_2), (0x960, cave_test_3), (0x968, cave_test_4), (0x970, cave_test_5), (0x978, cave_test_6), (0x980, cave_test_7)],
-            &[(0x988, 8)], &[(With::Profile, cave_test_9, 0)]);
+        let mut h = Here::new(
+            &[
+                (0, cave_test_1),
+                (SPACING, cave_test_2),
+                (0x960, cave_test_3),
+                (0x968, cave_test_4),
+                (0x970, cave_test_5),
+                (0x978, cave_test_6),
+                (0x980, cave_test_7),
+            ],
+            &[(0x988, 8)],
+            &[(With::Profile, cave_test_9, 0)],
+        );
         let entry = h.entries[0];
         h.with_rsi(entry, from.as_ptr() as u64);
         let a = [0x1111, 0x2222, 0, 0, 0, 0, 0, 0];
         for icons in [None, Some(DMS | MEMBERS)] {
-            if let Some(p) = icons { h.icons(id, &[(290, p, 20, 0)]) }
+            if let Some(p) = icons {
+                h.icons(id, &[(290, p, 20, 0)])
+            }
             let (r, l) = h.run(1, a);
             assert!(r == 9 << 12 && l.len() == 1 && l[0][..3] == [9, 0x1111, 0x2222]);
         }
@@ -5280,7 +6524,13 @@ mod tests {
         let (r, l) = h.run(1, a);
         assert_eq!(l.iter().map(|c| c[0]).collect::<Vec<_>>(), [2, 3, 4, 5, 6, 7, 9, 2, 1, 9]);
         // Each gets what the one before returned; the name goes into our line, and that where the name would have been.
-        assert!((2..6).all(|i| l[i][1] == l[i - 1][0] << 12) && l[6][1..3] == [7 << 12, 0x2222] && l[8][1] == (9 << 12) + 0x10 && l[9][1..3] == [0x1111, 9 << 12] && r == 9 << 12);
+        assert!(
+            (2..6).all(|i| l[i][1] == l[i - 1][0] << 12)
+                && l[6][1..3] == [7 << 12, 0x2222]
+                && l[8][1] == (9 << 12) + 0x10
+                && l[9][1..3] == [0x1111, 9 << 12]
+                && r == 9 << 12
+        );
         assert!(l[0][1] as u8 == 6 && l[7][1] as u8 == 16);
     }
 
@@ -5290,12 +6540,26 @@ mod tests {
         let id = 600_000_000_000_000_013;
         let from = [0u64, 0, id];
         // 5 makes the line, 7 puts the username's box into it, 3 is what makes that box, 4 what puts a name into its line.
-        let mut h = Here::new(&[(0, cave_test_1), (SPACING, cave_test_6), (0x918, cave_test_7), (0x960, cave_test_6), (0x968, cave_test_6), (0x970, cave_test_6), (0x978, cave_test_6), (0x980, cave_test_5)],
-            &[(0xd40, 16)], &[(With::Account, cave_test_3, 0), (With::Embed, cave_test_4, 0)]);
+        let mut h = Here::new(
+            &[
+                (0, cave_test_1),
+                (SPACING, cave_test_6),
+                (0x918, cave_test_7),
+                (0x960, cave_test_6),
+                (0x968, cave_test_6),
+                (0x970, cave_test_6),
+                (0x978, cave_test_6),
+                (0x980, cave_test_5),
+            ],
+            &[(0xd40, 16)],
+            &[(With::Account, cave_test_3, 0), (With::Embed, cave_test_4, 0)],
+        );
         let entry = h.entries[1];
         h.with_rbx(entry, from.as_ptr() as u64);
         for (places, n) in [(BADGES, 2), (MESSAGES | PROFILE, 0)] {
-            for who in [OWN, id] { h.icons(who, &[(290, places, 20, 0x45a366ff), (291, places, 17, 0xda3e44ff), (292, MEMBERS, 16, 0)]) }
+            for who in [OWN, id] {
+                h.icons(who, &[(290, places, 20, 0x45a366ff), (291, places, 17, 0xda3e44ff), (292, MEMBERS, 16, 0)])
+            }
             let got = |l: &[[u64; 8]]| l.iter().filter(|c| c[0] == 1).map(|c| c[1]).collect::<Vec<_>>();
             let (r, l) = h.run(0, [0x1111, 0x2222, 0, 0, 0, 0, 0, 0]);
             assert_eq!(l[0][..3], [3, 0x1111, 0x2222]);
@@ -5313,9 +6577,24 @@ mod tests {
         let id = 600_000_000_000_000_014;
         let from = [0u64, 0, id];
         // 5 makes the line, 7 puts the name's box into it, 3 is what makes that box, 4 what puts something into the list.
-        let mut h = Here::new(&[(0, cave_test_1), (SPACING, cave_test_6), (0x918, cave_test_7), (0x960, cave_test_6), (0x968, cave_test_6), (0x970, cave_test_6), (0x978, cave_test_6), (0x980, cave_test_5)],
-            &[(0xe88, 16)], &[(With::SmallName, cave_test_3, 0), (With::SmallBadges, cave_test_4, 0)]);
-        for i in 0..2 { let entry = h.entries[i]; h.with_rdi(entry, from.as_ptr() as u64) }
+        let mut h = Here::new(
+            &[
+                (0, cave_test_1),
+                (SPACING, cave_test_6),
+                (0x918, cave_test_7),
+                (0x960, cave_test_6),
+                (0x968, cave_test_6),
+                (0x970, cave_test_6),
+                (0x978, cave_test_6),
+                (0x980, cave_test_5),
+            ],
+            &[(0xe88, 16)],
+            &[(With::SmallName, cave_test_3, 0), (With::SmallBadges, cave_test_4, 0)],
+        );
+        for i in 0..2 {
+            let entry = h.entries[i];
+            h.with_rdi(entry, from.as_ptr() as u64)
+        }
         for (places, name, badges) in [(MESSAGES, 0, 0), (PROFILE, 2, 0), (BADGES, 0, 2), (PROFILE | BADGES, 2, 2)] {
             h.icons(id, &[(290, places, 20, 0x45a366ff), (291, places, 17, 0xda3e44ff), (292, MEMBERS, 16, 0)]);
             let of = |l: &[[u64; 8]], n: u64| l.iter().filter(|c| c[0] == n).map(|c| [c[1], c[2]]).collect::<Vec<_>>();
@@ -5338,11 +6617,29 @@ mod tests {
         let id = 600_000_000_000_000_012;
         let from = [0u64, id];
         // 5 makes the box, 2 makes room, 3 is what makes the list, 4 what joins two.
-        let mut h = Here::new(&[(0, cave_test_1), (SPACING, cave_test_6), (0xf8, cave_test_2), (0x960, cave_test_6), (0x968, cave_test_6), (0x970, cave_test_6), (0x978, cave_test_6), (0x980, cave_test_5)],
-            &[(0x988, 8)], &[(With::Tagged, cave_test_3, 0), (With::Badges, cave_test_4, 0)]);
+        let mut h = Here::new(
+            &[
+                (0, cave_test_1),
+                (SPACING, cave_test_6),
+                (0xf8, cave_test_2),
+                (0x960, cave_test_6),
+                (0x968, cave_test_6),
+                (0x970, cave_test_6),
+                (0x978, cave_test_6),
+                (0x980, cave_test_5),
+            ],
+            &[(0x988, 8)],
+            &[(With::Tagged, cave_test_3, 0), (With::Badges, cave_test_4, 0)],
+        );
         let entry = h.entries[1];
         h.with_rsi(entry, from.as_ptr() as u64);
-        for (icons, tag, had, want) in [(MESSAGES, 1, vec![7, 8], vec![7, 8]), (BADGES, 1, vec![7, 8], vec![7, 5 << 12, 8]), (BADGES, 0, vec![8], vec![5 << 12, 8]), (BADGES, 1, vec![7], vec![7, 5 << 12]), (BADGES, 0, vec![], vec![5 << 12])] {
+        for (icons, tag, had, want) in [
+            (MESSAGES, 1, vec![7, 8], vec![7, 8]),
+            (BADGES, 1, vec![7, 8], vec![7, 5 << 12, 8]),
+            (BADGES, 0, vec![8], vec![5 << 12, 8]),
+            (BADGES, 1, vec![7], vec![7, 5 << 12]),
+            (BADGES, 0, vec![], vec![5 << 12]),
+        ] {
             for room in [had.len() as u64, 4] {
                 let shown = icons == BADGES;
                 h.icons(id, &[(290, icons, 20, 0x45a366ff), (291, PROFILE, 16, 0)]);
@@ -5368,19 +6665,48 @@ mod tests {
         let _one = ONE.lock().unwrap();
         let (id, own) = (600_000_000_000_000_008, |p: *const u8| addr(p) - addr(&raw const cute_cave));
         // 1 makes a box or a style, 2 an id, 3 a text, 4 a tooltip, 5 a click, 6 a child, 7 adds one, 8 an icon, 9 is Discord's or tells a thread, 10 has memory.
-        let mut f: Vec<(usize, unsafe extern "C" fn())> = vec![(0x48, cave_test_1), (0x50, cave_test_1), (0x60, cave_test_1), (0x70, cave_test_7), (0xf0, cave_test_8), (0x990, cave_test_2), (0x9a8, cave_test_3), (0x998, cave_test_4),
-            (0x9a0, cave_test_5), (0x9b0, cave_test_6), (0x9b8, cave_test_room), (0x9e0, cave_test_room), (0x9d8, cave_test_1), (0xa70, cave_test_1), (0xa68, cave_test_1)];
-        f.extend([(0x960, cave_test_1 as unsafe extern "C" fn()), (0x968, cave_test_1), (0x970, cave_test_1), (0x978, cave_test_1), (0x980, cave_test_1), (0, cave_test_7), (0x9d0, cave_test_2)]);
+        let mut f: Vec<(usize, unsafe extern "C" fn())> = vec![
+            (0x48, cave_test_1),
+            (0x50, cave_test_1),
+            (0x60, cave_test_1),
+            (0x70, cave_test_7),
+            (0xf0, cave_test_8),
+            (0x990, cave_test_2),
+            (0x9a8, cave_test_3),
+            (0x998, cave_test_4),
+            (0x9a0, cave_test_5),
+            (0x9b0, cave_test_6),
+            (0x9b8, cave_test_room),
+            (0x9e0, cave_test_room),
+            (0x9d8, cave_test_1),
+            (0xa70, cave_test_1),
+            (0xa68, cave_test_1),
+        ];
+        f.extend([
+            (0x960, cave_test_1 as unsafe extern "C" fn()),
+            (0x968, cave_test_1),
+            (0x970, cave_test_1),
+            (0x978, cave_test_1),
+            (0x980, cave_test_1),
+            (0, cave_test_7),
+            (0x9d0, cave_test_2),
+        ]);
         let from = [0u64, id];
         let mut h = Here::new(&f, &[(0x988, 8), (0x9c0, 0x48), (0x9c8, 0x10)], &[(With::Profile, cave_test_9, 0)]);
         let entry = h.entries[0];
         h.with_rsi(entry, from.as_ptr() as u64);
-        for p in [&raw const cute_cave_draw, &raw const cute_cave_click, &raw const cute_cave_gone] { h.entries.push(h.at + own(p)) }
+        for p in [&raw const cute_cave_draw, &raw const cute_cave_click, &raw const cute_cave_gone] {
+            h.entries.push(h.at + own(p))
+        }
         // The texts: "Mobile" for a platform, and what the row says.
         let mut t = Texts::default();
         let mut w = t.start();
         w.extend(t.put_in(77, several(&["In Voice Chat".into(), "and more".into()])));
-        let say = |h: &Here, w: Vec<(usize, Vec<u8>)>| for (at, b) in w { unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), (h.at + SLOTS + at) as *mut u8, b.len()) } };
+        let say = |h: &Here, w: Vec<(usize, Vec<u8>)>| {
+            for (at, b) in w {
+                unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), (h.at + SLOTS + at) as *mut u8, b.len()) }
+            }
+        };
         say(&h, w);
         let who = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).collect::<Vec<_>>();
         let said = |c: &[u64; 8]| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() };
@@ -5397,10 +6723,28 @@ mod tests {
             let notes = notes[2..6].to_vec();
             let mut out = [u64::MAX; 5];
             let (r, l) = h.run(2, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0, 0, 0, 0, 0]);
-            assert_eq!(who(&l), if does == 3 { vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 6] } else if does == 6 { vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 10, 6] } else { vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 10, 1, 10, 5, 6] });
-            assert!(r == out.as_ptr() as u64 && unsafe { std::ptr::read_volatile(&out[4]) } as u8 == 0 && said(&l[6]) == text && l[7][5] >> 32 == 11f32.to_bits() as u64);
-            if does == 6 { assert_eq!(room()[9] as u8, 17) }
-            if does == 7 { assert!(l[11][1..3] == [0x18, 8] && room()[..3] == [1, 1, id] && room()[9] as u8 == 5) }
+            assert_eq!(
+                who(&l),
+                if does == 3 {
+                    vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 6]
+                } else if does == 6 {
+                    vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 10, 6]
+                } else {
+                    vec![1, 8, 1, 1, 7, 2, 3, 4, 1, 10, 1, 10, 5, 6]
+                }
+            );
+            assert!(
+                r == out.as_ptr() as u64
+                    && unsafe { std::ptr::read_volatile(&out[4]) } as u8 == 0
+                    && said(&l[6]) == text
+                    && l[7][5] >> 32 == 11f32.to_bits() as u64
+            );
+            if does == 6 {
+                assert_eq!(room()[9] as u8, 17)
+            }
+            if does == 7 {
+                assert!(l[11][1..3] == [0x18, 8] && room()[..3] == [1, 1, id] && room()[9] as u8 == 5)
+            }
         }
         // Without a text there's no tooltip.
         say(&h, t.put_in(77, vec![]));
@@ -5425,15 +6769,56 @@ mod tests {
     fn the_tooltip_of_a_voice_channel_shows_who_is_there() {
         let _one = ONE.lock().unwrap();
         // 1 makes a box or a style, 2 an id, 3 a text, 4 a tooltip, 5 a click, 6 a child, 7 adds one, 8 an icon, 10 has memory, 11 a picture, 12 avatars.
-        let f: Vec<(usize, unsafe extern "C" fn())> = vec![(0, cave_test_7), (0x48, cave_test_1), (0x50, cave_test_1), (0x58, cave_test_1), (0x60, cave_test_1), (0x68, cave_test_1), (0x70, cave_test_7), (0x78, cave_test_6), (0xf0, cave_test_8), (0x990, cave_test_2), (0x998, cave_test_4), (0x9a0, cave_test_5), (0x9a8, cave_test_3),
-            (0x9b0, cave_test_6), (0x9b8, cave_test_room), (0x9d8, cave_test_1), (0x9e0, cave_test_more), (0xa70, cave_test_1), (0xaa0, cave_test_3), (0xaa8, cave_test_7), (0xab0, cave_test_1), (0xab8, cave_test_9), (0xac0, cave_test_1), (0xd00, cave_test_stack), (0xd08, cave_test_picture)];
+        let f: Vec<(usize, unsafe extern "C" fn())> = vec![
+            (0, cave_test_7),
+            (0x48, cave_test_1),
+            (0x50, cave_test_1),
+            (0x58, cave_test_1),
+            (0x60, cave_test_1),
+            (0x68, cave_test_1),
+            (0x70, cave_test_7),
+            (0x78, cave_test_6),
+            (0xf0, cave_test_8),
+            (0x990, cave_test_2),
+            (0x998, cave_test_4),
+            (0x9a0, cave_test_5),
+            (0x9a8, cave_test_3),
+            (0x9b0, cave_test_6),
+            (0x9b8, cave_test_room),
+            (0x9d8, cave_test_1),
+            (0x9e0, cave_test_more),
+            (0xa70, cave_test_1),
+            (0xaa0, cave_test_3),
+            (0xaa8, cave_test_7),
+            (0xab0, cave_test_1),
+            (0xab8, cave_test_9),
+            (0xac0, cave_test_1),
+            (0xd00, cave_test_stack),
+            (0xd08, cave_test_picture),
+        ];
         let mut h = Here::new(&f, &[(0x8c8, 0x18), (0x9c0, 0x48)], &[(With::Inside, cave_test_9, 0)]);
-        for p in [&raw const cute_cave_draw, &raw const cute_cave_who] { h.entries.push(h.at + addr(p) - addr(&raw const cute_cave)) }
+        for p in [&raw const cute_cave_draw, &raw const cute_cave_who] {
+            h.entries.push(h.at + addr(p) - addr(&raw const cute_cave))
+        }
         let mut t = Table::new(-1isize as _, h.at, &Cave::default());
         t.numbers.insert("VoiceNormal".into(), 290);
-        let mut r = Room { text: "All of it".into(), title: "In Voice Chat".into(), name: "Zo\u{eb} (S)".into(), channel: String::new(), icon: "", locked: false, avatars: vec!["https://a".into(), "https://bb".into()], more: 0 };
+        let mut r = Room {
+            text: "All of it".into(),
+            title: "In Voice Chat".into(),
+            name: "Zo\u{eb} (S)".into(),
+            channel: String::new(),
+            icon: "",
+            locked: false,
+            avatars: vec!["https://a".into(), "https://bb".into()],
+            more: 0,
+        };
         let what = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).filter(|c| *c != 1).collect::<Vec<_>>();
-        let said = |l: &[[u64; 8]]| l.iter().filter(|c| c[0] == 3).map(|c| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() }).collect::<Vec<_>>();
+        let said = |l: &[[u64; 8]]| {
+            l.iter()
+                .filter(|c| c[0] == 3)
+                .map(|c| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() })
+                .collect::<Vec<_>>()
+        };
         let mut tip = [0u64; 8];
         // Only a text, for a tooltip of anything else.
         let (_, l) = h.run(0, [1, 2, tip.as_mut_ptr() as u64, 4, 0, 0, 0, 0]);
@@ -5468,17 +6853,38 @@ mod tests {
         // The channel as a mention, with and without an icon, and with a theme by itself or in what it's shared in.
         let mut f = f;
         f.extend([(0xde0, cave_test_room as unsafe extern "C" fn()), (0xe00, cave_test_4), (0xe08, cave_test_1), (0xe20, cave_test_room)]);
-        let mut h = Here::new(&f, &[(0x8c8, 0x18), (0x9c0, 0x48), (0xcf0, 0x204), (0xcf8, 0x200), (0xde8, 0x208), (0xdf0, 0x20c), (0xe10, 0xf8), (0xdf8, 0x20), (0xe38, 0xd0), (0xe40, 0x80)], &[(With::Inside, cave_test_9, 0)]);
+        let mut h = Here::new(
+            &f,
+            &[
+                (0x8c8, 0x18),
+                (0x9c0, 0x48),
+                (0xcf0, 0x204),
+                (0xcf8, 0x200),
+                (0xde8, 0x208),
+                (0xdf0, 0x20c),
+                (0xe10, 0xf8),
+                (0xdf8, 0x20),
+                (0xe38, 0xd0),
+                (0xe40, 0x80),
+            ],
+            &[(With::Inside, cave_test_9, 0)],
+        );
         h.entries.push(h.at + addr(&raw const cute_cave_who) - addr(&raw const cute_cave));
         let mut t = Table::new(-1isize as _, h.at, &Cave { values: vec![(0xcf0, 0x204)], ..Default::default() });
-        for (n, i) in [("VoiceNormal", 290), ("Stage", 300)] { t.numbers.insert(n.into(), i); }
+        for (n, i) in [("VoiceNormal", 290), ("Stage", 300)] {
+            t.numbers.insert(n.into(), i);
+        }
         let colours: Vec<u32> = (0..0x100).collect();
         r.more = 0;
         for (icon, kind, before) in [("Stage", 0, 0), ("Stage", 1, 0x70), ("VoiceNormal", 2, 0x10), ("", 0, 0)] {
             (r.channel, r.icon) = ("Zo\u{eb}".into(), icon);
             t.room(77, &r);
             let n = t.texts.all[&77].0 as u64;
-            unsafe { cave_test_bytes = [0; 32]; cave_test_bytes[2] = kind; cave_test_bytes[3] = colours.as_ptr() as u64 - before }
+            unsafe {
+                cave_test_bytes = [0; 32];
+                cave_test_bytes[2] = kind;
+                cave_test_bytes[3] = colours.as_ptr() as u64 - before
+            }
             let mut out = [u64::MAX; 5];
             let (_, l) = h.run(1, [out.as_mut_ptr() as u64, &n as *const _ as u64, 3, 0xa99, 0, 0, 0, 0]);
             let mention = [3, 7, 6, 7, 6, 7, 6, 7, 6, 7, 2, 10, 10, 4, 4, 6, 7, 6, 7];
@@ -5504,28 +6910,54 @@ mod tests {
         let _one = ONE.lock().unwrap();
         let (id, own) = (600_000_000_000_000_010u64, |p: *const u8| addr(p) - addr(&raw const cute_cave));
         // 1 makes a box or a style, 2 an id, 3 a child that draws itself, 5 a click, 6 a child, 7 adds one, 9 is Discord's or tells a thread, 10 has memory.
-        let f: Vec<(usize, unsafe extern "C" fn())> = vec![(0x48, cave_test_1), (0x990, cave_test_2), (0x9a0, cave_test_5), (0x9b0, cave_test_6), (0x9b8, cave_test_room), (0x9e0, cave_test_room), (0x9d8, cave_test_1), (0, cave_test_7), (0x9d0, cave_test_3)];
+        let f: Vec<(usize, unsafe extern "C" fn())> = vec![
+            (0x48, cave_test_1),
+            (0x990, cave_test_2),
+            (0x9a0, cave_test_5),
+            (0x9b0, cave_test_6),
+            (0x9b8, cave_test_room),
+            (0x9e0, cave_test_room),
+            (0x9d8, cave_test_1),
+            (0, cave_test_7),
+            (0x9d0, cave_test_3),
+        ];
         // What a profile is made from: whose, the kind, a banner, whether there's one for the server, and that one's banner.
         let values = [(0xd78, 0), (0xd80, 8), (0xd88, 16), (0xd90, 24), (0xd98, 32), (0x9c0, 0x48), (0xda0, 0x49), (0xda8, 0x50), (0xdb0, 0x58), (0xdb8, 0x60)];
         let mut h = Here::new(&f, &values, &[(With::Picture, cave_test_9, 1), (With::Picture, cave_test_9, 2)]);
         let who = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).collect::<Vec<_>>();
         let room = || unsafe { std::ptr::read_volatile(&raw const cave_test_bytes) };
         let none = u64::MAX;
-        for (on, place, kind, banners, shown) in [(1, 1, 1, [0, 2, none], true), (1, 1, 2, [0, 2, none], true), (1, 1, 0, [0, 2, none], false), (1, 1, 3, [0, 2, none], false), (0, 1, 1, [0, 2, none], false),
-            (1, 2, 0, [7, 2, none], true), (1, 2, 1, [0, 1, 7], true), (1, 2, 1, [0, 1, none], false), (1, 2, 1, [0, 2, 7], false), (1, 2, 3, [7, 2, none], false), (0, 2, 0, [7, 2, none], false)] {
+        for (on, place, kind, banners, shown) in [
+            (1, 1, 1, [0, 2, none], true),
+            (1, 1, 2, [0, 2, none], true),
+            (1, 1, 0, [0, 2, none], false),
+            (1, 1, 3, [0, 2, none], false),
+            (0, 1, 1, [0, 2, none], false),
+            (1, 2, 0, [7, 2, none], true),
+            (1, 2, 1, [0, 1, 7], true),
+            (1, 2, 1, [0, 1, none], false),
+            (1, 2, 1, [0, 2, 7], false),
+            (1, 2, 3, [7, 2, none], false),
+            (0, 2, 0, [7, 2, none], false),
+        ] {
             h.put(0xdc0, &[on]);
             let from = [id, kind, banners[0], banners[1], banners[2]];
             // push r12; sub rsp, 32; mov r12, from; mov rax, entry; call rax; add rsp, 32; pop r12; ret
             let n = h.entries.len();
             h.with_rbx(h.entries[place as usize - 1], 0);
-            let mut b = vec![0x41, 0x54, 0x48, 0x83, 0xec, 0x20, 0x49, 0xbc]; b.extend((from.as_ptr() as u64).to_le_bytes());
-            b.extend([0x48, 0xb8]); b.extend((h.entries[place as usize - 1] as u64).to_le_bytes()); b.extend([0xff, 0xd0, 0x48, 0x83, 0xc4, 0x20, 0x41, 0x5c, 0xc3]);
+            let mut b = vec![0x41, 0x54, 0x48, 0x83, 0xec, 0x20, 0x49, 0xbc];
+            b.extend((from.as_ptr() as u64).to_le_bytes());
+            b.extend([0x48, 0xb8]);
+            b.extend((h.entries[place as usize - 1] as u64).to_le_bytes());
+            b.extend([0xff, 0xd0, 0x48, 0x83, 0xc4, 0x20, 0x41, 0x5c, 0xc3]);
             unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), h.entries[n] as *mut u8, b.len()) }
             // Discord's own comes first, and what it returns is returned; ours is added to that.
             let (r, l) = h.run(n, [0x1111, 0x2222, 0, 0, 0, 0, 0, 0]);
             assert_eq!((r, &l[0][..3]), (9 << 12, &[9, 0x1111, 0x2222][..]));
             assert_eq!(who(&l), if shown { vec![9, 1, 10, 3, 7] } else { vec![9] }, "{on} {place} {kind} {banners:?}");
-            if !shown { continue }
+            if !shown {
+                continue;
+            }
             assert!(l[4][1] == (9 << 12) + 0x10);
             let notes = room()[2..6].to_vec();
             assert!(notes[..3] == [0xfffe, id, place | kind << 8] && notes[3] != id);
@@ -5539,7 +6971,8 @@ mod tests {
             assert!(style[9] & 0xffff == 0x105 && style[10..12] == [0, 0] && style[12..14] == [0x3f80_0000_0000_0002; 2]);
             // A click says who, and which.
             let post = [cave_test_9 as *const () as u64];
-            h.put(0x9e8, &[post.as_ptr() as u64]); h.put(0x9f0, &[4321]);
+            h.put(0x9e8, &[post.as_ptr() as u64]);
+            h.put(0x9f0, &[4321]);
             h.entries.push(h.at + own(&raw const cute_cave_view));
             let (_, l) = h.run(n + 2, [&notes[1] as *const _ as u64, 0, 0, 0, 0, 0, 0, 0]);
             assert!(l.len() == 1 && l[0][1..5] == [4321, CLICK as u64, id, place | kind << 8]);
@@ -5550,7 +6983,18 @@ mod tests {
     fn avatars_of_who_reacted_can_be_clicked() {
         let _one = ONE.lock().unwrap();
         let own = |p: *const u8| addr(p) - addr(&raw const cute_cave);
-        let f: Vec<(usize, unsafe extern "C" fn())> = vec![(0x48, cave_test_1), (0x60, cave_test_1), (0x990, cave_test_2), (0x9a0, cave_test_5), (0x9b0, cave_test_6), (0x9b8, cave_test_room), (0x9e0, cave_test_room), (0x9d8, cave_test_1), (0, cave_test_7), (0x9d0, cave_test_3)];
+        let f: Vec<(usize, unsafe extern "C" fn())> = vec![
+            (0x48, cave_test_1),
+            (0x60, cave_test_1),
+            (0x990, cave_test_2),
+            (0x9a0, cave_test_5),
+            (0x9b0, cave_test_6),
+            (0x9b8, cave_test_room),
+            (0x9e0, cave_test_room),
+            (0x9d8, cave_test_1),
+            (0, cave_test_7),
+            (0x9d0, cave_test_3),
+        ];
         let mut h = Here::new(&f, &[(0x9c0, 0x48), (0xda0, 0x49), (0xda8, 0x50), (0xdb0, 0x58), (0xdb8, 0x60)], &[]);
         h.entries.extend([h.at + own(&raw const cute_cave_reactors), h.at + own(&raw const cute_cave_draw)]);
         for (n, shown) in [(1u64, 1u64), (3, 3), (5, 5), (6, 4)] {
@@ -5585,7 +7029,9 @@ mod tests {
             let (r, l) = h.run(place as usize - 3, [0x1111, 0x2222, 0, 0, 0, 0, 0, 0]);
             assert_eq!((r, &l[0][..3]), (9 << 12, &[9, 0x1111, 0x2222][..]));
             assert_eq!(l.iter().map(|c| c[0]).collect::<Vec<_>>(), if on == 1 { vec![9, 1, 10, 3, 7] } else { vec![9] });
-            if on == 0 { continue }
+            if on == 0 {
+                continue;
+            }
             let notes = unsafe { std::ptr::read_volatile(&raw const cave_test_bytes) };
             assert!(l[4][1] == (9 << 12) + 0x10 && notes[2..5] == [0xfffe, 1, place]);
         }
@@ -5596,10 +7042,37 @@ mod tests {
         let _one = ONE.lock().unwrap();
         let (id, own) = (600_000_000_000_000_009, |p: *const u8| addr(p) - addr(&raw const cute_cave));
         // 1 makes a box or a style, 2 an avatar, 3 gives its address back, 4 an avatar as a child, 5 dots, 6 text, 7 adds something, 8 an id or a tooltip, 9 a child, 10 has memory.
-        let f: Vec<(usize, unsafe extern "C" fn())> = vec![(0, cave_test_7), (0x30, cave_test_5), (0x38, cave_test_5), (0x48, cave_test_1), (0x50, cave_test_1), (0x58, cave_test_1), (0x60, cave_test_1), (0x68, cave_test_1), (0x70, cave_test_7), (0x78, cave_test_1),
-            (0x990, cave_test_8), (0x998, cave_test_8), (0x9a8, cave_test_6), (0x9b0, cave_test_9), (0x9d0, cave_test_9), (0x9d8, cave_test_1), (0x9e0, cave_test_room), (0xa70, cave_test_1),
-            (0xa80, cave_test_2), (0xa90, cave_test_4), (0xa98, cave_test_3), (0xaa0, cave_test_6), (0xaa8, cave_test_7), (0xab0, cave_test_1), (0xab8, cave_test_1), (DOTS, cave_test_5), (0x918, cave_test_7)];
-        let mut h = Here::new(&f, &[(0xd8, 0xd8), (0x40, 0x10), (0x9c8, 0x10), (0xa88, 0x17b)], &[(With::TextRow, cave_test_row, 0), (With::TextLine, cave_test_2, 0)]);
+        let f: Vec<(usize, unsafe extern "C" fn())> = vec![
+            (0, cave_test_7),
+            (0x30, cave_test_5),
+            (0x38, cave_test_5),
+            (0x48, cave_test_1),
+            (0x50, cave_test_1),
+            (0x58, cave_test_1),
+            (0x60, cave_test_1),
+            (0x68, cave_test_1),
+            (0x70, cave_test_7),
+            (0x78, cave_test_1),
+            (0x990, cave_test_8),
+            (0x998, cave_test_8),
+            (0x9a8, cave_test_6),
+            (0x9b0, cave_test_9),
+            (0x9d0, cave_test_9),
+            (0x9d8, cave_test_1),
+            (0x9e0, cave_test_room),
+            (0xa70, cave_test_1),
+            (0xa80, cave_test_2),
+            (0xa90, cave_test_4),
+            (0xa98, cave_test_3),
+            (0xaa0, cave_test_6),
+            (0xaa8, cave_test_7),
+            (0xab0, cave_test_1),
+            (0xab8, cave_test_1),
+            (DOTS, cave_test_5),
+            (0x918, cave_test_7),
+        ];
+        let mut h =
+            Here::new(&f, &[(0xd8, 0xd8), (0x40, 0x10), (0x9c8, 0x10), (0xa88, 0x17b)], &[(With::TextRow, cave_test_row, 0), (With::TextLine, cave_test_2, 0)]);
         unsafe { cave_test_line = h.entries[1] }
         h.entries.push(h.at + own(&raw const cute_cave_draw));
         let mut channel = [0u64; 0x24];
@@ -5607,14 +7080,27 @@ mod tests {
         let who = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).filter(|c| *c != 1).collect::<Vec<_>>();
         let said = |c: &[u64; 8]| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() };
         let mut t = Texts::default();
-        let mut typing = Typing { channel: id, text: "Zo\u{eb} and B are typing...".into(), avatars: vec!["https://a".into(), "https://bb".into()], more: 0, show: TYPING_DOTS | TYPING_AVATARS };
-        for (more, show, calls) in [(0, TYPING_DOTS | TYPING_AVATARS, vec![10, 2, 3, 4, 7, 10, 2, 3, 4, 7, 7, 5, 5, 7, 8, 6, 8, 9]), (3, TYPING_AVATARS, vec![10, 2, 3, 4, 7, 10, 2, 3, 4, 7, 7, 6, 7, 7, 8, 6, 8, 9]), (3, TYPING_DOTS, vec![5, 5, 7, 8, 6, 8, 9])] {
+        let mut typing = Typing {
+            channel: id,
+            text: "Zo\u{eb} and B are typing...".into(),
+            avatars: vec!["https://a".into(), "https://bb".into()],
+            more: 0,
+            show: TYPING_DOTS | TYPING_AVATARS,
+        };
+        for (more, show, calls) in [
+            (0, TYPING_DOTS | TYPING_AVATARS, vec![10, 2, 3, 4, 7, 10, 2, 3, 4, 7, 7, 5, 5, 7, 8, 6, 8, 9]),
+            (3, TYPING_AVATARS, vec![10, 2, 3, 4, 7, 10, 2, 3, 4, 7, 7, 6, 7, 7, 8, 6, 8, 9]),
+            (3, TYPING_DOTS, vec![5, 5, 7, 8, 6, 8, 9]),
+        ] {
             (typing.more, typing.show) = (more, show);
             let mut w = t.start();
             w.extend(t.put_in(id | 1 << 63, people(&typing)));
-            for (at, b) in w { unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), (h.at + SLOTS + at) as *mut u8, b.len()) } }
+            for (at, b) in w {
+                unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), (h.at + SLOTS + at) as *mut u8, b.len()) }
+            }
             let what = t.all[&(id | 1 << 63)].0 as u64 | show as u64;
-            h.put(0x100, &[2, 77, id]); h.put(0xb00, &[what << 16 | 0x1000]);
+            h.put(0x100, &[2, 77, id]);
+            h.put(0xb00, &[what << 16 | 0x1000]);
             // The row of a text channel gets a child that draws itself, at its end.
             let (_, l) = h.run(0, [channel.as_ptr() as u64, 2, 3, 4, 5, 6, 7, 8]);
             assert_eq!(who(&l), [100, 2, 10, 9, 7, 100]);
@@ -5626,11 +7112,20 @@ mod tests {
             let (_, l) = h.run(2, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0, 0, 0, 0, 0]);
             assert_eq!(who(&l), calls);
             let texts: Vec<String> = l.iter().filter(|c| c[0] == 6).map(said).collect();
-            assert!(texts.last() == Some(&typing.text) && texts.contains(&"+3".to_string()) == (more > 0 && show & TYPING_AVATARS != 0) && unsafe { std::ptr::read_volatile(&out[4]) } as u8 == 0);
+            assert!(
+                texts.last() == Some(&typing.text)
+                    && texts.contains(&"+3".to_string()) == (more > 0 && show & TYPING_AVATARS != 0)
+                    && unsafe { std::ptr::read_volatile(&out[4]) } as u8 == 0
+            );
             if show & TYPING_AVATARS != 0 {
                 // The last address, which nobody kept: how many have it, and the text.
                 let b = unsafe { std::ptr::read_volatile(&raw const cave_test_bytes) };
-                assert!(b[..2] == [0, 1] && b[2].to_le_bytes() == *b"https://" && b[3].to_le_bytes()[..2] == *b"bb" && l.iter().find(|c| c[0] == 10).unwrap()[1..3] == [32, 8]);
+                assert!(
+                    b[..2] == [0, 1]
+                        && b[2].to_le_bytes() == *b"https://"
+                        && b[3].to_le_bytes()[..2] == *b"bb"
+                        && l.iter().find(|c| c[0] == 10).unwrap()[1..3] == [32, 8]
+                );
             }
         }
         // With what Discord has for avatars that overlap: a list of them for it, in a box that takes the click.
@@ -5640,14 +7135,29 @@ mod tests {
         (typing.more, typing.show) = (3, TYPING_AVATARS);
         let mut w = t.start();
         w.extend(t.put_in(id | 1 << 63, people(&typing)));
-        for (at, b) in w { unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), (h.at + SLOTS + at) as *mut u8, b.len()) } }
+        for (at, b) in w {
+            unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), (h.at + SLOTS + at) as *mut u8, b.len()) }
+        }
         let what = t.all[&(id | 1 << 63)].0 as u64 | TYPING_AVATARS as u64;
         let (notes, mut out) = ([0, id, what, id], [u64::MAX; 5]);
         let (_, l) = h.run(2, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0, 0, 0, 0, 0]);
         assert_eq!(who(&l), [10, 10, 11, 10, 11, 12, 7, 8, 10, 5, 9, 7, 6, 7, 7, 8, 6, 8, 9]);
         let kept = unsafe { std::ptr::read_volatile(&raw const cave_test_kept) };
         let bytes: Vec<u8> = kept.iter().flat_map(|x| x.to_le_bytes()).collect();
-        assert!(kept[0] == 2 && kept[2] == 2 && kept[3] == 0 && bytes[0x20..0x24] == [255; 4] && bytes[0x28] == 5 && kept[6] == id && bytes[0x38] == 0x18 && bytes[0x50] == 0xff && kept[13] == 2 && kept[14] == 0 && kept[16] == 0 && kept[18] == 0);
+        assert!(
+            kept[0] == 2
+                && kept[2] == 2
+                && kept[3] == 0
+                && bytes[0x20..0x24] == [255; 4]
+                && bytes[0x28] == 5
+                && kept[6] == id
+                && bytes[0x38] == 0x18
+                && bytes[0x50] == 0xff
+                && kept[13] == 2
+                && kept[14] == 0
+                && kept[16] == 0
+                && kept[18] == 0
+        );
         for (i, want) in typing.avatars.iter().enumerate() {
             let x = unsafe { std::slice::from_raw_parts((kept[1] as usize + i * 0x38) as *const u64, 7) };
             // The picture as Discord made it, and the address, which this one keeps.
@@ -5665,12 +7175,27 @@ mod tests {
         let _one = ONE.lock().unwrap();
         let id = 600_000_000_000_000_010;
         // 1 makes a box or a style, 2 is what Discord has there, 3 a column, 6 a text, 7 adds something, 8 an icon, 9 makes a child of a box.
-        let f: Vec<(usize, unsafe extern "C" fn())> = vec![(0x48, cave_test_1), (0x50, cave_test_1), (0x58, cave_test_1), (0x60, cave_test_1), (0x68, cave_test_1), (0x70, cave_test_7), (0x78, cave_test_9), (0xf0, cave_test_8),
-            (0xaa0, cave_test_6), (0xaa8, cave_test_7), (0xab0, cave_test_1), (0xab8, cave_test_1), (0xac0, cave_test_3), (0xac8, cave_test_2)];
+        let f: Vec<(usize, unsafe extern "C" fn())> = vec![
+            (0x48, cave_test_1),
+            (0x50, cave_test_1),
+            (0x58, cave_test_1),
+            (0x60, cave_test_1),
+            (0x68, cave_test_1),
+            (0x70, cave_test_7),
+            (0x78, cave_test_9),
+            (0xf0, cave_test_8),
+            (0xaa0, cave_test_6),
+            (0xaa8, cave_test_7),
+            (0xab0, cave_test_1),
+            (0xab8, cave_test_1),
+            (0xac0, cave_test_3),
+            (0xac8, cave_test_2),
+        ];
         let mut h = Here::new(&f, &[(0xad0, 0x18)], &[]);
         h.entries.push(h.at + addr(&raw const cute_cave_server) - addr(&raw const cute_cave));
         let post = [cave_test_4 as *const () as u64];
-        h.put(0x9e8, &[post.as_ptr() as u64]); h.put(0x9f0, &[4321]);
+        h.put(0x9e8, &[post.as_ptr() as u64]);
+        h.put(0x9f0, &[4321]);
         let mut t = Table::new(-1isize as _, h.at, &Cave::default());
         t.own_icons(713);
         let from = [0u64, 0, 0, id];
@@ -5679,8 +7204,17 @@ mod tests {
             out[0] = there;
             let (r, l) = h.run(0, [out.as_mut_ptr() as u64, from.as_ptr() as u64, 3, 4, 0, 0, 0, 0]);
             assert!(r == out.as_ptr() as u64 && l[0][..5] == [2, r, from.as_ptr() as u64, 3, 4]);
-            let said: Vec<String> = l.iter().filter(|c| c[0] == 6).map(|c| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() }).collect();
-            (l.iter().map(|c| c[0]).filter(|c| *c != 1).collect::<Vec<_>>(), said, l.iter().find(|c| c[0] == 4).map(|c| c[1..5].to_vec()), l.iter().filter(|c| c[0] == 7 && c[2] == r).count())
+            let said: Vec<String> = l
+                .iter()
+                .filter(|c| c[0] == 6)
+                .map(|c| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() })
+                .collect();
+            (
+                l.iter().map(|c| c[0]).filter(|c| *c != 1).collect::<Vec<_>>(),
+                said,
+                l.iter().find(|c| c[0] == 4).map(|c| c[1..5].to_vec()),
+                l.iter().filter(|c| c[0] == 7 && c[2] == r).count(),
+            )
         };
         let one = [8, 7, 6, 7, 9, 7, 9, 7];
         let whole = |before: &[u64], below: &[u64]| [&[2], before, &one, &one, &[9, 7, 9, 7, 3], below, &[9, 7, 9]].concat();
@@ -5700,13 +7234,31 @@ mod tests {
 
     #[test]
     fn lists_of_members_start_with_how_many_there_are() {
-        extern "C" fn high(_: *const u64, _: u64) -> f32 { 40. }
+        extern "C" fn high(_: *const u64, _: u64) -> f32 {
+            40.
+        }
         let _one = ONE.lock().unwrap();
         let id = 600_000_000_000_000_012;
         // 1 makes a box or a style, 3 centers, 2 adds a box to another one, 7 adds something, 10 has memory.
-        let f: Vec<(usize, unsafe extern "C" fn())> = vec![(0, cave_test_7), (0x60, cave_test_1), (0x960, cave_test_1), (0x968, cave_test_1), (0x970, cave_test_1), (0x978, cave_test_1), (0x980, cave_test_1), (0x1108, cave_test_3),
-            (0x918, cave_test_2), (0x9d0, cave_test_1), (0x9d8, cave_test_1), (0x9e0, cave_test_more)];
-        let mut h = Here::new(&f, &[(0x1128, 0), (0x1130, 8), (0x1138, 16), (0x1140, 24), (0x1148, 0x88)], &[(With::Members, cave_test_4, 0), (With::Member, cave_test_5, 0)]);
+        let f: Vec<(usize, unsafe extern "C" fn())> = vec![
+            (0, cave_test_7),
+            (0x60, cave_test_1),
+            (0x960, cave_test_1),
+            (0x968, cave_test_1),
+            (0x970, cave_test_1),
+            (0x978, cave_test_1),
+            (0x980, cave_test_1),
+            (0x1108, cave_test_3),
+            (0x918, cave_test_2),
+            (0x9d0, cave_test_1),
+            (0x9d8, cave_test_1),
+            (0x9e0, cave_test_more),
+        ];
+        let mut h = Here::new(
+            &f,
+            &[(0x1128, 0), (0x1130, 8), (0x1138, 16), (0x1140, 24), (0x1148, 0x88)],
+            &[(With::Members, cave_test_4, 0), (With::Member, cave_test_5, 0)],
+        );
         h.put(0x1120, &[high as *const () as u64]);
         // Whether it's a server, which one, the heights, and from 24 on: something, the rows, how many. The number for all of them is 88h later.
         let mut rows = [0x11u64, 5, 0x12, 6];
@@ -5717,9 +7269,17 @@ mod tests {
         let mut t = Table::new(-1isize as _, h.at, &Cave::default());
         t.own_icons(713);
         let there = [0x7700u64];
-        let height = |h: &Here, rc: &[u64; 1], row: u64| { let f: extern "C" fn(*const u64, u64) -> f32 = unsafe { std::mem::transmute(h.at + addr(&raw const cute_cave_height) - addr(&raw const cute_cave)) }; f(rc.as_ptr(), row) };
+        let height = |h: &Here, rc: &[u64; 1], row: u64| {
+            let f: extern "C" fn(*const u64, u64) -> f32 =
+                unsafe { std::mem::transmute(h.at + addr(&raw const cute_cave_height) - addr(&raw const cute_cave)) };
+            f(rc.as_ptr(), row)
+        };
         let read = |x: &u64| unsafe { std::ptr::read_volatile(x) };
-        let draw = |h: &mut Here| { let (r, l) = h.run(2, [1, 2, 3, 4, 0, 0, 0, 0]); assert!(r == 4 << 12 && l.len() == 1 && l[0][1..5] == [1, 2, 3, 4]); (read(&rows[1]), read(&rows[3]), read(&model[20])) };
+        let draw = |h: &mut Here| {
+            let (r, l) = h.run(2, [1, 2, 3, 4, 0, 0, 0, 0]);
+            assert!(r == 4 << 12 && l.len() == 1 && l[0][1..5] == [1, 2, 3, 4]);
+            (read(&rows[1]), read(&rows[3]), read(&model[20]))
+        };
         let who = |l: &[[u64; 8]]| l.iter().map(|c| c[0]).filter(|c| ![1, 10].contains(c)).collect::<Vec<_>>();
         // Nothing is known about it: Discord's list as it is.
         assert_eq!(draw(&mut h), (5, 6, 9));
@@ -5763,8 +7323,25 @@ mod tests {
         let _one = ONE.lock().unwrap();
         let id = 600_000_000_000_000_011;
         // 1 makes a box, a style or a text, 2 the other times, 3 puts the top into the card, 5 says how long ago something was, 6 is a text, 7 adds something, 9 makes a child, 10 has memory.
-        let f: Vec<(usize, unsafe extern "C" fn())> = vec![(0, cave_test_7), (0x48, cave_test_1), (0x50, cave_test_1), (0x58, cave_test_1), (0x60, cave_test_1), (0x68, cave_test_1), (0x70, cave_test_7), (0x78, cave_test_9), (0x9d0, cave_test_9), (0x9d8, cave_test_1), (0x9e0, cave_test_room),
-            (0xaa0, cave_test_6), (0xaa8, cave_test_7), (0xab0, cave_test_1), (0xab8, cave_test_1), (0xac0, cave_test_1), (0xae8, cave_test_seconds)];
+        let f: Vec<(usize, unsafe extern "C" fn())> = vec![
+            (0, cave_test_7),
+            (0x48, cave_test_1),
+            (0x50, cave_test_1),
+            (0x58, cave_test_1),
+            (0x60, cave_test_1),
+            (0x68, cave_test_1),
+            (0x70, cave_test_7),
+            (0x78, cave_test_9),
+            (0x9d0, cave_test_9),
+            (0x9d8, cave_test_1),
+            (0x9e0, cave_test_room),
+            (0xaa0, cave_test_6),
+            (0xaa8, cave_test_7),
+            (0xab0, cave_test_1),
+            (0xab8, cave_test_1),
+            (0xac0, cave_test_1),
+            (0xae8, cave_test_seconds),
+        ];
         let mut h = Here::new(&f, &[(0xad8, 0x18), (0xae0, 0x40)], &[(With::Clock, cave_test_2, 0), (With::Card, cave_test_3, 0)]);
         let (clock, frame, given) = (h.entries[0], [0u64, 0, 0, id, 0, 0, 0, 0, 0, 0], [0u64, 0, 0, 0, 0, 0, 77, 88]);
         h.with_rbx(clock, frame.as_ptr() as u64);
@@ -5785,13 +7362,25 @@ mod tests {
         let notes = unsafe { std::ptr::read_volatile(&raw const cave_test_bytes) };
         assert_eq!(notes[..5], [1, 2, u64::MAX, 65, 0x1234567]);
         let mut out = [u64::MAX; 5];
-        for (letters, seconds, text) in [(false, 65u64, "01:05"), (false, 30 * 86400 + 23 * 3600 + 42, "30d 23:00:42"), (false, 3600, "01:00:00"), (true, 30 * 86400 + 23 * 3600 + 42, "30d 23h 0m 42s"), (true, 7, "7s"), (true, 60, "1m 0s"), (false, 0, "00:00")] {
+        for (letters, seconds, text) in [
+            (false, 65u64, "01:05"),
+            (false, 30 * 86400 + 23 * 3600 + 42, "30d 23:00:42"),
+            (false, 3600, "01:00:00"),
+            (true, 30 * 86400 + 23 * 3600 + 42, "30d 23h 0m 42s"),
+            (true, 7, "7s"),
+            (true, 60, "1m 0s"),
+            (false, 0, "00:00"),
+        ] {
             t.letters(letters);
             for below in [0, 1] {
                 let notes = [u64::MAX, seconds, below, 0];
                 let (_, l) = h.run(3, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0, 0, 0, 0, 0]);
                 let said = l.iter().find(|c| c[0] == 6).unwrap()[3] as usize;
-                assert!(said == "In voice for ".len() + text.len() && l.iter().filter(|c| c[0] == 9).count() == 6 - below as usize && crate::pop::duration(seconds, letters) == text);
+                assert!(
+                    said == "In voice for ".len() + text.len()
+                        && l.iter().filter(|c| c[0] == 9).count() == 6 - below as usize
+                        && crate::pop::duration(seconds, letters) == text
+                );
             }
         }
     }
@@ -5800,8 +7389,21 @@ mod tests {
     fn the_voice_panel_says_how_long_you_are_there() {
         let _one = ONE.lock().unwrap();
         // 1 makes a box, a style or a text, 3 puts the name into the panel, 5 says how long ago something was, 6 is a text, 7 adds something, 9 makes a child, 10 is a scope or memory.
-        let f: Vec<(usize, unsafe extern "C" fn())> = vec![(0, cave_test_7), (0x48, cave_test_1), (0x50, cave_test_1), (0x78, cave_test_9), (0x9d0, cave_test_9), (0x9d8, cave_test_1), (0x9e0, cave_test_room), (0xdd0, cave_test_room),
-            (0xaa0, cave_test_6), (0xaa8, cave_test_7), (0xab0, cave_test_1), (0xab8, cave_test_1), (0xae8, cave_test_seconds)];
+        let f: Vec<(usize, unsafe extern "C" fn())> = vec![
+            (0, cave_test_7),
+            (0x48, cave_test_1),
+            (0x50, cave_test_1),
+            (0x78, cave_test_9),
+            (0x9d0, cave_test_9),
+            (0x9d8, cave_test_1),
+            (0x9e0, cave_test_room),
+            (0xdd0, cave_test_room),
+            (0xaa0, cave_test_6),
+            (0xaa8, cave_test_7),
+            (0xab0, cave_test_1),
+            (0xab8, cave_test_1),
+            (0xae8, cave_test_seconds),
+        ];
         let mut h = Here::new(&f, &[], &[(With::Panel, cave_test_3, 0)]);
         h.entries.push(h.at + addr(&raw const cute_cave_draw) - addr(&raw const cute_cave));
         let mut t = Table::new(-1isize as _, h.at, &Cave::default());
@@ -5820,7 +7422,12 @@ mod tests {
         let mut out = [u64::MAX; 5];
         let (r, l) = h.run(1, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 5, 0x77, 0x88, 0, 0, 0]);
         assert_eq!(who(&l), [10, 5, 6, 7, 9]);
-        assert!(r == out.as_ptr() as u64 && l[0][1..3] == [0x77, 0x88] && l[1][3..5] == [1_700_000_000_000, 0] && unsafe { std::ptr::read_volatile(&raw const cave_test_kept) }[..2] == [0x77, 0x88]);
+        assert!(
+            r == out.as_ptr() as u64
+                && l[0][1..3] == [0x77, 0x88]
+                && l[1][3..5] == [1_700_000_000_000, 0]
+                && unsafe { std::ptr::read_volatile(&raw const cave_test_kept) }[..2] == [0x77, 0x88]
+        );
         assert_eq!(l.iter().find(|c| c[0] == 6).unwrap()[3], "01:05".len() as u64);
         // Its digits are as wide as each other, once the style and the colour are there, if Discord can do that.
         let (_, l) = h.run(1, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 5, 0x77, 0x88, 0, 0, 0]);
@@ -5838,36 +7445,139 @@ mod tests {
         let id = 600_000_000_000_000_021u64;
         // What Discord's functions do here, with places of their own for a style, what a box has, and a list.
         #[repr(C, align(16))]
-        struct Things { style: [u8; 0x280], has: [u8; 0x500], theme: [u64; 4], colours: [u32; 64], app: u64, boxes: u64, ink: u32, said: Vec<String>, shown: Vec<[u64; 4]> }
-        static mut T: Things = Things { style: [0; 0x280], has: [0; 0x500], theme: [0; 4], colours: [0; 64], app: 0, boxes: 0, ink: 0, said: vec![], shown: vec![] };
-        #[allow(static_mut_refs)] fn t() -> &'static mut Things { unsafe { &mut T } }
-        extern "C" fn same(a: u64) -> u64 { a }
+        struct Things {
+            style: [u8; 0x280],
+            has: [u8; 0x500],
+            theme: [u64; 4],
+            colours: [u32; 64],
+            app: u64,
+            boxes: u64,
+            ink: u32,
+            said: Vec<String>,
+            shown: Vec<[u64; 4]>,
+        }
+        static mut T: Things =
+            Things { style: [0; 0x280], has: [0; 0x500], theme: [0; 4], colours: [0; 64], app: 0, boxes: 0, ink: 0, said: vec![], shown: vec![] };
+        #[allow(static_mut_refs)]
+        fn t() -> &'static mut Things {
+            unsafe { &mut T }
+        }
+        extern "C" fn same(a: u64) -> u64 {
+            a
+        }
         extern "C" fn nothing() {}
-        extern "C" fn theme(app: u64) -> *const u64 { t().app = app; t().theme.as_ptr() }
-        extern "C" fn style(_: u64) -> *mut u8 { t().style.as_mut_ptr() }
-        extern "C" fn has(_: u64) -> *mut u8 { t().has.as_mut_ptr() }
-        unsafe extern "C" fn new(to: *mut u8) { unsafe { std::ptr::write_bytes(to, 0xee, 0x280) } }
-        unsafe extern "C" fn colour(to: *mut u32, c: u32) { for i in 0..4 { unsafe { *to.add(i) = c + i as u32 } } }
-        extern "C" fn memory(size: usize, _: usize) -> *mut u64 { vec![0u64; size.div_ceil(8)].leak().as_mut_ptr() }
-        unsafe extern "C" fn text(to: *mut [u64; 3], from: u64, n: u64) { unsafe { *to = [from, n, 0x18]; t().said.push(String::from_utf8(std::slice::from_raw_parts(from as *const u8, n as usize).into()).unwrap()) } }
-        extern "C" fn ink(to: u64, _: u64, c: u32) -> u64 { t().ink = c; to }
+        extern "C" fn theme(app: u64) -> *const u64 {
+            t().app = app;
+            t().theme.as_ptr()
+        }
+        extern "C" fn style(_: u64) -> *mut u8 {
+            t().style.as_mut_ptr()
+        }
+        extern "C" fn has(_: u64) -> *mut u8 {
+            t().has.as_mut_ptr()
+        }
+        unsafe extern "C" fn new(to: *mut u8) {
+            unsafe { std::ptr::write_bytes(to, 0xee, 0x280) }
+        }
+        unsafe extern "C" fn colour(to: *mut u32, c: u32) {
+            for i in 0..4 {
+                unsafe { *to.add(i) = c + i as u32 }
+            }
+        }
+        extern "C" fn memory(size: usize, _: usize) -> *mut u64 {
+            vec![0u64; size.div_ceil(8)].leak().as_mut_ptr()
+        }
+        unsafe extern "C" fn text(to: *mut [u64; 3], from: u64, n: u64) {
+            unsafe {
+                *to = [from, n, 0x18];
+                t().said.push(String::from_utf8(std::slice::from_raw_parts(from as *const u8, n as usize).into()).unwrap())
+            }
+        }
+        extern "C" fn ink(to: u64, _: u64, c: u32) -> u64 {
+            t().ink = c;
+            to
+        }
         // What has a text in a colour is a date.
-        unsafe extern "C" fn child(to: *mut [u64; 4], _: u64) { t().boxes += 1; unsafe { *to = [if std::mem::take(&mut t().ink) == 0 { 0xb0b } else { 0xda7e }, 1, 2, 3] } }
-        unsafe extern "C" fn grow(list: *mut [u64; 3]) { unsafe { let l = &mut *list; let v = vec![[0u64; 4]; l[0] as usize + 4].leak(); std::ptr::copy_nonoverlapping(l[1] as *const [u64; 4], v.as_mut_ptr(), l[2] as usize); *l = [v.len() as u64, v.as_ptr() as u64, l[2]] } }
-        unsafe extern "C" fn all(r: u64, b: u64, list: *const [u64; 3]) -> u64 { assert_eq!((r, b), (0x1111, 0x2222)); t().shown = unsafe { std::slice::from_raw_parts((*list)[1] as *const [u64; 4], (*list)[2] as usize) }.to_vec(); r }
-        macro_rules! f { ($x:expr) => { unsafe { std::mem::transmute::<*const (), unsafe extern "C" fn()>($x as *const ()) } } }
-        let f = vec![(0x48, f!(same)), (0x50, f!(same)), (0x60, f!(nothing)), (0x70, f!(same)), (0xf0, f!(nothing)), (0x990, f!(nothing)), (0x998, f!(nothing)), (0x9a0, f!(nothing)), (0x9a8, f!(text)), (0x9b0, f!(child)), (0x9b8, f!(style)), (0x9d0, f!(nothing)), (0x9d8, f!(nothing)), (0x9e0, f!(memory)),
-            (0xa70, f!(nothing)), (0xde0, f!(theme)), (0xe00, f!(colour)), (0xe08, f!(new)), (0xe20, f!(has)), (0xe68, f!(grow))];
+        unsafe extern "C" fn child(to: *mut [u64; 4], _: u64) {
+            t().boxes += 1;
+            unsafe { *to = [if std::mem::take(&mut t().ink) == 0 { 0xb0b } else { 0xda7e }, 1, 2, 3] }
+        }
+        unsafe extern "C" fn grow(list: *mut [u64; 3]) {
+            unsafe {
+                let l = &mut *list;
+                let v = vec![[0u64; 4]; l[0] as usize + 4].leak();
+                std::ptr::copy_nonoverlapping(l[1] as *const [u64; 4], v.as_mut_ptr(), l[2] as usize);
+                *l = [v.len() as u64, v.as_ptr() as u64, l[2]]
+            }
+        }
+        unsafe extern "C" fn all(r: u64, b: u64, list: *const [u64; 3]) -> u64 {
+            assert_eq!((r, b), (0x1111, 0x2222));
+            t().shown = unsafe { std::slice::from_raw_parts((*list)[1] as *const [u64; 4], (*list)[2] as usize) }.to_vec();
+            r
+        }
+        macro_rules! f {
+            ($x:expr) => {
+                unsafe { std::mem::transmute::<*const (), unsafe extern "C" fn()>($x as *const ()) }
+            };
+        }
+        let f = vec![
+            (0x48, f!(same)),
+            (0x50, f!(same)),
+            (0x60, f!(nothing)),
+            (0x70, f!(same)),
+            (0xf0, f!(nothing)),
+            (0x990, f!(nothing)),
+            (0x998, f!(nothing)),
+            (0x9a0, f!(nothing)),
+            (0x9a8, f!(text)),
+            (0x9b0, f!(child)),
+            (0x9b8, f!(style)),
+            (0x9d0, f!(nothing)),
+            (0x9d8, f!(nothing)),
+            (0x9e0, f!(memory)),
+            (0xa70, f!(nothing)),
+            (0xde0, f!(theme)),
+            (0xe00, f!(colour)),
+            (0xe08, f!(new)),
+            (0xe20, f!(has)),
+            (0xe68, f!(grow)),
+        ];
         let with = [1u64, id];
         let frame = [0u64, id, 0x77, with.as_ptr() as u64];
-        let f = [f, vec![(0x58, f!(same)), (0x68, f!(same)), (0x78, f!(same)), (0xaa0, f!(text)), (0xaa8, f!(same)), (0xab0, f!(same)), (0xab8, f!(ink))]].concat();
-        let mut h = Here::new(&f, &[(0x1000, 0x20), (0x958, 24), (0x9c0, 0x27d), (0xde8, 0x10), (0xdf0, 0x14), (0xdf8, 0x88), (0xe10, 0x498), (0xe18, 0x408), (0xe28, 0xf0), (0xe30, 0x238), (0xe38, 0x130), (0xe40, 0x150), (0xe48, 0x18), (0xe50, 0x1c), (0xe58, 8), (0xe60, 16), (0xe70, 0x1e8)], &[(With::Friend, f!(all), 0), (With::Dm, f!(same), 0)]);
+        let f =
+            [f, vec![(0x58, f!(same)), (0x68, f!(same)), (0x78, f!(same)), (0xaa0, f!(text)), (0xaa8, f!(same)), (0xab0, f!(same)), (0xab8, f!(ink))]].concat();
+        let mut h = Here::new(
+            &f,
+            &[
+                (0x1000, 0x20),
+                (0x958, 24),
+                (0x9c0, 0x27d),
+                (0xde8, 0x10),
+                (0xdf0, 0x14),
+                (0xdf8, 0x88),
+                (0xe10, 0x498),
+                (0xe18, 0x408),
+                (0xe28, 0xf0),
+                (0xe30, 0x238),
+                (0xe38, 0x130),
+                (0xe40, 0x150),
+                (0xe48, 0x18),
+                (0xe50, 0x1c),
+                (0xe58, 8),
+                (0xe60, 16),
+                (0xe70, 0x1e8),
+            ],
+            &[(With::Friend, f!(all), 0), (With::Dm, f!(same), 0)],
+        );
         let (entry, dm) = (h.entries[0], h.entries.remove(1));
         h.with_rbx(entry, frame.as_ptr() as u64);
-        for i in 0..64 { t().colours[i] = i as u32 * 0x100 }
+        for i in 0..64 {
+            t().colours[i] = i as u32 * 0x100
+        }
         let had = [[1u64, 1, 1, 1], [2, 2, 2, 2]];
         let run = |h: &mut Here, room: u64| {
-            let mut v = vec![[0u64; 4]; room.max(2) as usize]; v[..2].copy_from_slice(&had);
+            let mut v = vec![[0u64; 4]; room.max(2) as usize];
+            v[..2].copy_from_slice(&had);
             let mut list = [room, v.as_mut_ptr() as u64, 2];
             (t().style, t().has, t().app) = ([0; 0x280], [0; 0x500], 0);
             assert_eq!(h.run(1, [0x1111, 0x2222, &raw mut list as u64, 0, 0, 0, 0, 0]).0, 0x1111);
@@ -5887,19 +7597,29 @@ mod tests {
             let own = |b: &[u8], at: usize, c: u32| (0..4).all(|i| word(b, at + i * 4) == c + i as u32);
             let s = &t().style;
             assert!(word(s, 0x88) == 1 && own(s, 0x8c, 0x400) && word(s, 0x150) == 0 && own(s, 0x158, 0x600) && s[0x168..0x198].iter().all(|b| *b == 0));
-            assert!([0x1ec, 0x1f4].iter().all(|a| word(s, *a) == 36f32.to_bits()) && word(s, 0x1e8) == 0 && (0..4).all(|i| word(s, 0x134 + i * 8) == 9999f32.to_bits()));
+            assert!(
+                [0x1ec, 0x1f4].iter().all(|a| word(s, *a) == 36f32.to_bits())
+                    && word(s, 0x1e8) == 0
+                    && (0..4).all(|i| word(s, 0x134 + i * 8) == 9999f32.to_bits())
+            );
             assert_eq!((s[0x279], s[0x27c], s[0x27d], s[0xf0], s[0xf8], word(s, 0xf4), word(s, 0x238)), (4, 4, 5, 1, 1, 0, u32::MAX));
             // Pointed at, and its row.
             let long = |at: usize| u64::from_le_bytes(t().has[at..at + 8].try_into().unwrap());
             let kept = |at: usize| unsafe { std::slice::from_raw_parts(long(at) as *const u8, 0x280) };
             assert!(word(kept(0x498), 0x88) == 1 && own(kept(0x498), 0x8c, 0x500) && kept(0x498)[0x150] == 0xee && kept(0x498)[0x27f] == 0xee);
-            assert!(own(kept(0x420), 0x158, 0x700) && kept(0x420)[0x88] == 0xee && unsafe { std::slice::from_raw_parts(long(0x408) as *const u8, long(0x410) as usize) } == b"friend-row");
+            assert!(
+                own(kept(0x420), 0x158, 0x700)
+                    && kept(0x420)[0x88] == 0xee
+                    && unsafe { std::slice::from_raw_parts(long(0x408) as *const u8, long(0x410) as usize) } == b"friend-row"
+            );
         }
         // With a friend request, too: its date comes first.
         let mut table = Table::dated(h.at);
         assert!(table.date(id, Some(1_700_000_000)));
         t().said.clear();
-        for room in [2, 3, 4, 8] { assert_eq!(run(&mut h, room), [[0xda7e, 1, 2, 3], [0xb0b, 1, 2, 3], had[0], had[1]]) }
+        for room in [2, 3, 4, 8] {
+            assert_eq!(run(&mut h, room), [[0xda7e, 1, 2, 3], [0xb0b, 1, 2, 3], had[0], had[1]])
+        }
         assert_eq!(t().said[t().said.len() - 2..], [crate::server::day(1_700_000_000), crate::server::moment(1_700_000_000, "F").unwrap()]);
         table.date(id, None);
         assert_eq!(run(&mut h, 2), [[0xb0b, 1, 2, 3], had[0], had[1]]);
@@ -5908,12 +7628,16 @@ mod tests {
         (t().style, t().has) = ([0; 0x280], [0; 0x500]);
         let (notes, mut out) = ([291u64 | (MEMBERS as u64) << 16 | 16 << 24 | (VOICE as u64) << 32, id, 0, 1], [u64::MAX; 5]);
         h.run(2, [out.as_mut_ptr() as u64, notes.as_ptr() as u64, 0, 0x66, 0x99, 0, 0, 0]);
-        assert!(t().app == 0x99 && t().style[0x88] == 1 && t().style[0x1ec..0x1f0] == [0; 4] && t().has[0x498..0x4a0] != [0; 8] && t().has[0x408..0x428] == [0; 32]);
+        assert!(
+            t().app == 0x99 && t().style[0x88] == 1 && t().style[0x1ec..0x1f0] == [0; 4] && t().has[0x498..0x4a0] != [0; 8] && t().has[0x408..0x428] == [0; 32]
+        );
         assert!(unsafe { std::ptr::read_volatile(&out[0]) } == 0xb0b);
         // Next to a name in direct messages: without the app nobody asks for a theme, and then with that of the row's function.
         h.with_rbx(dm, frame.as_ptr() as u64);
         for app in [0, 0x77] {
-            if app != 0 { h.put(0xfd0, &[16]) }
+            if app != 0 {
+                h.put(0xfd0, &[16])
+            }
             (t().style, t().has, t().app, t().boxes) = ([0; 0x280], [0; 0x500], 0, 0);
             h.icons(id, &[(290, DMS, 16, 0x45a3_6601), (291, DMS, 16, VOICE)]);
             assert_eq!(h.run(3, [0x1111, 0x2222, 0x3333, 0, 0, 0, 0, 0]).0, 0x1111);
@@ -5927,13 +7651,45 @@ mod tests {
         let id = 600_000_000_000_000_033u64;
         static mut THEME: [u64; 4] = [0; 4];
         static mut SHOWN: Vec<[u64; 4]> = vec![];
-        extern "C" fn theme(app: u64) -> *const u64 { assert_eq!(app, 0x77); &raw const THEME as _ }
-        unsafe extern "C" fn child(to: *mut [u64; 4], _: u64) { unsafe { *to = [0xda7e, 1, 2, 3] } }
-        unsafe extern "C" fn all(r: u64, b: u64, list: *const [u64; 3]) -> u64 { assert_eq!((r, b), (0x1111, 0x2222)); unsafe { SHOWN = std::slice::from_raw_parts((*list)[1] as *const [u64; 4], (*list)[2] as usize).to_vec() }; r }
-        macro_rules! f { ($x:expr) => { unsafe { std::mem::transmute::<*const (), unsafe extern "C" fn()>($x as *const ()) } } }
+        extern "C" fn theme(app: u64) -> *const u64 {
+            assert_eq!(app, 0x77);
+            &raw const THEME as _
+        }
+        unsafe extern "C" fn child(to: *mut [u64; 4], _: u64) {
+            unsafe { *to = [0xda7e, 1, 2, 3] }
+        }
+        unsafe extern "C" fn all(r: u64, b: u64, list: *const [u64; 3]) -> u64 {
+            assert_eq!((r, b), (0x1111, 0x2222));
+            unsafe { SHOWN = std::slice::from_raw_parts((*list)[1] as *const [u64; 4], (*list)[2] as usize).to_vec() };
+            r
+        }
+        macro_rules! f {
+            ($x:expr) => {
+                unsafe { std::mem::transmute::<*const (), unsafe extern "C" fn()>($x as *const ()) }
+            };
+        }
         // 1 makes a box or drops something, 2 an id, 3 a text, 4 a tooltip, 5 a colour, 7 adds a child, 8 a text, 9 is a text style, 10 a style.
-        let f: Vec<(usize, unsafe extern "C" fn())> = vec![(0x48, cave_test_1), (0x50, cave_test_1), (0x58, cave_test_1), (0x60, cave_test_1), (0x68, cave_test_1), (0x70, cave_test_7), (0x78, cave_test_1), (0x990, cave_test_2), (0x998, cave_test_4), (0x9a8, cave_test_3), (0x9b0, f!(child)), (0x9b8, cave_test_room),
-            (0xa70, cave_test_1), (0xaa0, cave_test_3), (0xaa8, cave_test_8), (0xab0, cave_test_9), (0xab8, cave_test_5), (0xde0, f!(theme)), (0xe68, cave_test_1)];
+        let f: Vec<(usize, unsafe extern "C" fn())> = vec![
+            (0x48, cave_test_1),
+            (0x50, cave_test_1),
+            (0x58, cave_test_1),
+            (0x60, cave_test_1),
+            (0x68, cave_test_1),
+            (0x70, cave_test_7),
+            (0x78, cave_test_1),
+            (0x990, cave_test_2),
+            (0x998, cave_test_4),
+            (0x9a8, cave_test_3),
+            (0x9b0, f!(child)),
+            (0x9b8, cave_test_room),
+            (0xa70, cave_test_1),
+            (0xaa0, cave_test_3),
+            (0xaa8, cave_test_8),
+            (0xab0, cave_test_9),
+            (0xab8, cave_test_5),
+            (0xde0, f!(theme)),
+            (0xe68, cave_test_1),
+        ];
         let colours: Vec<u32> = (0..16).map(|i| 0x1000 + i).collect();
         let frame = [0u64, id, 0x77];
         let mut h = Here::new(&f, &[(0x1000, 0x20), (0x1008, 35), (0x9c8, 0x10), (0xe28, 0x40), (0xe58, 8), (0xe60, 16)], &[(With::Friend, f!(all), 0)]);
@@ -5941,11 +7697,13 @@ mod tests {
         unsafe { THEME = [0, 0, 0, colours.as_ptr() as u64] }
         let had = [[1u64, 1, 1, 1], [2, 2, 2, 2]];
         let run = |h: &mut Here, n: usize| {
-            let mut v = vec![[0u64; 4]; 3]; v[..n].copy_from_slice(&had[..n]);
+            let mut v = vec![[0u64; 4]; 3];
+            v[..n].copy_from_slice(&had[..n]);
             let mut list = [3, v.as_mut_ptr() as u64, n as u64];
             let (r, l) = h.run(1, [0x1111, 0x2222, &raw mut list as u64, 0, 0, 0, 0, 0]);
             assert_eq!(r, 0x1111);
-            #[allow(static_mut_refs)] (unsafe { SHOWN.clone() }, l)
+            #[allow(static_mut_refs)]
+            (unsafe { SHOWN.clone() }, l)
         };
         let mut t = Table::dated(h.at);
         // Nobody who asked, or not anymore: as without us.
@@ -5956,11 +7714,18 @@ mod tests {
             let (shown, l) = run(&mut h, n);
             assert_eq!(shown, [&[[0xda7e, 1, 2, 3]], &had[..n]].concat());
             let who = |w: u64| l.iter().filter(|c| c[0] == w).collect::<Vec<_>>();
-            let said: Vec<String> = who(3).iter().map(|c| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() }).collect();
+            let said: Vec<String> =
+                who(3).iter().map(|c| unsafe { String::from_utf8(std::slice::from_raw_parts(c[2] as *const u8, c[3] as usize).into()).unwrap() }).collect();
             assert_eq!(said, [crate::server::day(secs), crate::server::moment(secs, "F").unwrap()]);
             // In small letters with the theme's colour, one tooltip and one id, and as wide as it is.
             assert!(who(9)[0][3] as u32 == 35 && who(5)[0][3] as u32 == 0x1008 && who(4).len() == 1 && who(2).len() == 1);
-            assert_eq!(unsafe { let b = std::ptr::read_volatile(&raw const cave_test_bytes); [b[8], b[9]] }, [1, 1]);
+            assert_eq!(
+                unsafe {
+                    let b = std::ptr::read_volatile(&raw const cave_test_bytes);
+                    [b[8], b[9]]
+                },
+                [1, 1]
+            );
         }
         t.date(id, None);
         assert_eq!(run(&mut h, 2), (had.to_vec(), vec![]));
@@ -5975,9 +7740,22 @@ mod tests {
         let _one = ONE.lock().unwrap();
         let id = 600_000_000_000_000_033u64;
         static mut CHANNEL: [u64; 24] = [0; 24];
-        unsafe extern "C" fn find(map: u64, id: *const u64) -> *const u64 { assert_eq!(map, 0x5555); if unsafe { *id } == 9 { std::ptr::null() } else { &raw const CHANNEL as _ } }
-        let mut h = Here::new(&[], &[(0xe78, 0xbc)], &[(With::Kind, unsafe { std::mem::transmute::<*const (), unsafe extern "C" fn()>(find as *const ()) }, 0)]);
-        unsafe { let c = &mut *(&raw mut CHANNEL); for (i, x) in c.iter_mut().enumerate() { *x = 0x0002_0002_0000_0000 | i as u64 } }
+        unsafe extern "C" fn find(map: u64, id: *const u64) -> *const u64 {
+            assert_eq!(map, 0x5555);
+            if unsafe { *id } == 9 {
+                std::ptr::null()
+            } else {
+                &raw const CHANNEL as _
+            }
+        }
+        let mut h =
+            Here::new(&[], &[(0xe78, 0xbc)], &[(With::Kind, unsafe { std::mem::transmute::<*const (), unsafe extern "C" fn()>(find as *const ()) }, 0)]);
+        unsafe {
+            let c = &mut *(&raw mut CHANNEL);
+            for (i, x) in c.iter_mut().enumerate() {
+                *x = 0x0002_0002_0000_0000 | i as u64
+            }
+        }
         let own = &raw const CHANNEL as u64;
         let open = |h: &mut Here, id: u64| h.run(0, [0x5555, &raw const id as u64, 0, 0, 0, 0, 0, 0]).0;
         assert_eq!((open(&mut h, id), open(&mut h, 9)), (own, 0));
@@ -5997,8 +7775,22 @@ mod tests {
     fn texts_are_never_changed_in_place() {
         let mut t = Texts::default();
         let mut m = vec![0u8; TEXTS * 4 + HALF * 2];
-        let mut put = |w: Vec<(usize, Vec<u8>)>| { let at: Vec<usize> = w.iter().map(|x| x.0).collect(); for (a, b) in w { m[a..][..b.len()].copy_from_slice(&b) } (m.clone(), at) };
-        let read = |m: &[u8], i: usize| { let n = |a: usize| u32::from_le_bytes(m[a..][..4].try_into().unwrap()) as usize; let a = n(i * 4); if a == 0 { String::new() } else { String::from_utf8(m[a + 4..][..n(a)].into()).unwrap() } };
+        let mut put = |w: Vec<(usize, Vec<u8>)>| {
+            let at: Vec<usize> = w.iter().map(|x| x.0).collect();
+            for (a, b) in w {
+                m[a..][..b.len()].copy_from_slice(&b)
+            }
+            (m.clone(), at)
+        };
+        let read = |m: &[u8], i: usize| {
+            let n = |a: usize| u32::from_le_bytes(m[a..][..4].try_into().unwrap()) as usize;
+            let a = n(i * 4);
+            if a == 0 {
+                String::new()
+            } else {
+                String::from_utf8(m[a + 4..][..n(a)].into()).unwrap()
+            }
+        };
         let (now, _) = put(t.start());
         assert_eq!((1..=6).map(|i| read(&now, i)).collect::<Vec<_>>(), FIXED);
         assert!(put(t.set(1, "")).1.is_empty());
@@ -6015,7 +7807,9 @@ mod tests {
         // What an icon does.
         let x = |name, places, color| look(&Icon { name, places, size: 16, color });
         assert_eq!((x("VoiceNormal", DMS, PLAIN), x("VoiceNormal", END, PLAIN), x("Crown", DMS, 0xff), x("EyeSlash", END, PLAIN)), (VOICE, 0, 0xffff, HIDDEN));
-        for (i, p) in shapes::PLATFORMS.iter().enumerate() { assert_eq!(x(p.0, MEMBERS, 0x45a366), 0x45a3_6600 | (i as u32 + 1)) }
+        for (i, p) in shapes::PLATFORMS.iter().enumerate() {
+            assert_eq!(x(p.0, MEMBERS, 0x45a366), 0x45a3_6600 | (i as u32 + 1))
+        }
     }
 
     #[test]
@@ -6024,18 +7818,40 @@ mod tests {
         let id = 600_000_000_000_000_004;
         // The end of the row is at 0x40 in the item, and has nothing or something of Discord's.
         let mut item = [0u64; 32];
-        let mut h = Here::new(&[(0x30, cave_test_9), (0x38, cave_test_9), (0x48, cave_test_1), (0x50, cave_test_2), (0x58, cave_test_3), (0x60, cave_test_4), (0x68, cave_test_5), (0x70, cave_test_6), (0x78, cave_test_7), (0xf0, cave_test_8)],
-            &[(0x80, 0x40), (0x40, 0x10)], &[(With::EndOfRow, cave_test_2, 0)]);
+        let mut h = Here::new(
+            &[
+                (0x30, cave_test_9),
+                (0x38, cave_test_9),
+                (0x48, cave_test_1),
+                (0x50, cave_test_2),
+                (0x58, cave_test_3),
+                (0x60, cave_test_4),
+                (0x68, cave_test_5),
+                (0x70, cave_test_6),
+                (0x78, cave_test_7),
+                (0xf0, cave_test_8),
+            ],
+            &[(0x80, 0x40), (0x40, 0x10)],
+            &[(With::EndOfRow, cave_test_2, 0)],
+        );
         h.icons(id, &[(290, CHANNEL, 20, 0), (291, END, 20, 0)]);
         let row = h.at + TABLE + (id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize * ROW;
-        for (what, own, calls) in [(0, 0, vec![2]), (2, 0, vec![2, 1, 2, 3, 4, 5, 4, 8, 6, 7]), (1, 1, vec![2, 1, 2, 3, 4, 5, 6, 9, 9, 6, 7]), (3, 1, vec![2, 1, 2, 3, 4, 5, 6, 4, 8, 6, 9, 9, 6, 7])] {
+        for (what, own, calls) in [
+            (0, 0, vec![2]),
+            (2, 0, vec![2, 1, 2, 3, 4, 5, 4, 8, 6, 7]),
+            (1, 1, vec![2, 1, 2, 3, 4, 5, 6, 9, 9, 6, 7]),
+            (3, 1, vec![2, 1, 2, 3, 4, 5, 6, 4, 8, 6, 9, 9, 6, 7]),
+        ] {
             item[8] = own;
-            h.put(0x88, &[what]); h.put(0xd0, &[row as u64]);
+            h.put(0x88, &[what]);
+            h.put(0xd0, &[row as u64]);
             let at = item.as_ptr() as u64;
             let (r, l) = h.run(0, [at, 2, 3, 4, 0, 0, 0, 0]);
             assert_eq!(l.iter().map(|c| c[0]).collect::<Vec<_>>(), calls);
             assert!(l[0][1..5] == [at, 2, 3, 4]);
-            if what > 0 { assert!(r == at && l.last().unwrap()[1] == at + 0x40) }
+            if what > 0 {
+                assert!(r == at && l.last().unwrap()[1] == at + 0x40)
+            }
         }
     }
     #[test]
@@ -6044,10 +7860,13 @@ mod tests {
         let id = 600_000_000_000_000_007;
         let mut channel = [0u64; 0x24];
         channel[0xd8 / 8] = id;
-        let mut h = Here::new(&[], &[(0xd8, 0xd8), (0xe8, 0x104)], &[(With::Row, cave_test_row, 0), (With::Look, cave_test_2, 0), (With::EndOfRow, cave_test_3, 0)]);
+        let mut h =
+            Here::new(&[], &[(0xd8, 0xd8), (0xe8, 0x104)], &[(With::Row, cave_test_row, 0), (With::Look, cave_test_2, 0), (With::EndOfRow, cave_test_3, 0)]);
         let a = [1, channel.as_ptr() as u64, 3, 4, 5, 6, 7, 8];
         for (icons, look) in [(None, false), (Some(END), false), (Some(MUTED), true)] {
-            if let Some(p) = icons { h.icons(id, &[(290, p, 20, 0)]) }
+            if let Some(p) = icons {
+                h.icons(id, &[(290, p, 20, 0)])
+            }
             // While the row is made, it asks for the look.
             unsafe { cave_test_line = h.entries[1] }
             let (_, l) = h.run(0, a);
@@ -6066,12 +7885,25 @@ mod tests {
         let mut h = Here::new(&[(0xfe8, cave_test_2), (0x908, cave_test_3)], &[], &[(With::Go, cave_test_1, 0)]);
         // What it is, .., the channel.
         let link = |what: u64, id: u64| [what, 1, 77, 0, 0, id];
-        for (wanted, l, joins) in [(0, link(8, id), false), (0, link(8, 0), false), (id, link(9, id), false), (id, link(8, 5), false), (id, link(8, id), true), (0, link(8, id), false)] {
-            if wanted != 0 { h.put(0xfe0, &[wanted]) }
+        for (wanted, l, joins) in [
+            (0, link(8, id), false),
+            (0, link(8, 0), false),
+            (id, link(9, id), false),
+            (id, link(8, 5), false),
+            (id, link(8, id), true),
+            (0, link(8, id), false),
+        ] {
+            if wanted != 0 {
+                h.put(0xfe0, &[wanted])
+            }
             let args = [11, l.as_ptr() as u64, 0, 0, 15, 16, 17, 18];
             let (_, c) = h.run(0, args);
             assert_eq!(c.len(), 1);
-            if joins { assert_eq!(c[0][..4], [2, 11, id, 16]) } else { assert!(c[0][0] == 1 && c[0][1..5] == args[..4]) }
+            if joins {
+                assert_eq!(c[0][..4], [2, 11, id, 16])
+            } else {
+                assert!(c[0][0] == 1 && c[0][1..5] == args[..4])
+            }
             // Once.
             assert_eq!(h.read(0xfe0), if joins { 0 } else { wanted });
         }
@@ -6084,12 +7916,22 @@ mod tests {
             let args = [11, l.as_ptr() as u64, 0, 0, 15, 16, 17, 18];
             let (_, c) = h.run(0, args);
             assert_eq!(c.len(), 1);
-            if joins { assert_eq!((c[0][0], &c[0][2..5]), (4, &[id, 15, 16][..])) } else { assert!(c[0][0] == 1 && c[0][1..5] == args[..4]) }
+            if joins {
+                assert_eq!((c[0][0], &c[0][2..5]), (4, &[id, 15, 16][..]))
+            } else {
+                assert!(c[0][0] == 1 && c[0][1..5] == args[..4])
+            }
         }
         assert_eq!(h.read(0xfe0), 0);
         // Not any more.
         let t = Table { joins: true, ..t };
-        for call in [true, false] { assert!(t.join(id, call)); t.stay(5); assert_ne!(h.read(0xfe0), 0); t.stay(id); assert_eq!(h.read(0xfe0), 0) }
+        for call in [true, false] {
+            assert!(t.join(id, call));
+            t.stay(5);
+            assert_ne!(h.read(0xfe0), 0);
+            t.stay(id);
+            assert_eq!(h.read(0xfe0), 0)
+        }
         // A profile, wherever it's to go.
         let l = link(9, 1);
         h.put(0xff8, &[id]);
@@ -6097,7 +7939,11 @@ mod tests {
             let args = [11, l.as_ptr() as u64, 1, 1, 15, 16, 17, 18];
             let (_, c) = h.run(0, args);
             assert_eq!(c.len(), 1);
-            if user != 0 { assert!(c[0][..5] == [3, 11, id, 0, 0] && c[0][6] == 15) } else { assert!(c[0][0] == 1 && c[0][1..5] == args[..4]) }
+            if user != 0 {
+                assert!(c[0][..5] == [3, 11, id, 0, 0] && c[0][6] == 15)
+            } else {
+                assert!(c[0][0] == 1 && c[0][1..5] == args[..4])
+            }
         }
     }
     #[test]
@@ -6129,7 +7975,8 @@ mod tests {
     fn a_conversation_opens_instead_of_a_link() {
         let _one = ONE.lock().unwrap();
         let id = 600_000_000_000_000_057;
-        let mut h = Here::new(&[(0xfe8, cave_test_2), (0x908, cave_test_3), (0x880, cave_test_popout), (0x8b0, cave_test_5)], &[], &[(With::Go, cave_test_1, 0)]);
+        let mut h =
+            Here::new(&[(0xfe8, cave_test_2), (0x908, cave_test_3), (0x880, cave_test_popout), (0x8b0, cave_test_5)], &[], &[(With::Go, cave_test_1, 0)]);
         let has = |f: &[usize]| Table::new(-1isize as _, h.at, &Cave { functions: f.iter().map(|f| (*f, 1)).collect(), ..Default::default() });
         assert!(!has(&[0x908]).message(id) && h.read(0xff8) == 0);
         let t = has(&[0x908, 0x880, 0x8b0]);
@@ -6154,13 +8001,20 @@ mod tests {
     fn channels_with_a_page_have_nothing_around_it() {
         let _one = ONE.lock().unwrap();
         let id = 600_000_000_000_000_044;
-        let mut h = Here::new(&[], &[], &[(With::No, cave_test_1, 0), (With::No, cave_test_2, 1), (With::Header, cave_test_3, 0), (With::Home, cave_test_4, 0)]);
+        let mut h =
+            Here::new(&[], &[], &[(With::No, cave_test_1, 0), (With::No, cave_test_2, 1), (With::Header, cave_test_3, 0), (With::Home, cave_test_4, 0)]);
         for (look, bare) in [(None, false), (Some(0), false), (Some(VOICE), false), (Some(0xffff), false), (Some(CLOSED), true), (Some(BARE), true)] {
-            if let Some(l) = look { h.icons(id, &[(290, super::CHANNEL, 20, 0), (291, 0, 0, l)]) }
+            if let Some(l) = look {
+                h.icons(id, &[(290, super::CHANNEL, 20, 0), (291, 0, 0, l)])
+            }
             // Asked about others, Discord answers.
             for (entry, args) in [(0, [1, id, 3, 4, 5, 6, 7, 8]), (1, [id, 2, 3, 4, 5, 6, 7, 8])] {
                 let (r, l) = h.run(entry, args);
-                if bare { assert!(r == 0 && l.is_empty(), "{look:?}") } else { assert!(l.len() == 1 && l[0][1..5] == args[..4], "{look:?}") }
+                if bare {
+                    assert!(r == 0 && l.is_empty(), "{look:?}")
+                } else {
+                    assert!(l.len() == 1 && l[0][1..5] == args[..4], "{look:?}")
+                }
                 let (_, l) = h.run(entry, args.map(|a| if a == id { 9 } else { a }));
                 assert_eq!(l.len(), 1);
             }
@@ -6197,20 +8051,35 @@ mod tests {
         // What Discord does in the row: the check, and then whether it's "no button". Its rbp is 0x146 before what it checks.
         static mut SEEN: [u8; 2] = [0, 0];
         let seen = &raw mut SEEN as u64;
-        let mut b = vec![0x55, 0x48, 0xbd]; b.extend((seen - 0x146).to_le_bytes());
-        b.extend([0x48, 0xb8]); b.extend((h.entries[1] as u64).to_le_bytes()); b.extend([0xff, 0xd0, 0x0f, 0x95, 0xc0, 0x88, 0x85]); b.extend(0x147u32.to_le_bytes()); b.extend([0x5d, 0xc3]);
+        let mut b = vec![0x55, 0x48, 0xbd];
+        b.extend((seen - 0x146).to_le_bytes());
+        b.extend([0x48, 0xb8]);
+        b.extend((h.entries[1] as u64).to_le_bytes());
+        b.extend([0xff, 0xd0, 0x0f, 0x95, 0xc0, 0x88, 0x85]);
+        b.extend(0x147u32.to_le_bytes());
+        b.extend([0x5d, 0xc3]);
         h.with_rbx(h.entries[1], 0);
         let at = h.entries[2];
         unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, b.len()) }
-        for (icons, own, none) in [(None, 0, 0), (None, 1, 1), (Some((MUTED, 0)), 0, 0), (Some((END, CLOSED)), 0, 1), (Some((0, CLOSED)), 0, 1), (Some((0, CLOSED)), 1, 1)] {
-            if let Some((place, look)) = icons { h.icons(id, &[(290, super::CHANNEL, 20, 0), (291, place, 0, look)]) }
-            unsafe { *(&raw mut SEEN) = [own, 9]; cave_test_line = at }
+        for (icons, own, none) in
+            [(None, 0, 0), (None, 1, 1), (Some((MUTED, 0)), 0, 0), (Some((END, CLOSED)), 0, 1), (Some((0, CLOSED)), 0, 1), (Some((0, CLOSED)), 1, 1)]
+        {
+            if let Some((place, look)) = icons {
+                h.icons(id, &[(290, super::CHANNEL, 20, 0), (291, place, 0, look)])
+            }
+            unsafe {
+                *(&raw mut SEEN) = [own, 9];
+                cave_test_line = at
+            }
             h.run(0, [1, channel.as_ptr() as u64, 3, 4, 5, 6, 7, 8]);
             assert_eq!(unsafe { *(&raw const SEEN) }, [own, none], "{icons:?}");
             assert_eq!(h.read(0x88) & 0xff, 0);
         }
     }
-    fn channel_look(c: &[u64]) -> (u16, u8) { let b: Vec<u8> = c.iter().flat_map(|x| x.to_le_bytes()).collect(); (u16::from_le_bytes([b[0xfe], b[0xff]]), b[0x104]) }
+    fn channel_look(c: &[u64]) -> (u16, u8) {
+        let b: Vec<u8> = c.iter().flat_map(|x| x.to_le_bytes()).collect();
+        (u16::from_le_bytes([b[0xfe], b[0xff]]), b[0x104])
+    }
 
     /// Needs a real client: `CUTECORD_TEST_EXE=...\Discord.exe cargo test`.
     #[test]
@@ -6244,13 +8113,20 @@ mod tests {
         c.times(&pe).unwrap();
         c.pictures(&pe).unwrap();
         c.open_pictures(&pe).unwrap();
-        for x in &c.calls[c.calls.len() - 3..] { println!("picture of a direct message {:x} -> {:x} {}", x.at, x.to, x.place) }
+        for x in &c.calls[c.calls.len() - 3..] {
+            println!("picture of a direct message {:x} -> {:x} {}", x.at, x.to, x.place)
+        }
         c.panel(&pe).unwrap();
         c.colours(&pe).unwrap();
         assert_eq!(c.values.iter().filter(|v| matches!(v.0, 0xfd0 | 0xfd8)).count(), 2);
         c.friends(&pe).unwrap();
         c.members(&pe).unwrap();
-        println!("members {:x?} {:x?} {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::Members | With::Member)).map(|c| (c.at, c.to)).collect::<Vec<_>>(), c.height, c.values.iter().filter(|v| (0x1100..0x1150).contains(&v.0)).collect::<Vec<_>>());
+        println!(
+            "members {:x?} {:x?} {:x?}",
+            c.calls.iter().filter(|c| matches!(c.with, With::Members | With::Member)).map(|c| (c.at, c.to)).collect::<Vec<_>>(),
+            c.height,
+            c.values.iter().filter(|v| (0x1100..0x1150).contains(&v.0)).collect::<Vec<_>>()
+        );
         assert_eq!(c.values.iter().filter(|v| matches!(v.0, 0x1140 | 0x1148)).count(), 2);
         c.mentions(&pe).unwrap();
         c.dates(&pe).unwrap();
@@ -6271,7 +8147,11 @@ mod tests {
         println!("small profile {:x?}", c.functions.last());
         c.conversations(&pe).unwrap();
         println!("conversation {:x?}", c.functions.last());
-        println!("go {:x?} {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::Go)).map(|c| (c.at, c.to)).collect::<Vec<_>>(), c.functions.iter().find(|f| f.0 == 0xfe8));
+        println!(
+            "go {:x?} {:x?}",
+            c.calls.iter().filter(|c| matches!(c.with, With::Go)).map(|c| (c.at, c.to)).collect::<Vec<_>>(),
+            c.functions.iter().find(|f| f.0 == 0xfe8)
+        );
         c.header(&pe).unwrap();
         c.home(&pe).unwrap();
         c.favorites(&pe).unwrap();
@@ -6279,18 +8159,41 @@ mod tests {
         c.bare(&pe).unwrap();
         println!("bare {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::No | With::Header)).map(|c| (c.at, c.to, c.place)).collect::<Vec<_>>());
         println!("openings {:x?}", c.calls.iter().filter(|c| matches!(c.with, With::Kind)).map(|c| (c.at, c.to)).collect::<Vec<_>>());
-        println!("{:x?}", c.values.iter().chain(&c.functions.iter().map(|f| (f.0, f.1 as u64)).collect::<Vec<_>>()).filter(|v| (0xde0..0xe80).contains(&v.0)).collect::<Vec<_>>());
+        println!(
+            "{:x?}",
+            c.values
+                .iter()
+                .chain(&c.functions.iter().map(|f| (f.0, f.1 as u64)).collect::<Vec<_>>())
+                .filter(|v| (0xde0..0xe80).contains(&v.0))
+                .collect::<Vec<_>>()
+        );
         println!("{:x?} {:x?}", c.functions, c.values);
         let (b, p) = c.place(pe.base, pe.base + 0x3000_0000).unwrap();
         // Two things in one place would be one of them called instead of the other.
         let mut slots: Vec<_> = c.functions.iter().map(|f| f.0).chain(c.values.iter().map(|v| v.0)).collect();
         slots.sort();
-        for w in slots.windows(2) { assert!(w[0] + 8 <= w[1], "{:x} and {:x}", w[0], w[1]) }
+        for w in slots.windows(2) {
+            assert!(w[0] + 8 <= w[1], "{:x} and {:x}", w[0], w[1])
+        }
         // Nor may our code keep something of its own where one of them is.
-        let kept = Regex::new(r"(?m)^\s*(?:\d:\s*)?(?:mov|movss|movsd|movups|movaps|movd|movq|inc|dec|add|sub|and|or|xchg)\s+(?:\w+ ptr )?\[rip \+ D \+ (0x[0-9a-f]+)\]").unwrap();
-        let ours: std::collections::BTreeSet<usize> = kept.captures_iter(include_bytes!("cave.rs")).map(|m| usize::from_str_radix(std::str::from_utf8(&m[1][2..]).unwrap(), 16).unwrap()).collect();
+        let kept = Regex::new(
+            r"(?m)^\s*(?:\d:\s*)?(?:mov|movss|movsd|movups|movaps|movd|movq|inc|dec|add|sub|and|or|xchg)\s+(?:\w+ ptr )?\[rip \+ D \+ (0x[0-9a-f]+)\]",
+        )
+        .unwrap();
+        let ours: std::collections::BTreeSet<usize> =
+            kept.captures_iter(include_bytes!("cave.rs")).map(|m| usize::from_str_radix(std::str::from_utf8(&m[1][2..]).unwrap(), 16).unwrap()).collect();
         assert!(ours.contains(&0x1150) && ours.contains(&0x920));
-        for o in ours { assert!(!slots.iter().any(|s| s + 8 > o && o + 8 > *s), "{o:x} is kept by our code and found") }
-        if let Some(o) = std::env::var_os("CUTECORD_TEST_OUT") { let o = o.into_string().unwrap(); std::fs::write(&o, &b[..TABLE]).unwrap(); std::fs::write(o + ".txt", p.iter().map(|x| format!("{:x} {}\n", x.rva, x.new.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect::<String>()).unwrap(); }
+        for o in ours {
+            assert!(!slots.iter().any(|s| s + 8 > o && o + 8 > *s), "{o:x} is kept by our code and found")
+        }
+        if let Some(o) = std::env::var_os("CUTECORD_TEST_OUT") {
+            let o = o.into_string().unwrap();
+            std::fs::write(&o, &b[..TABLE]).unwrap();
+            std::fs::write(
+                o + ".txt",
+                p.iter().map(|x| format!("{:x} {}\n", x.rva, x.new.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect::<String>(),
+            )
+            .unwrap();
+        }
     }
 }

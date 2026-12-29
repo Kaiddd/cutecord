@@ -5,24 +5,46 @@
 //! to it: the stand-in starts cutecord, which has the original launch the client. If cutecord is gone or
 //! fails, the stand-in just starts the original.
 use anyhow::{bail, Context, Result};
-use std::{ffi::OsString, os::windows::process::CommandExt, path::{Path, PathBuf}, process::{Command, Stdio}, time::{Duration, SystemTime}};
-use windows_sys::Win32::{Foundation::HMODULE, System::{LibraryLoader::*, Threading::DETACHED_PROCESS}, UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY}};
+use std::{
+    ffi::OsString,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, SystemTime},
+};
+use windows_sys::Win32::{
+    Foundation::HMODULE,
+    System::{LibraryLoader::*, Threading::DETACHED_PROCESS},
+    UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY},
+};
 
 const ORIGINAL: &str = "discord-original.exe";
 /// How cutecord recognizes itself. The second half tells Discord's updater what the launcher can do, as in Discord's own.
 #[used]
 static MARK: [u8; 59] = *b"cutecord-stand-in;discord-launcher-capability-version=2;\0\0\0";
 
-fn var(k: &str) -> Result<PathBuf> { std::env::var_os(k).map(PathBuf::from).with_context(|| format!("%{k}% isn't set")) }
-pub fn program() -> Result<PathBuf> { Ok(var("LOCALAPPDATA")?.join("cutecord").join("cutecord.exe")) }
+fn var(k: &str) -> Result<PathBuf> {
+    std::env::var_os(k).map(PathBuf::from).with_context(|| format!("%{k}% isn't set"))
+}
+pub fn program() -> Result<PathBuf> {
+    Ok(var("LOCALAPPDATA")?.join("cutecord").join("cutecord.exe"))
+}
 
-fn is_ours(p: &Path) -> bool { std::fs::read(p).is_ok_and(|b| memchr::memmem::find(&b, &std::hint::black_box(&MARK)[..18]).is_some()) }
+fn is_ours(p: &Path) -> bool {
+    std::fs::read(p).is_ok_and(|b| memchr::memmem::find(&b, &std::hint::black_box(&MARK)[..18]).is_some())
+}
 
 /// Discord's own launcher.
 pub fn launcher(root: &Path) -> Result<PathBuf> {
     let (now, kept) = (root.join("Discord.exe"), root.join(ORIGINAL));
-    if kept.is_file() && is_ours(&now) { return Ok(kept) }
-    if now.is_file() { Ok(now) } else { bail!("no Discord at {}", root.display()) }
+    if kept.is_file() && is_ours(&now) {
+        return Ok(kept);
+    }
+    if now.is_file() {
+        Ok(now)
+    } else {
+        bail!("no Discord at {}", root.display())
+    }
 }
 
 /// When this is the stand-in: start cutecord, or else Discord as it is.
@@ -30,38 +52,57 @@ pub fn stand_in() -> bool {
     let Ok(me) = std::env::current_exe() else { return false };
     let (Some(root), true) = (me.parent(), me.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Discord.exe"))) else { return false };
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    unsafe { AllowSetForegroundWindow(ASFW_ANY); }
+    unsafe {
+        AllowSetForegroundWindow(ASFW_ANY);
+    }
     let ours = program().is_ok_and(|p| Command::new(p).arg("launch").arg(root).args(&args).current_dir(root).spawn().is_ok());
-    if !ours { if let Err(e) = Command::new(root.join(ORIGINAL)).args(&args).current_dir(root).spawn() { crate::win::error(&format!("Discord's launcher is missing: {e}\n\nReinstall Discord from discord.com/download.")) } }
+    if !ours {
+        if let Err(e) = Command::new(root.join(ORIGINAL)).args(&args).current_dir(root).spawn() {
+            crate::win::error(&format!("Discord's launcher is missing: {e}\n\nReinstall Discord from discord.com/download."))
+        }
+    }
     true
 }
 
 /// Replaces a file that may be running: a running program can be renamed, not overwritten.
 fn replace(new: &Path, at: &Path) -> Result<()> {
-    if std::fs::rename(new, at).is_ok() { return Ok(()) }
+    if std::fs::rename(new, at).is_ok() {
+        return Ok(());
+    }
     let old = at.with_extension(format!("old{}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis()));
     std::fs::rename(at, &old).with_context(|| format!("replacing {}", at.display()))?;
-    if let Err(e) = std::fs::rename(new, at) { let _ = std::fs::rename(&old, at); return Err(e).with_context(|| format!("replacing {}", at.display())) }
+    if let Err(e) = std::fs::rename(new, at) {
+        let _ = std::fs::rename(&old, at);
+        return Err(e).with_context(|| format!("replacing {}", at.display()));
+    }
     let _ = std::fs::remove_file(old);
     Ok(())
 }
 fn clean(dir: &Path) {
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = f.path();
-        if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.strip_prefix("old").is_some_and(|n| n.len() > 9 && n.bytes().all(|b| b.is_ascii_digit()))) { let _ = std::fs::remove_file(p); }
+        if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.strip_prefix("old").is_some_and(|n| n.len() > 9 && n.bytes().all(|b| b.is_ascii_digit()))) {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
 /// Puts the stand-in where Discord's launcher is.
 fn patch(root: &Path) -> Result<()> {
     let (now, kept, tmp) = (root.join("Discord.exe"), root.join(ORIGINAL), root.join("discord-cutecord.tmp"));
-    if !now.is_file() { bail!("no Discord at {}", root.display()) }
+    if !now.is_file() {
+        bail!("no Discord at {}", root.display())
+    }
     if !is_ours(&now) {
         std::fs::copy(&now, &tmp).context("keeping Discord's launcher")?;
         replace(&tmp, &kept)?;
-    } else if !kept.is_file() { bail!("Discord's own launcher is gone; reinstall Discord from discord.com/download") }
+    } else if !kept.is_file() {
+        bail!("Discord's own launcher is gone; reinstall Discord from discord.com/download")
+    }
     std::fs::copy(std::env::current_exe()?, &tmp).context("copying cutecord")?;
-    if let Err(e) = resources(&kept, &tmp) { eprintln!("icon: {e:#}") }
+    if let Err(e) = resources(&kept, &tmp) {
+        eprintln!("icon: {e:#}")
+    }
     replace(&tmp, &now)?;
     clean(root);
     Ok(())
@@ -69,11 +110,18 @@ fn patch(root: &Path) -> Result<()> {
 
 /// Gives the stand-in the launcher's icons, so shortcuts keep looking the same, and its settings, which the updater reads.
 fn resources(from: &Path, to: &Path) -> Result<()> {
-    unsafe extern "system" fn name(_: HMODULE, _: *const u16, n: *const u16, l: isize) -> i32 { unsafe { (*(l as *mut Vec<usize>)).push(n as usize); } 1 }
+    unsafe extern "system" fn name(_: HMODULE, _: *const u16, n: *const u16, l: isize) -> i32 {
+        unsafe {
+            (*(l as *mut Vec<usize>)).push(n as usize);
+        }
+        1
+    }
     let w = |p: &Path| p.display().to_string().encode_utf16().chain([0]).collect::<Vec<u16>>();
     unsafe {
         let m = LoadLibraryExW(w(from).as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-        if m.is_null() { bail!("reading the launcher's resources failed") }
+        if m.is_null() {
+            bail!("reading the launcher's resources failed")
+        }
         let up = BeginUpdateResourceW(w(to).as_ptr(), 0);
         let mut ok = !up.is_null();
         // icons, settings, icon groups
@@ -82,14 +130,20 @@ fn resources(from: &Path, to: &Path) -> Result<()> {
             EnumResourceNamesW(m, kind as _, Some(name), &mut names as *mut _ as isize);
             for n in names.into_iter().filter(|n| *n < 0x10000) {
                 let r = FindResourceW(m, n as _, kind as _);
-                if r.is_null() { continue }
+                if r.is_null() {
+                    continue;
+                }
                 let (d, len) = (LockResource(LoadResource(m, r)), SizeofResource(m, r));
                 ok &= !d.is_null() && UpdateResourceW(up, kind as _, n as _, 1033, d, len) != 0;
             }
         }
-        if !up.is_null() { ok &= EndUpdateResourceW(up, !ok as i32) != 0; }
+        if !up.is_null() {
+            ok &= EndUpdateResourceW(up, !ok as i32) != 0;
+        }
         windows_sys::Win32::Foundation::FreeLibrary(m);
-        if !ok { bail!("writing them failed") }
+        if !ok {
+            bail!("writing them failed")
+        }
     }
     Ok(())
 }
@@ -103,7 +157,10 @@ pub fn keep(root: PathBuf) {
         loop {
             let s = stamp(&exe);
             // Only once it has stopped changing.
-            if s.is_some() && s != good && s == last { settle(&root); good = stamp(&exe) }
+            if s.is_some() && s != good && s == last {
+                settle(&root);
+                good = stamp(&exe)
+            }
             last = s;
             std::thread::sleep(Duration::from_secs(2));
         }
@@ -111,16 +168,25 @@ pub fn keep(root: PathBuf) {
 }
 /// Takes the launcher's place again if it lost it, as long as cutecord is installed.
 pub fn settle(root: &Path) {
-    if !root.join(ORIGINAL).is_file() || is_ours(&root.join("Discord.exe")) { return }
-    match patch(root) { Ok(()) => eprintln!("put cutecord back after Discord's updater"), Err(e) => eprintln!("putting cutecord back: {e:#}") }
+    if !root.join(ORIGINAL).is_file() || is_ours(&root.join("Discord.exe")) {
+        return;
+    }
+    match patch(root) {
+        Ok(()) => eprintln!("put cutecord back after Discord's updater"),
+        Err(e) => eprintln!("putting cutecord back: {e:#}"),
+    }
 }
 /// For a Discord that was already open when cutecord was installed: `keep` until it's closed.
 pub fn wait(root: &Path) {
     let id = u32::MAX;
-    if crate::win::claimed(id) { return }
+    if crate::win::claimed(id) {
+        return;
+    }
     crate::win::claim(id);
     keep(root.into());
-    while crate::win::processes_under(root).iter().any(|p| !crate::win::claimed(*p)) { std::thread::sleep(Duration::from_secs(1)) }
+    while crate::win::processes_under(root).iter().any(|p| !crate::win::claimed(*p)) {
+        std::thread::sleep(Duration::from_secs(1))
+    }
     settle(root);
 }
 
@@ -138,7 +204,17 @@ pub fn install(root: &Path) -> Result<()> {
     patch(root)?;
     // Earlier versions had their own shortcut.
     let _ = std::fs::remove_file(var("APPDATA")?.join(r"Microsoft\Windows\Start Menu\Programs\cutecord.lnk"));
-    if !crate::win::processes_under(root).is_empty() { Command::new(&exe).arg("wait").arg(root).current_dir(dir).creation_flags(DETACHED_PROCESS).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?; }
+    if !crate::win::processes_under(root).is_empty() {
+        Command::new(&exe)
+            .arg("wait")
+            .arg(root)
+            .current_dir(dir)
+            .creation_flags(DETACHED_PROCESS)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+    }
     println!("Installed. Open Discord as usual; if it's open now, quit it from the tray first.");
     Ok(())
 }
@@ -146,17 +222,33 @@ pub fn install(root: &Path) -> Result<()> {
 /// Settings stay, so installing again picks up where you left off.
 pub fn uninstall(root: &Path) -> Result<()> {
     let (now, kept, exe) = (root.join("Discord.exe"), root.join(ORIGINAL), program()?);
-    if kept.is_file() { if is_ours(&now) { replace(&kept, &now)? } else { std::fs::remove_file(&kept)? } }
+    if kept.is_file() {
+        if is_ours(&now) {
+            replace(&kept, &now)?
+        } else {
+            std::fs::remove_file(&kept)?
+        }
+    }
     clean(root);
-    if exe.exists() { let old = exe.with_extension("old0000000000"); let _ = std::fs::remove_file(&old); std::fs::rename(&exe, &old)?; let _ = std::fs::remove_file(old); }
+    if exe.exists() {
+        let old = exe.with_extension("old0000000000");
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(&exe, &old)?;
+        let _ = std::fs::remove_file(old);
+    }
     println!("Uninstalled. Discord has its own launcher back.");
     // Its cache still has what the plugins made of the servers.
     let store = root.join("phoenix").join("store");
     let open = !crate::win::processes_under(root).is_empty();
     // Discord on its own would send the crash reports of the time with cutecord.
-    if !open && crate::settings::Settings::load().plugins.no_track { crate::crashes::drop_unsent(root); }
+    if !open && crate::settings::Settings::load().plugins.no_track {
+        crate::crashes::drop_unsent(root);
+    }
     if open || !crate::servers::forget(&store, &crate::settings::dir()) {
-        println!("Discord is open. Quit it from the tray, then run this again or delete {}, so that nothing of cutecord's stays in Discord's cache.", store.display())
+        println!(
+            "Discord is open. Quit it from the tray, then run this again or delete {}, so that nothing of cutecord's stays in Discord's cache.",
+            store.display()
+        )
     }
     Ok(())
 }

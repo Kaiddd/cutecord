@@ -3,7 +3,10 @@
 //! Discord makes the address of a picture for the size it's shown in, except on hosts whose addresses it leaves alone.
 //! Where it looks at the host, our code also leaves alone the addresses `messages::picture` made. If there's more room
 //! than a picture in chat ever gets (550x350), it's the big view, and that gets the original.
-use crate::{scan::{Patch, Pe}, sidebar::Extension};
+use crate::{
+    scan::{Patch, Pe},
+    sidebar::Extension,
+};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 use std::sync::atomic::AtomicBool;
@@ -19,7 +22,8 @@ pub const END: &str = "&animated=true";
 
 // In place of the function that says whether the host is one of those. The address is in rbx, its length in rdi, the size it's for
 // in r15 (two doubles).
-core::arch::global_asm!(r#"
+core::arch::global_asm!(
+    r#"
 .globl cc_sized
 .globl cc_sized_memory
 .globl cc_sized_hosts
@@ -92,8 +96,14 @@ cc_sized:
 cc_sized_memory: .quad 0
 cc_sized_hosts: .quad 0
 cc_sized_end:
-"#);
-extern "C" { fn cc_sized(); static cc_sized_memory: u8; static cc_sized_hosts: u8; static cc_sized_end: u8; }
+"#
+);
+extern "C" {
+    fn cc_sized();
+    static cc_sized_memory: u8;
+    static cc_sized_hosts: u8;
+    static cc_sized_end: u8;
+}
 
 /// The instructions, and where in them the shared memory's address and that of Discord's function go.
 fn code() -> (Vec<u8>, usize, usize) {
@@ -121,13 +131,19 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         let (a, z) = pe.function_range(at)?;
         let d = pe.bytes(a, z - a).context("code")?;
         let (Some(g), Some(h), Some(b)) = (given.captures(d), host.captures(d), big.captures(d)) else { continue };
-        if int(&g[1]) != int(&g[2]) + 8 || !copied.is_match(d) || host.find_iter(d).count() != 1 { continue }
+        if int(&g[1]) != int(&g[2]) + 8 || !copied.is_match(d) || host.find_iter(d).count() != 1 {
+            continue;
+        }
         let sizes = pe.bytes(to(a + b.get(1).unwrap().start())?, 0x60).context("code")?;
-        if memchr::memmem::find(sizes, b"\xf2\x44\x0f\x10\x12\xf2\x44\x0f\x10\x4a\x08").is_none() { continue }
+        if memchr::memmem::find(sizes, b"\xf2\x44\x0f\x10\x12\xf2\x44\x0f\x10\x4a\x08").is_none() {
+            continue;
+        }
         // The first host is the one of the originals.
         let list = to(a + h.get(1).unwrap().start())?;
         let name = pe.u64_at(list).and_then(|p| p.checked_sub(pe.base)).and_then(|p| pe.bytes(p, 18));
-        if name != Some(b"cdn.discordapp.com") || pe.u64_at(list + 8) != Some(18) { continue }
+        if name != Some(b"cdn.discordapp.com") || pe.u64_at(list + 8) != Some(18) {
+            continue;
+        }
         let c = h.get(3).unwrap();
         found.push((a + c.start(), c.as_bytes().to_vec(), to(a + c.start())?));
     }
@@ -142,7 +158,10 @@ mod tests {
     #[test]
     fn addresses_with_a_size_are_left_alone() {
         // Discord's: whether it's rcx's host.
-        extern "C" fn hosts(h: *const [usize; 2], _: usize, n: usize) -> bool { assert_eq!(n, 2); unsafe { (*h)[1] == 1 } }
+        extern "C" fn hosts(h: *const [usize; 2], _: usize, n: usize) -> bool {
+            assert_eq!(n, 2);
+            unsafe { (*h)[1] == 1 }
+        }
         let (mut c, memory, next) = code();
         let mut mem = vec![0u8; ROOM];
         c[next..next + 8].copy_from_slice(&(hosts as *const () as u64).to_le_bytes());
@@ -166,12 +185,16 @@ mod tests {
         let own = format!("https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm={}", "f".repeat(64));
         let (all, less) = (format!("{own}{END}"), format!("{own}{END}&width=1789&height=1342"));
         // Others are Discord's to decide.
-        for (known, url) in [(true, &all), (false, &own), (true, &own)] { assert_eq!(run(with, known, url, [550., 350.]), (known, url.clone())) }
+        for (known, url) in [(true, &all), (false, &own), (true, &own)] {
+            assert_eq!(run(with, known, url, [550., 350.]), (known, url.clone()))
+        }
         assert_eq!(run(with, false, "data:", [550., 350.]), (false, "data:".into()));
         // In chat it's what we asked for, and in the big view the original.
         for url in [&all, &less] {
             assert_eq!(run(with, false, url, [550., 350.]), (true, url.clone()));
-            for _ in 0..40 { assert_eq!(run(with, false, url, [1280., 640.]), (true, own.replace("media.discordapp.net", "cdn.discordapp.com"))) }
+            for _ in 0..40 {
+                assert_eq!(run(with, false, url, [1280., 640.]), (true, own.replace("media.discordapp.net", "cdn.discordapp.com")))
+            }
             // Without memory, or if it's too long, the big view is as Discord wants it.
             assert_eq!(run(without, false, url, [1920., 1080.]), (false, own.clone()));
         }

@@ -22,35 +22,74 @@ const RECORD: usize = 64;
 const WHAT: &str = "settings section";
 
 #[derive(serde::Serialize, serde::Deserialize)]
-enum To { Image(usize), Blob(usize) }
+enum To {
+    Image(usize),
+    Blob(usize),
+}
 
 /// Data to put near Discord's code, and the places that should use it. Final once both addresses are known.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
-pub struct Extension { blob: Vec<u8>, #[serde(default)] memory: usize, pointers: Vec<(usize, To)>, offsets: Vec<(usize, usize, usize)>, leas: Vec<(usize, Vec<u8>, usize)>, patches: Vec<Patch> }
+pub struct Extension {
+    blob: Vec<u8>,
+    #[serde(default)]
+    memory: usize,
+    pointers: Vec<(usize, To)>,
+    offsets: Vec<(usize, usize, usize)>,
+    leas: Vec<(usize, Vec<u8>, usize)>,
+    patches: Vec<Patch>,
+}
 
 impl Extension {
-    pub fn len(&self) -> usize { self.blob.len() }
+    pub fn len(&self) -> usize {
+        self.blob.len()
+    }
     /// Whether a function of Discord's goes there.
-    pub fn uses(&self, at: usize) -> bool { self.pointers.iter().any(|p| p.0 == at) }
-    pub fn changes(&self) -> usize { self.leas.len() + self.patches.len() }
-    fn align(&mut self, n: usize) -> usize { self.blob.resize(self.blob.len().next_multiple_of(n), 0); self.blob.len() }
-    fn text(&mut self, t: &str) -> usize { let at = self.blob.len(); self.blob.extend(t.bytes()); at }
+    pub fn uses(&self, at: usize) -> bool {
+        self.pointers.iter().any(|p| p.0 == at)
+    }
+    pub fn changes(&self) -> usize {
+        self.leas.len() + self.patches.len()
+    }
+    fn align(&mut self, n: usize) -> usize {
+        self.blob.resize(self.blob.len().next_multiple_of(n), 0);
+        self.blob.len()
+    }
+    fn text(&mut self, t: &str) -> usize {
+        let at = self.blob.len();
+        self.blob.extend(t.bytes());
+        at
+    }
 
     /// Code to run instead of functions of Discord's, by changing calls of them. `memory`: where the address of the
     /// shared memory goes in it. `functions`: where the addresses of Discord's functions go, and the functions.
     /// `calls`: the calls, and where in the code they go now.
     pub fn hooks(code: Vec<u8>, memory: usize, functions: Vec<(usize, usize)>, calls: Vec<(Patch, usize)>) -> Self {
-        Self { blob: code, memory, pointers: functions.into_iter().map(|(o, f)| (o, To::Image(f))).collect(), leas: calls.into_iter().map(|(c, o)| (c.rva, c.old, o)).collect(), ..Default::default() }
+        Self {
+            blob: code,
+            memory,
+            pointers: functions.into_iter().map(|(o, f)| (o, To::Image(f))).collect(),
+            leas: calls.into_iter().map(|(c, o)| (c.rva, c.old, o)).collect(),
+            ..Default::default()
+        }
     }
     /// A whole program: `addresses` are where it needs those of its own parts, `config` where the shared memory's goes.
     /// `functions`: where in it, and Discord's functions. `own`: the same for parts of the program.
-    pub fn program(image: &[u8], config: usize, addresses: &[(usize, usize)], functions: Vec<(usize, usize)>, own: &[(usize, usize)], calls: Vec<(Patch, usize)>) -> Self {
+    pub fn program(
+        image: &[u8],
+        config: usize,
+        addresses: &[(usize, usize)],
+        functions: Vec<(usize, usize)>,
+        own: &[(usize, usize)],
+        calls: Vec<(Patch, usize)>,
+    ) -> Self {
         let mut x = Self::hooks(image.into(), config, functions, calls);
         x.pointers.extend(addresses.iter().chain(own).map(|(o, to)| (*o, To::Blob(*to))));
         x
     }
     /// Replaces the first byte of six by a call to a part of ours at `to`, instead of what they do.
-    pub fn instead(&mut self, pe: &Pe, at: usize, to: usize) -> Result<()> { self.instead_of(pe, at, 6, to) }
+    pub fn instead(&mut self, pe: &Pe, at: usize, to: usize) -> Result<()> {
+        self.instead_of(pe, at, 6, to)
+    }
     /// The same for a different number of bytes.
     pub fn instead_of(&mut self, pe: &Pe, at: usize, len: usize, to: usize) -> Result<()> {
         let old = pe.bytes(at, len).context("code")?;
@@ -61,33 +100,66 @@ impl Extension {
         Ok(())
     }
     /// A number for one of the slots.
-    pub fn number(&mut self, at: usize, n: usize) { self.blob[at..at + 8].copy_from_slice(&(n as u64).to_le_bytes()) }
-    pub fn share(&mut self, at: usize) { self.blob[self.memory..self.memory + 8].copy_from_slice(&(at as u64).to_le_bytes()) }
+    pub fn number(&mut self, at: usize, n: usize) {
+        self.blob[at..at + 8].copy_from_slice(&(n as u64).to_le_bytes())
+    }
+    pub fn share(&mut self, at: usize) {
+        self.blob[self.memory..self.memory + 8].copy_from_slice(&(at as u64).to_le_bytes())
+    }
 
     /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`.
     pub fn place(&self, base: usize, at: usize) -> Result<(Vec<u8>, Vec<Patch>)> {
         let mut b = self.blob.clone();
-        for (o, to) in &self.pointers { let p = match to { To::Image(r) => base + r, To::Blob(o) => at + o }; b[*o..o + 8].copy_from_slice(&(p as u64).to_le_bytes()) }
-        for (o, target, from) in &self.offsets { b[*o..o + 4].copy_from_slice(&i32::try_from((base + target) as i64 - (at + from) as i64)?.to_le_bytes()) }
+        for (o, to) in &self.pointers {
+            let p = match to {
+                To::Image(r) => base + r,
+                To::Blob(o) => at + o,
+            };
+            b[*o..o + 8].copy_from_slice(&(p as u64).to_le_bytes())
+        }
+        for (o, target, from) in &self.offsets {
+            b[*o..o + 4].copy_from_slice(&i32::try_from((base + target) as i64 - (at + from) as i64)?.to_le_bytes())
+        }
         let mut p = self.patches.clone();
-        for (rva, old, o) in &self.leas { p.push(Patch { what: WHAT.into(), rva: *rva, old: old.clone(), new: i32::try_from((at + o) as i64 - (base + rva + 4) as i64)?.to_le_bytes().into() }) }
+        for (rva, old, o) in &self.leas {
+            p.push(Patch {
+                what: WHAT.into(),
+                rva: *rva,
+                old: old.clone(),
+                new: i32::try_from((at + o) as i64 - (base + rva + 4) as i64)?.to_le_bytes().into(),
+            })
+        }
         Ok((b, p))
     }
 }
 
-fn i32_at(pe: &Pe, rva: usize) -> Option<i64> { Some(i32::from_le_bytes(pe.bytes(rva, 4)?.try_into().ok()?) as i64) }
-fn q(pe: &Pe, rva: usize) -> Option<usize> { Some(u64::from_le_bytes(pe.bytes(rva, 8)?.try_into().ok()?) as usize) }
+fn i32_at(pe: &Pe, rva: usize) -> Option<i64> {
+    Some(i32::from_le_bytes(pe.bytes(rva, 4)?.try_into().ok()?) as i64)
+}
+fn q(pe: &Pe, rva: usize) -> Option<usize> {
+    Some(u64::from_le_bytes(pe.bytes(rva, 8)?.try_into().ok()?) as usize)
+}
 /// Where a `lea reg, [rip+x]` points.
-fn lea(pe: &Pe, rva: usize) -> Option<usize> { let b = pe.bytes(rva, 3)?; (b[0] & 0xfb == 0x48 && b[1] == 0x8d && b[2] & 0xc7 == 5).then(|| (rva as i64 + 7 + i32_at(pe, rva + 3).unwrap_or(0)) as usize) }
+fn lea(pe: &Pe, rva: usize) -> Option<usize> {
+    let b = pe.bytes(rva, 3)?;
+    (b[0] & 0xfb == 0x48 && b[1] == 0x8d && b[2] & 0xc7 == 5).then(|| (rva as i64 + 7 + i32_at(pe, rva + 3).unwrap_or(0)) as usize)
+}
 /// Where entry `i` of a jump table leads.
-fn jump(pe: &Pe, table: usize, i: usize) -> Option<usize> { usize::try_from(table as i64 + i32_at(pe, table + i * 4)?).ok() }
+fn jump(pe: &Pe, table: usize, i: usize) -> Option<usize> {
+    usize::try_from(table as i64 + i32_at(pe, table + i * 4)?).ok()
+}
 
-struct Record { pages: Vec<u8>, key: String }
+struct Record {
+    pages: Vec<u8>,
+    key: String,
+}
 fn record(pe: &Pe, rva: usize) -> Option<Record> {
     let v: Vec<usize> = (0..8).map(|i| q(pe, rva + i * 8)).collect::<Option<_>>()?;
     let text = |p: usize, n: usize| Some(String::from_utf8(pe.bytes(p.checked_sub(pe.base)?, (1..=80).contains(&n).then_some(n)?)?.to_vec()).ok()?);
     let key = text(v[1], v[2])?;
-    if v[0] > 1 || !key.bytes().all(|c| c.is_ascii_uppercase() || c == b'_') || !(1..=40).contains(&v[7]) { return None }
+    if v[0] > 1 || !key.bytes().all(|c| c.is_ascii_uppercase() || c == b'_') || !(1..=40).contains(&v[7]) {
+        return None;
+    }
     text(v[3], v[4])?;
     let pages = pe.bytes(v[6].checked_sub(pe.base)?, v[7])?.to_vec();
     pages.iter().all(|p| (*p as usize) < FIRST).then_some(Record { pages, key })
@@ -101,13 +173,21 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     for s in pe.find_rdata(b"USER_SETTINGS_STAFF_ONLY_SECTION")? {
         for p in pe.find_rdata(&(pe.base + s).to_le_bytes())? {
             let mut start = p - 8;
-            if record(pe, start).is_none() { continue }
-            while record(pe, start - RECORD).is_some() { start -= RECORD }
+            if record(pe, start).is_none() {
+                continue;
+            }
+            while record(pe, start - RECORD).is_some() {
+                start -= RECORD
+            }
             let v: Vec<Record> = (0..).map_while(|i| record(pe, start + i * RECORD)).collect();
-            if v.len() >= 3 && !tables.iter().any(|t| t.0 == start) { tables.push((start, v)) }
+            if v.len() >= 3 && !tables.iter().any(|t| t.0 == start) {
+                tables.push((start, v))
+            }
         }
     }
-    if tables.is_empty() { bail!("{WHAT}: no table of sections") }
+    if tables.is_empty() {
+        bail!("{WHAT}: no table of sections")
+    }
     let logout = pe.find_rdata(b"logout_sidebar_item")?;
     let panel = pe.find_rdata(b"experiments_panel")?;
     let titled = pe.find_rdata(b"Build Overrides")?;
@@ -116,9 +196,17 @@ pub fn find(pe: &Pe) -> Result<Extension> {
 
     // The desktop sidebar is the code that uses a table and ends with "Log Out".
     let with_logout: HashSet<usize> = refs.iter().filter(|r| logout.contains(&r.1)).filter_map(|r| pe.function_start(r.0).ok()).collect();
-    let mut found = refs.iter().filter_map(|r| { let f = pe.function_start(r.0).ok()?; Some((f, tables.iter().find(|t| t.0 == r.1)?)) }).filter(|f| with_logout.contains(&f.0));
+    let mut found = refs
+        .iter()
+        .filter_map(|r| {
+            let f = pe.function_start(r.0).ok()?;
+            Some((f, tables.iter().find(|t| t.0 == r.1)?))
+        })
+        .filter(|f| with_logout.contains(&f.0));
     let (sidebar, (table, sections)) = found.next().context("settings section: sidebar code not found")?;
-    if found.any(|f| f.0 != sidebar || f.1 .0 != *table) { bail!("{WHAT}: more than one sidebar") }
+    if found.any(|f| f.0 != sidebar || f.1 .0 != *table) {
+        bail!("{WHAT}: more than one sidebar")
+    }
     let n = sections.len();
     let before = sections.iter().position(|s| s.key == "BILLING").context("settings section: no Billing section")?;
 
@@ -126,10 +214,17 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let mut functions: Vec<(usize, Vec<usize>)> = vec![];
     for (r, t) in refs.iter().filter(|r| (*table..table + n * RECORD).contains(&r.1)) {
         // The last section is also used by itself; the original does for that.
-        if *t == table + (n - 1) * RECORD { continue }
-        if t != table { bail!("{WHAT}: unexpected use of the table at {r:#x}") }
+        if *t == table + (n - 1) * RECORD {
+            continue;
+        }
+        if t != table {
+            bail!("{WHAT}: unexpected use of the table at {r:#x}")
+        }
         let f = pe.function_start(*r)?;
-        match functions.iter_mut().find(|x| x.0 == f) { Some(x) => x.1.push(*r), None => functions.push((f, vec![*r])) }
+        match functions.iter_mut().find(|x| x.0 == f) {
+            Some(x) => x.1.push(*r),
+            None => functions.push((f, vec![*r])),
+        }
     }
     let ends = Regex::new(&format!(r"(?s-u)[\x48\x49]\x81[\xf8-\xff]{}", hex(&((n * RECORD) as u32).to_le_bytes())))?;
     for (f, uses) in &functions {
@@ -139,17 +234,36 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         for m in ends.find_iter(pe.bytes(a, b - a).context("code")?) {
             any = true;
             let at = a + m.start() + 3;
-            x.patches.push(Patch { what: WHAT.into(), rva: at, old: ((n * RECORD) as u32).to_le_bytes().into(), new: (((n + 1) * RECORD) as u32).to_le_bytes().into() });
+            x.patches.push(Patch {
+                what: WHAT.into(),
+                rva: at,
+                old: ((n * RECORD) as u32).to_le_bytes().into(),
+                new: (((n + 1) * RECORD) as u32).to_le_bytes().into(),
+            });
             if *f == sidebar {
                 // After the loop, the number of the last section shown decides on a divider above "Log Out".
-                let to = pe.bytes(at + 4, 2).filter(|b| b == b"\x0f\x84").and_then(|_| i32_at(pe, at + 6)).context("settings section: end of the loop")? + at as i64 + 10;
+                let to = pe.bytes(at + 4, 2).filter(|b| b == b"\x0f\x84").and_then(|_| i32_at(pe, at + 6)).context("settings section: end of the loop")?
+                    + at as i64
+                    + 10;
                 let d = pe.bytes(to as usize, 0x100).context("code")?;
-                let last: Vec<usize> = (0..d.len() - 6).filter(|i| d[*i] & 0xfe == 0x48 && d[i + 1] == 0x83 && d[i + 2] & 0xf8 == 0xf8 && d[i + 3] as usize == n - 1 && (d[i + 4] == 0x74 || d[i + 4] == 0x0f && d[i + 5] == 0x84)).collect();
-                if last.len() != 1 { bail!("{WHAT}: found {} checks for the last section", last.len()) }
+                let last: Vec<usize> = (0..d.len() - 6)
+                    .filter(|i| {
+                        d[*i] & 0xfe == 0x48
+                            && d[i + 1] == 0x83
+                            && d[i + 2] & 0xf8 == 0xf8
+                            && d[i + 3] as usize == n - 1
+                            && (d[i + 4] == 0x74 || d[i + 4] == 0x0f && d[i + 5] == 0x84)
+                    })
+                    .collect();
+                if last.len() != 1 {
+                    bail!("{WHAT}: found {} checks for the last section", last.len())
+                }
                 x.patches.push(Patch { what: WHAT.into(), rva: to as usize + last[0] + 3, old: vec![n as u8 - 1], new: vec![n as u8] });
             }
         }
-        if !any { bail!("{WHAT}: a loop over the sections has no end") }
+        if !any {
+            bail!("{WHAT}: a loop over the sections has no end")
+        }
         x.leas.extend(uses.iter().map(|u| (u + 3, vec![], 0)));
     }
 
@@ -158,7 +272,9 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let list = x.blob.len();
     x.blob.extend((FIRST..PAGES).map(|p| p as u8));
     let at = x.align(16);
-    for l in &mut x.leas { l.2 = at }
+    for l in &mut x.leas {
+        l.2 = at
+    }
     for i in 0..=n {
         let o = at + i * RECORD;
         if i == before {
@@ -167,7 +283,9 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         } else {
             let from = table + (i - (i > before) as usize) * RECORD;
             x.blob.extend(pe.bytes(from, RECORD).context("table")?);
-            for f in [8, 24, 48] { x.pointers.push((o + f, To::Image(q(pe, from + f).context("table")? - pe.base))) }
+            for f in [8, 24, 48] {
+                x.pointers.push((o + f, To::Image(q(pe, from + f).context("table")? - pe.base)))
+            }
         }
     }
     let last = 1 + sections.iter().flat_map(|s| &s.pages).copied().max().unwrap_or(0) as usize;
@@ -182,7 +300,9 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         // lea rdx, "Build Overrides"; mov r8d, 15; ...
         let b = pe.bytes(*r, 13).context("titles")?;
         if (0..last).any(|i| jump(pe, t, i) == Some(*r)) && b[2] == 0x15 && b[7..13] == [0x41, 0xb8, 15, 0, 0, 0] {
-            if names.is_some() { bail!("{WHAT}: more than one title function") }
+            if names.is_some() {
+                bail!("{WHAT}: more than one title function")
+            }
             (names, plain) = (Some((f + m.start(), t)), Some(*r));
         }
     }
@@ -198,8 +318,13 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         stubs.push(s);
     }
     let t = x.align(4);
-    for i in 0..FIRST { x.offsets.push((t + i * 4, jump(pe, name_table, i).filter(|_| i < last).unwrap_or(plain), t)); x.blob.extend([0; 4]) }
-    for s in &stubs { x.blob.extend((*s as i32 - t as i32).to_le_bytes()) }
+    for i in 0..FIRST {
+        x.offsets.push((t + i * 4, jump(pe, name_table, i).filter(|_| i < last).unwrap_or(plain), t));
+        x.blob.extend([0; 4])
+    }
+    for s in &stubs {
+        x.blob.extend((*s as i32 - t as i32).to_le_bytes())
+    }
     x.leas.push((name_lea + 3, vec![], t));
 
     // Icons: a list of icon numbers by page. The names of all icons are in the client too, in order;
@@ -216,8 +341,12 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let names = pe.icon_names()?.into_iter().find(|l| bell.is_some() && l.iter().position(|n| n == "Bell").map(|i| i as u16) == bell);
     let spare = page_named("Build Overrides").and_then(icon_of).context("settings section: no icon")?;
     let t = x.align(4);
-    for p in 0..FIRST { x.blob.extend(icon_of(p).filter(|_| p < last).unwrap_or(spare).to_le_bytes()) }
-    for (_, name) in ENTRIES { x.blob.extend(names.as_ref().and_then(|l| l.iter().position(|n| n == name)).map_or(spare, |i| i as u16).to_le_bytes()) }
+    for p in 0..FIRST {
+        x.blob.extend(icon_of(p).filter(|_| p < last).unwrap_or(spare).to_le_bytes())
+    }
+    for (_, name) in ENTRIES {
+        x.blob.extend(names.as_ref().and_then(|l| l.iter().position(|n| n == name)).map_or(spare, |i| i as u16).to_le_bytes())
+    }
     x.leas.push((icon_lea + 3, vec![], t));
 
     // What a page shows: switches over the open page's number, a field of the settings view.
@@ -226,17 +355,27 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let mut field = None;
     for (r, _) in refs.iter().filter(|r| panel.contains(&r.1)) {
         let (a, b) = pe.function_range(*r)?;
-        if a.abs_diff(sidebar) > 1 << 20 { continue }
-        if let Some(c) = field_switch.captures(pe.bytes(a, b - a).unwrap_or_default()) { field = Some(c[1].to_vec()) }
+        if a.abs_diff(sidebar) > 1 << 20 {
+            continue;
+        }
+        if let Some(c) = field_switch.captures(pe.bytes(a, b - a).unwrap_or_default()) {
+            field = Some(c[1].to_vec())
+        }
     }
     let field = hex(&field.context("settings section: page switch not found")?);
     let near = sidebar.saturating_sub(1 << 20).max(pe.text_start()?);
     let d = pe.bytes(near, 2 << 20).context("code")?;
     let (mut jumps, mut bytes) = (HashSet::new(), HashSet::new());
     let tail = |rest: &str| Regex::new(&format!(r"(?s-u)\x0f\xb6[\x80-\xbf]\x24?{field}(\x48\x8d\x0d....){rest}"));
-    for c in tail(r"\x48\x63\x04\x81\x48\x01\xc8\xff\xe0")?.captures_iter(d) { jumps.extend(lea(pe, near + c.get(1).unwrap().start())); }
-    for c in tail(r"\x8a[\x00-\x3f][\x00-\x3f]")?.captures_iter(d) { bytes.extend(lea(pe, near + c.get(1).unwrap().start())); }
-    if jumps.is_empty() || jumps.len() + bytes.len() > 8 { bail!("{WHAT}: found {} page switches", jumps.len()) }
+    for c in tail(r"\x48\x63\x04\x81\x48\x01\xc8\xff\xe0")?.captures_iter(d) {
+        jumps.extend(lea(pe, near + c.get(1).unwrap().start()));
+    }
+    for c in tail(r"\x8a[\x00-\x3f][\x00-\x3f]")?.captures_iter(d) {
+        bytes.extend(lea(pe, near + c.get(1).unwrap().start()));
+    }
+    if jumps.is_empty() || jumps.len() + bytes.len() > 8 {
+        bail!("{WHAT}: found {} page switches", jumps.len())
+    }
     let uses = pe.lea_refs_any(jumps.iter().chain(&bytes).copied().collect())?;
     let own = page_named("Build Overrides").context("settings section: no plain page")?;
     let mut all: Vec<usize> = jumps.iter().chain(&bytes).copied().collect();
@@ -246,19 +385,28 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         if jumps.contains(&table) {
             let to: Vec<usize> = (0..last).map(|i| jump(pe, table, i)).collect::<Option<_>>().context("page switch")?;
             let usual = *to.iter().max_by_key(|a| to.iter().filter(|b| a == b).count()).unwrap();
-            if to.iter().filter(|a| **a == usual).count() < 3 { bail!("{WHAT}: no usual case in a page switch") }
-            for i in 0..PAGES { x.offsets.push((t + i * 4, to.get(i).copied().unwrap_or(usual), t)); x.blob.extend([0; 4]) }
+            if to.iter().filter(|a| **a == usual).count() < 3 {
+                bail!("{WHAT}: no usual case in a page switch")
+            }
+            for i in 0..PAGES {
+                x.offsets.push((t + i * 4, to.get(i).copied().unwrap_or(usual), t));
+                x.blob.extend([0; 4])
+            }
         } else {
             let v = pe.bytes(table, last).context("page list")?;
             x.blob.extend((0..PAGES).map(|i| v.get(i).copied().unwrap_or(v[own])));
         }
         x.leas.extend(uses.iter().filter(|u| u.1 == table).map(|u| (u.0 + 3, vec![], t)));
     }
-    for l in &mut x.leas { l.1 = pe.bytes(l.0, 4).context("code")?.into() }
+    for l in &mut x.leas {
+        l.1 = pe.bytes(l.0, 4).context("code")?.into()
+    }
     Ok(x)
 }
 
-fn hex(b: &[u8]) -> String { b.iter().map(|b| format!(r"\x{b:02x}")).collect() }
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!(r"\x{b:02x}")).collect()
+}
 
 #[cfg(test)]
 mod tests {

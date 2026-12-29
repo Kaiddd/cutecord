@@ -2,94 +2,240 @@
 //!
 //! Discord draws its menu; the entries continue it in the same colours and sizes. The windows belong to
 //! Discord's and never take the keyboard from it, except for an open dialog.
-use crate::{draw::*, app::App, markdown::{Go, Kind as Look, Mark, Paint, Part}, tools::{self, Do, Target}};
-use std::{cell::RefCell, sync::{atomic::Ordering, Arc, Mutex}};
-use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Gdi::*},
-    System::LibraryLoader::GetModuleHandleW, UI::{Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
+use crate::{
+    app::App,
+    draw::*,
+    markdown::{Go, Kind as Look, Mark, Paint, Part},
+    tools::{self, Do, Target},
+};
+use std::{
+    cell::RefCell,
+    sync::{atomic::Ordering, Arc, Mutex},
+};
+use windows::{
+    core::*,
+    Win32::{
+        Foundation::*,
+        Graphics::{
+            Direct2D::{Common::*, *},
+            DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER,
+            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            Gdi::*,
+        },
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+};
 
 /// Thread message: a boxed `Show`.
 pub const SHOW: u32 = WM_APP + 40;
 
 #[derive(Clone)]
-pub enum Press { Copy(String), Open(String), /// What's in the text field: use it, or go back to the original.
-    Save, Reset, /// Opens a channel: its server, and itself.
-    Go(String, String), /// Tells whoever asked, once.
-    Answer(Asker, Answer), Restart, Close }
+pub enum Press {
+    Copy(String),
+    Open(String),
+    /// What's in the text field: use it, or go back to the original.
+    Save,
+    Reset,
+    /// Opens a channel: its server, and itself.
+    Go(String, String),
+    /// Tells whoever asked, once.
+    Answer(Asker, Answer),
+    Restart,
+    Close,
+}
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Answer { No, Yes, Always }
+pub enum Answer {
+    No,
+    Yes,
+    Always,
+}
 pub type Asker = Arc<Mutex<Option<tokio::sync::oneshot::Sender<Answer>>>>;
 #[derive(Clone)]
-pub enum Block { /// The dialog's text field.
-    Input, Heading(String), Text(String), /// Like a message.
-    Said(Vec<Part>), Code(String),
+pub enum Block {
+    /// The dialog's text field.
+    Input,
+    Heading(String),
+    Text(String),
+    /// Like a message.
+    Said(Vec<Part>),
+    Code(String),
     /// Picture n across the dialog. / Name, value and a picture before it, three in a row. / Rows of people.
-    Banner(usize), Info(Vec<(String, String, Option<usize>)>), Users(Vec<Person>) }
+    Banner(usize),
+    Info(Vec<(String, String, Option<usize>)>),
+    Users(Vec<Person>),
+}
 #[derive(Clone)]
-pub struct Person { /// What they're doing, and whether they're only there on their phone.
-    pub doing: String, pub mobile: bool, pub picture: Option<usize>, pub name: String, pub user: String, pub status: [f32; 3], pub id: u64 }
+pub struct Person {
+    /// What they're doing, and whether they're only there on their phone.
+    pub doing: String,
+    pub mobile: bool,
+    pub picture: Option<usize>,
+    pub name: String,
+    pub user: String,
+    pub status: [f32; 3],
+    pub id: u64,
+}
 #[derive(Default, Clone)]
 pub struct Dialog {
-    pub title: String, pub width: f32, pub blocks: Vec<Block>, pub buttons: Vec<(String, Press)>, pub pictures: Vec<Picture>,
+    pub title: String,
+    pub width: f32,
+    pub blocks: Vec<Block>,
+    pub buttons: Vec<(String, Press)>,
+    pub pictures: Vec<Picture>,
     /// Only the first picture, without a box around it. / The first picture goes next to the title.
-    pub plain: bool, pub badge: bool,
+    pub plain: bool,
+    pub badge: bool,
     /// EditMessages: channel, message, and the text to start with.
     pub input: Option<(String, String, String)>,
     /// Under the title. / Pages with their names, which come after `blocks`, and the open one.
-    pub about: Option<String>, pub tabs: Vec<(String, Vec<Block>)>, pub tab: usize,
+    pub about: Option<String>,
+    pub tabs: Vec<(String, Vec<Block>)>,
+    pub tab: usize,
     /// ServerInfo: the server, a number of its own, what a server without an icon shows, where pictures are in full size,
     /// the tabs that were asked for, and how far it's scrolled.
-    pub server: String, /// Whose server it is.
-    pub owner: u64, pub serial: u64, pub acronym: Option<String>, pub views: Vec<(usize, String)>, pub asked: Vec<usize>, pub scroll: f32,
+    pub server: String,
+    /// Whose server it is.
+    pub owner: u64,
+    pub serial: u64,
+    pub acronym: Option<String>,
+    pub views: Vec<(usize, String)>,
+    pub asked: Vec<usize>,
+    pub scroll: f32,
     /// The spoilers of this tab that were opened.
     pub seen: Vec<usize>,
     /// What's shown again once this is closed.
     pub back: Option<Box<Dialog>>,
 }
 /// What a tab of an open dialog shows from now on. Its blocks count these pictures from 0.
-pub struct Fill { pub serial: u64, pub tab: usize, pub name: String, pub blocks: Vec<Block>, pub pictures: Vec<Picture> }
+pub struct Fill {
+    pub serial: u64,
+    pub tab: usize,
+    pub name: String,
+    pub blocks: Vec<Block>,
+    pub pictures: Vec<Picture>,
+}
 /// `at`: Discord's menu on the screen.
-pub struct Menu { pub at: RECT, pub icons: bool, pub target: Target, pub entries: Vec<Do> }
-pub enum Show { Menu(Menu), NoMenu, Dialog(Dialog), Toast(String), /// A toast about something that didn't work.
-    Sorry(String), Nothing, Fill(Fill), /// A picture in full size, and its address, over the dialog that's open.
-    View(Picture, String), /// Anything else over the dialog that's open.
-    Over(Dialog), /// How long this account has been in the voice channel, next to its name (`at`: that line, up to the buttons).
-    Timer { at: RECT, name: String, since: u64 }, NoTimer,
+pub struct Menu {
+    pub at: RECT,
+    pub icons: bool,
+    pub target: Target,
+    pub entries: Vec<Do>,
+}
+pub enum Show {
+    Menu(Menu),
+    NoMenu,
+    Dialog(Dialog),
+    Toast(String),
+    /// A toast about something that didn't work.
+    Sorry(String),
+    Nothing,
+    Fill(Fill),
+    /// A picture in full size, and its address, over the dialog that's open.
+    View(Picture, String),
+    /// Anything else over the dialog that's open.
+    Over(Dialog),
+    /// How long this account has been in the voice channel, next to its name (`at`: that line, up to the buttons).
+    Timer {
+        at: RECT,
+        name: String,
+        since: u64,
+    },
+    NoTimer,
     /// A tooltip like Discord's, below the middle of `at`.
-    Tip { at: RECT, text: String, above: bool }, NoTip,
+    Tip {
+        at: RECT,
+        text: String,
+        above: bool,
+    },
+    NoTip,
     /// A hidden channel's page over its chat, with holes where something of Discord's is on top. `bg` is the chat's colour.
-    Lock(Lock), NoLock }
+    Lock(Lock),
+    NoLock,
+}
 #[derive(Clone, PartialEq)]
-pub struct Lock { pub at: RECT, pub page: crate::plugins::channels::Page, /// Who's connected: name and picture, and how many of those are loaded.
-    pub people: Vec<(String, String, u64)>, pub faces: usize, pub holes: Vec<RECT>, pub bg: u32,
+pub struct Lock {
+    pub at: RECT,
+    pub page: crate::plugins::channels::Page,
+    /// Who's connected: name and picture, and how many of those are loaded.
+    pub people: Vec<(String, String, u64)>,
+    pub faces: usize,
+    pub holes: Vec<RECT>,
+    pub bg: u32,
     /// How much of its light Discord takes away behind a window of its own.
     pub dim: f32,
     /// The channel's topic, the pictures of the emojis in it, and which of its spoilers were opened.
-    pub topic: Option<Part>, pub emojis: Vec<String>, pub seen: Vec<usize> }
+    pub topic: Option<Part>,
+    pub emojis: Vec<String>,
+    pub seen: Vec<usize>,
+}
 
 /// Shows something from any thread.
 pub fn send(app: &App, s: Show) {
     let p = Box::into_raw(Box::new(s));
-    if unsafe { PostThreadMessageW(app.ui.load(Ordering::Relaxed), SHOW, WPARAM(0), LPARAM(p as isize)) }.is_err() { drop(unsafe { Box::from_raw(p) }) }
+    if unsafe { PostThreadMessageW(app.ui.load(Ordering::Relaxed), SHOW, WPARAM(0), LPARAM(p as isize)) }.is_err() {
+        drop(unsafe { Box::from_raw(p) })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Menu, Dialog, Toast, Timer, Tip, Lock }
+enum Kind {
+    Menu,
+    Dialog,
+    Toast,
+    Timer,
+    Tip,
+    Lock,
+}
 struct Pop {
-    app: Arc<App>, kind: Kind, hwnd: HWND, owner: HWND, d: Draw, rt: ID2D1DCRenderTarget, dc: HDC, bmp: HBITMAP, old: HGDIOBJ, w: i32, h: i32, offset: (i32, i32),
-    body: Layer, foot: Layer, plain: bool, /// The menu grows upwards.
+    app: Arc<App>,
+    kind: Kind,
+    hwnd: HWND,
+    owner: HWND,
+    d: Draw,
+    rt: ID2D1DCRenderTarget,
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    w: i32,
+    h: i32,
+    offset: (i32, i32),
+    body: Layer,
+    foot: Layer,
+    plain: bool,
+    /// The menu grows upwards.
     /// The timer's start, and how wide the name before it is.
-    since: u64, name: f32,
-    up: bool, back: Option<Box<Dialog>>, hover: Option<Act>, drag: Option<(f32, f32)>, target: Option<Target>, press: Vec<Press>, dialog: Option<Dialog>, /// The text field, and whether text is being selected with the mouse.
-    edit: Option<Edit>, pick: bool,
+    since: u64,
+    name: f32,
+    up: bool,
+    back: Option<Box<Dialog>>,
+    hover: Option<Act>,
+    drag: Option<(f32, f32)>,
+    target: Option<Target>,
+    press: Vec<Press>,
+    dialog: Option<Dialog>,
+    /// The text field, and whether text is being selected with the mouse.
+    edit: Option<Edit>,
+    pick: bool,
     /// Where Discord's menu shows its colour.
     probe: (i32, i32),
     /// The hidden channel's page this is, if it's one, and whether somebody's small profile was opened next to something on it.
-    lock: Option<Lock>, popout: bool, /// That was closed by the click that isn't over yet.
+    lock: Option<Lock>,
+    popout: bool,
+    /// That was closed by the click that isn't over yet.
     pressed: bool,
     /// The menu for somebody in ServerInfo's dialog, inside this window, and who that is.
     menu: Option<(Layer, Target)>,
 }
-impl Drop for Pop { fn drop(&mut self) { unsafe { SelectObject(self.dc, self.old); let _ = DeleteObject(self.bmp.into()); let _ = DeleteDC(self.dc); } } }
+impl Drop for Pop {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bmp.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
 
 thread_local! {
     static POPS: RefCell<Vec<Pop>> = const { RefCell::new(vec![]) };
@@ -101,42 +247,88 @@ thread_local! {
 pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
     let r = match *unsafe { Box::from_raw(l.0 as *mut Show) } {
         Show::Menu(m) => menu(app, owner, m),
-        Show::NoMenu => { close(Kind::Menu); Ok(()) }
+        Show::NoMenu => {
+            close(Kind::Menu);
+            Ok(())
+        }
         Show::Dialog(d) => dialog(app, owner, d),
         Show::Toast(t) => toast(app, owner, &t, DONE),
         Show::Sorry(t) => toast(app, owner, &t, INFO),
         Show::Nothing => Ok(()),
         Show::Fill(f) => fill(app, owner, f),
-        Show::View(p, url) => match now_open() { Some(d) => dialog(app, owner, Dialog { back: Some(Box::new(d)), ..Dialog::picture(p, url) }), None => Ok(()) },
-        Show::Over(d) => match now_open() { Some(o) => dialog(app, owner, Dialog { back: Some(Box::new(o)), ..d }), None => Ok(()) },
+        Show::View(p, url) => match now_open() {
+            Some(d) => dialog(app, owner, Dialog { back: Some(Box::new(d)), ..Dialog::picture(p, url) }),
+            None => Ok(()),
+        },
+        Show::Over(d) => match now_open() {
+            Some(o) => dialog(app, owner, Dialog { back: Some(Box::new(o)), ..d }),
+            None => Ok(()),
+        },
         Show::Timer { at, name, since } => timer(app, owner, at, &name, since),
-        Show::NoTimer => { close(Kind::Timer); Ok(()) }
+        Show::NoTimer => {
+            close(Kind::Timer);
+            Ok(())
+        }
         Show::Tip { at, text, above } => tip(app, owner, at, &text, above),
-        Show::NoTip => { close(Kind::Tip); Ok(()) }
+        Show::NoTip => {
+            close(Kind::Tip);
+            Ok(())
+        }
         Show::Lock(l) => lock(app, owner, l),
-        Show::NoLock => { close(Kind::Lock); close(Kind::Tip); Ok(()) }
+        Show::NoLock => {
+            close(Kind::Lock);
+            close(Kind::Tip);
+            Ok(())
+        }
     };
-    if let Err(e) = r { eprintln!("showing something failed: {e}") }
+    if let Err(e) = r {
+        eprintln!("showing something failed: {e}")
+    }
 }
 
 fn close(k: Kind) {
     // Dropped after the borrow ends: destroying a window sends it messages.
-    let gone: Vec<Pop> = POPS.with(|p| { let mut p = p.borrow_mut(); let (a, b) = std::mem::take(&mut *p).into_iter().partition(|x| x.kind == k); *p = b; a });
-    for p in gone { unsafe { if GetForegroundWindow() == p.hwnd { let _ = SetForegroundWindow(p.owner); } let _ = DestroyWindow(p.hwnd); } }
+    let gone: Vec<Pop> = POPS.with(|p| {
+        let mut p = p.borrow_mut();
+        let (a, b) = std::mem::take(&mut *p).into_iter().partition(|x| x.kind == k);
+        *p = b;
+        a
+    });
+    for p in gone {
+        unsafe {
+            if GetForegroundWindow() == p.hwnd {
+                let _ = SetForegroundWindow(p.owner);
+            }
+            let _ = DestroyWindow(p.hwnd);
+        }
+    }
 }
-pub fn close_all() { for k in [Kind::Menu, Kind::Dialog, Kind::Toast, Kind::Timer, Kind::Tip, Kind::Lock] { close(k) } }
+pub fn close_all() {
+    for k in [Kind::Menu, Kind::Dialog, Kind::Toast, Kind::Timer, Kind::Tip, Kind::Lock] {
+        close(k)
+    }
+}
 /// Discord's window moved: a menu goes away like Discord's, the rest moves along.
 pub fn follow() {
     close(Kind::Menu);
-    POPS.with(|p| for p in p.borrow().iter() { unsafe {
-        let mut o = RECT::default();
-        if GetWindowRect(p.owner, &mut o).is_ok() { let _ = SetWindowPos(p.hwnd, None, o.left + p.offset.0, o.top + p.offset.1, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE); }
-    } });
+    POPS.with(|p| {
+        for p in p.borrow().iter() {
+            unsafe {
+                let mut o = RECT::default();
+                if GetWindowRect(p.owner, &mut o).is_ok() {
+                    let _ = SetWindowPos(p.hwnd, None, o.left + p.offset.0, o.top + p.offset.1, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
+                }
+            }
+        }
+    });
 }
 
 /// Colours on the screen, where Discord's window is in front. Tests run hidden, so they ask the window itself.
 pub fn pixels<const N: usize>(owner: HWND, at: [(i32, i32); N]) -> Option<[u32; N]> {
-    #[link(name = "user32")] extern "system" { fn PrintWindow(h: HWND, dc: HDC, flags: u32) -> BOOL; }
+    #[link(name = "user32")]
+    extern "system" {
+        fn PrintWindow(h: HWND, dc: HDC, flags: u32) -> BOOL;
+    }
     unsafe {
         if std::env::var_os("CUTECORD_SANDBOX").is_some() {
             let mut r = RECT::default();
@@ -150,7 +342,9 @@ pub fn pixels<const N: usize>(owner: HWND, at: [(i32, i32); N]) -> Option<[u32; 
             ReleaseDC(None, dc);
             return c;
         }
-        if GetForegroundWindow() != owner { return None }
+        if GetForegroundWindow() != owner {
+            return None;
+        }
         let dc = GetDC(None);
         let c = at.map(|(x, y)| GetPixel(dc, x, y).0);
         ReleaseDC(None, dc);
@@ -172,7 +366,13 @@ pub fn area(owner: HWND) -> RECT {
 pub fn window(owner: HWND, style: WINDOW_EX_STYLE, x: i32, y: i32, w: i32, h: i32) -> Result<HWND> {
     unsafe {
         let inst = GetModuleHandleW(None)?;
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: w!("cutecord-pop"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            hInstance: inst.into(),
+            lpszClassName: w!("cutecord-pop"),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        });
         CreateWindowExW(style, w!("cutecord-pop"), w!("cutecord"), WS_POPUP, x, y, w, h, Some(owner), None, Some(inst.into()), None)
     }
 }
@@ -180,18 +380,61 @@ pub fn window(owner: HWND, style: WINDOW_EX_STYLE, x: i32, y: i32, w: i32, h: i3
 fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop> {
     unsafe {
         let (w, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
-        let style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | if matches!(kind, Kind::Toast | Kind::Timer | Kind::Tip) { WS_EX_TRANSPARENT } else { Default::default() };
+        let style = WS_EX_LAYERED
+            | WS_EX_NOACTIVATE
+            | WS_EX_TOOLWINDOW
+            | if matches!(kind, Kind::Toast | Kind::Timer | Kind::Tip) { WS_EX_TRANSPARENT } else { Default::default() };
         let hwnd = window(owner, style, r.left, r.top, w, h)?;
-        let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+            ..Default::default()
+        };
         let mut bits = std::ptr::null_mut();
         let bmp = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0)?;
         let dc = CreateCompatibleDC(None);
         let old = SelectObject(dc, bmp.into());
         let dpi = 96. * d.scale;
-        let rt = d.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: dpi, dpiY: dpi, ..Default::default() })?;
+        let rt = d.d2.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: dpi,
+            dpiY: dpi,
+            ..Default::default()
+        })?;
         let mut o = RECT::default();
         GetWindowRect(owner, &mut o)?;
-        Ok(Pop { app: app.clone(), kind, hwnd, owner, d, rt, dc, bmp, old, w, h, offset: (r.left - o.left, r.top - o.top), body: Layer::default(), foot: Layer::default(), plain: false, up: false, since: 0, name: 0., back: None, hover: None, drag: None, target: None, press: vec![], dialog: None, edit: None, pick: false, probe: (0, 0), lock: None, popout: false, pressed: false, menu: None })
+        Ok(Pop {
+            app: app.clone(),
+            kind,
+            hwnd,
+            owner,
+            d,
+            rt,
+            dc,
+            bmp,
+            old,
+            w,
+            h,
+            offset: (r.left - o.left, r.top - o.top),
+            body: Layer::default(),
+            foot: Layer::default(),
+            plain: false,
+            up: false,
+            since: 0,
+            name: 0.,
+            back: None,
+            hover: None,
+            drag: None,
+            target: None,
+            press: vec![],
+            dialog: None,
+            edit: None,
+            pick: false,
+            probe: (0, 0),
+            lock: None,
+            popout: false,
+            pressed: false,
+            menu: None,
+        })
     }
 }
 /// Puts it on the screen, instead of any other of its kind.
@@ -200,11 +443,22 @@ fn present(p: Pop) -> Result<()> {
     close(p.kind);
     unsafe {
         let _ = ShowWindow(p.hwnd, SW_SHOWNOACTIVATE);
-        if p.kind == Kind::Timer { SetTimer(Some(p.hwnd), 1, 250, None); }
+        if p.kind == Kind::Timer {
+            SetTimer(Some(p.hwnd), 1, 250, None);
+        }
         // Discord's menu fades in; its colour is only right once that's over.
-        if p.kind == Kind::Menu { SetTimer(Some(p.hwnd), 1, 180, None); }
-        if p.kind == Kind::Toast { SetTimer(Some(p.hwnd), 1, 3000, None); }
-        if p.kind == Kind::Dialog && std::env::var_os("CUTECORD_SANDBOX").is_none() { let _ = SetForegroundWindow(p.hwnd); if p.edit.is_some() { let _ = SetFocus(Some(p.hwnd)); } }
+        if p.kind == Kind::Menu {
+            SetTimer(Some(p.hwnd), 1, 180, None);
+        }
+        if p.kind == Kind::Toast {
+            SetTimer(Some(p.hwnd), 1, 3000, None);
+        }
+        if p.kind == Kind::Dialog && std::env::var_os("CUTECORD_SANDBOX").is_none() {
+            let _ = SetForegroundWindow(p.hwnd);
+            if p.edit.is_some() {
+                let _ = SetFocus(Some(p.hwnd));
+            }
+        }
     }
     POPS.with(|l| l.borrow_mut().push(p));
     Ok(())
@@ -214,12 +468,16 @@ fn drawing(app: &App, owner: HWND) -> Result<Draw> {
     d.scale = unsafe { GetDpiForWindow(owner) } as f32 / 96.;
     Ok(d)
 }
-fn item(shape: Shape, act: Option<Act>, l: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>, x: f32, y: f32, w: f32, h: f32) -> Item { Item { shape, act, layout: l, x, y, w, h, dim: false, marks: vec![] } }
+fn item(shape: Shape, act: Option<Act>, l: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>, x: f32, y: f32, w: f32, h: f32) -> Item {
+    Item { shape, act, layout: l, x, y, w, h, dim: false, marks: vec![] }
+}
 
 /// Where the entries go: under Discord's menu, or next to its end if the screen has no room there.
 fn place(m: RECT, high: i32, over: i32, room: RECT) -> RECT {
     let below = RECT { left: m.left, top: m.bottom - over, right: m.right, bottom: m.bottom - over + high };
-    if below.bottom <= room.bottom { return below }
+    if below.bottom <= room.bottom {
+        return below;
+    }
     let w = m.right - m.left;
     let left = if m.right + w <= room.right { m.right - 1 } else { m.left - w + 1 };
     RECT { left, top: m.bottom - high, right: left + w, bottom: m.bottom }
@@ -228,18 +486,28 @@ fn place(m: RECT, high: i32, over: i32, room: RECT) -> RECT {
 /// Its border and padding. The entries start where Discord's last one ends, and cover its rounded end.
 const EDGE: f32 = 9.;
 const GAP: f32 = 17.;
-const fn row(icons: bool) -> f32 { if icons { 36. } else { 34. } }
+const fn row(icons: bool) -> f32 {
+    if icons {
+        36.
+    } else {
+        34.
+    }
+}
 /// How much Discord keeps free below a menu for this many entries, and how much if the menu is very tall:
 /// those are messages' menus, which rarely get more than a few.
 pub fn room(most: usize) -> (f32, f32) {
-    if most == 0 { return (0., 0.) }
+    if most == 0 {
+        return (0., 0.);
+    }
     (GAP + row(true) * most as f32, GAP + row(true) * most.min(4) as f32)
 }
 
 /// Discord's menu colour, seen on the menu itself.
 fn menu_colour(owner: HWND, at: (i32, i32)) -> [f32; 3] {
     MENU_BG.with(|b| {
-        if let Some([c]) = pixels(owner, [at]).filter(|c| c[0] != CLR_INVALID) { *b.borrow_mut() = [c & 255, c >> 8 & 255, c >> 16 & 255].map(|x| x as f32 / 255.) }
+        if let Some([c]) = pixels(owner, [at]).filter(|c| c[0] != CLR_INVALID) {
+            *b.borrow_mut() = [c & 255, c >> 8 & 255, c >> 16 & 255].map(|x| x as f32 / 255.)
+        }
         *b.borrow()
     })
 }
@@ -250,7 +518,12 @@ fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
     let w = (m.at.right - m.at.left) as f32 / k;
     let h = EDGE + GAP + row * m.entries.len() as f32;
     let mut room = area(owner);
-    unsafe { let mut i = MONITORINFO { cbSize: 40, ..Default::default() }; if GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut i).as_bool() { room.bottom = i.rcWork.bottom } }
+    unsafe {
+        let mut i = MONITORINFO { cbSize: 40, ..Default::default() };
+        if GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut i).as_bool() {
+            room.bottom = i.rcWork.bottom
+        }
+    }
     let r = place(m.at, (h * k).round() as i32, (EDGE * k).round() as i32, room);
     let probe = (m.at.left + (4. * k) as i32, (m.at.top + m.at.bottom) / 2);
     d.bg = menu_colour(owner, probe);
@@ -263,8 +536,15 @@ fn menu(app: &Arc<App>, owner: HWND, m: Menu) -> Result<()> {
         let (t, _, th) = d.text(tools::name(*e, &m.target), 14., 500, w - left - EDGE, 1)?;
         let red = tools::danger(*e);
         items.push(item(Shape::Text(if red { Ink::Danger } else { Ink::Text }), None, Some(t), left, y + (row - th) / 2., w - left - EDGE, th));
-        if m.icons && red { let (t, tw, th) = d.text(e.label().0, -17., 400, 24., 1)?; items.push(item(Shape::Text(Ink::Danger), None, Some(t), 27. - tw / 2., y + (row - th) / 2., tw, th)) }
-        else if m.icons { let (t, ..) = d.text(e.label().0, -17., 400, 24., 1)?; let mut i = item(Shape::Icon, None, Some(t), 15., y + (row - 24.) / 2., 24., 24.); i.dim = true; items.push(i) }
+        if m.icons && red {
+            let (t, tw, th) = d.text(e.label().0, -17., 400, 24., 1)?;
+            items.push(item(Shape::Text(Ink::Danger), None, Some(t), 27. - tw / 2., y + (row - th) / 2., tw, th))
+        } else if m.icons {
+            let (t, ..) = d.text(e.label().0, -17., 400, 24., 1)?;
+            let mut i = item(Shape::Icon, None, Some(t), 15., y + (row - 24.) / 2., 24., 24.);
+            i.dim = true;
+            items.push(i)
+        }
     }
     let mut p = open(app, owner, Kind::Menu, r, d)?;
     p.body = Layer { items, height: h, scroll: 0., x: 0., y: 0., w, view: h };
@@ -277,7 +557,13 @@ pub fn duration(s: u64, human: bool) -> String {
     let (d, h, m, s) = (s / 86400, s / 3600 % 24, s / 60 % 60, s % 60);
     let day = if d > 0 { format!("{d}d ") } else { String::new() };
     let hours = d > 0 || h > 0;
-    day + &match (human, hours) { (true, true) => format!("{h}h {m}m {s}s"), (true, false) if m > 0 => format!("{m}m {s}s"), (true, false) => format!("{s}s"), (false, true) => format!("{h:02}:{m:02}:{s:02}"), (false, false) => format!("{m:02}:{s:02}") }
+    day + &match (human, hours) {
+        (true, true) => format!("{h}h {m}m {s}s"),
+        (true, false) if m > 0 => format!("{m}m {s}s"),
+        (true, false) => format!("{s}s"),
+        (false, true) => format!("{h:02}:{m:02}:{s:02}"),
+        (false, false) => format!("{m:02}:{s:02}"),
+    }
 }
 
 fn timer(app: &Arc<App>, owner: HWND, at: RECT, name: &str, since: u64) -> Result<()> {
@@ -304,7 +590,15 @@ fn tip(app: &Arc<App>, owner: HWND, at: RECT, t: &str, up: bool) -> Result<()> {
     let mut p = open(app, owner, Kind::Tip, RECT { left: x, top: y, right: x + (pw * k) as i32, bottom: y + (ph * k) as i32 }, d)?;
     p.d.bg = MENU_BG.with(|b| *b.borrow());
     (p.name, p.up) = ((middle - x) as f32 / k, up);
-    p.body = Layer { items: vec![item(Shape::Text(Ink::Text), None, Some(l), 12., if up { 8. } else { ARROW + 8. }, w, h)], height: ph, scroll: 0., x: 0., y: 0., w: pw, view: ph };
+    p.body = Layer {
+        items: vec![item(Shape::Text(Ink::Text), None, Some(l), 12., if up { 8. } else { ARROW + 8. }, w, h)],
+        height: ph,
+        scroll: 0.,
+        x: 0.,
+        y: 0.,
+        w: pw,
+        view: ph,
+    };
     present(p)
 }
 /// Vencord's lock screen, measured like its style sheet.
@@ -312,26 +606,69 @@ fn lock(app: &Arc<App>, owner: HWND, l: Lock) -> Result<()> {
     // Only the holes changed: the page stays as it is, also where it's scrolled to.
     // Without what doesn't change how it looks.
     let look = |l: &Lock| Lock { holes: vec![], seen: vec![], dim: 0., ..l.clone() };
-    let kept = POPS.with(|p| p.borrow_mut().iter_mut().find(|p| p.kind == Kind::Lock && p.lock.as_ref().is_some_and(|o| look(o) == look(&l) && (l.seen.is_empty() || l.seen == o.seen))).map(|p| { p.lock = Some(Lock { seen: p.lock.take().map(|o| o.seen).unwrap_or_default(), ..l.clone() }); p.draw() }));
-    if let Some(r) = kept { return r }
+    let kept = POPS.with(|p| {
+        p.borrow_mut()
+            .iter_mut()
+            .find(|p| p.kind == Kind::Lock && p.lock.as_ref().is_some_and(|o| look(o) == look(&l) && (l.seen.is_empty() || l.seen == o.seen)))
+            .map(|p| {
+                p.lock = Some(Lock { seen: p.lock.take().map(|o| o.seen).unwrap_or_default(), ..l.clone() });
+                p.draw()
+            })
+    });
+    if let Some(r) = kept {
+        return r;
+    }
     let mut d = drawing(app, owner)?;
     d.bg = [l.bg & 255, l.bg >> 8 & 255, l.bg >> 16 & 255].map(|c| c as f32 / 255.);
     let (w, h) = ((l.at.right - l.at.left) as f32 / d.scale, (l.at.bottom - l.at.top) as f32 / d.scale);
-    let (faces, emojis): (Vec<_>, Vec<_>) = { let f = app.faces.lock().unwrap(); (l.people.iter().map(|p| f.get(&p.1).cloned().flatten()).collect(), l.emojis.iter().map(|u| f.get(u).cloned().flatten()).collect()) };
+    let (faces, emojis): (Vec<_>, Vec<_>) = {
+        let f = app.faces.lock().unwrap();
+        (l.people.iter().map(|p| f.get(&p.1).cloned().flatten()).collect(), l.emojis.iter().map(|u| f.get(u).cloned().flatten()).collect())
+    };
     let mut n = 0;
-    let places: Vec<_> = faces.iter().map(|f| f.as_ref().map(|_| { n += 1; n - 1 })).collect();
+    let places: Vec<_> = faces
+        .iter()
+        .map(|f| {
+            f.as_ref().map(|_| {
+                n += 1;
+                n - 1
+            })
+        })
+        .collect();
     let mut all: Vec<Picture> = faces.into_iter().flatten().collect();
-    let signs: Vec<_> = emojis.into_iter().map(|p| p.map(|p| { let at = (all.len(), p.w, p.h); all.push(p); at })).collect();
+    let signs: Vec<_> = emojis
+        .into_iter()
+        .map(|p| {
+            p.map(|p| {
+                let at = (all.len(), p.w, p.h);
+                all.push(p);
+                at
+            })
+        })
+        .collect();
     d.set_pictures(all);
     let mut links = vec![];
     let (items, height) = lock_items(&d, &l, &places, &signs, &mut links, w, h)?;
-    let (scroll, popout) = POPS.with(|p| p.borrow().iter().find(|p| p.kind == Kind::Lock && p.lock.as_ref().is_some_and(|o| o.page.title == l.page.title && o.page.details == l.page.details)).map_or((0., false), |p| (p.body.scroll, p.popout)));
+    let (scroll, popout) = POPS.with(|p| {
+        p.borrow()
+            .iter()
+            .find(|p| p.kind == Kind::Lock && p.lock.as_ref().is_some_and(|o| o.page.title == l.page.title && o.page.details == l.page.details))
+            .map_or((0., false), |p| (p.body.scroll, p.popout))
+    });
     let mut p = open(app, owner, Kind::Lock, l.at, d)?;
     p.body = Layer { items, height, scroll: scroll.min((height - h).max(0.)), x: 0., y: 0., w, view: h };
     (p.lock, p.press, p.popout) = (Some(l), links, popout);
     present(p)
 }
-fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], signs: &[Option<(usize, u32, u32)>], links: &mut Vec<Press>, w: f32, h: f32) -> Result<(Vec<Item>, f32)> {
+fn lock_items(
+    d: &Draw,
+    l: &Lock,
+    faces: &[Option<usize>],
+    signs: &[Option<(usize, u32, u32)>],
+    links: &mut Vec<Press>,
+    w: f32,
+    h: f32,
+) -> Result<(Vec<Item>, f32)> {
     let p = &l.page;
     let cw = w.min(560.) - 32.;
     let x = (w - cw) / 2.;
@@ -340,7 +677,9 @@ fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], signs: &[Option<(usiz
     y += 136.;
     for (t, size, weight, ink) in [(Some(&p.title), 24., 700, Ink::Text), (None, 16., 400, Ink::Text), (Some(&p.about), 16., 400, Ink::Muted)] {
         let Some(t) = t else {
-            if let Some(t) = &l.topic { y = said(d, std::slice::from_ref(t), &Said { seen: &l.seen, pictures: signs, from: 0, center: true }, &mut items, links, (x, y, cw))? + 8. }
+            if let Some(t) = &l.topic {
+                y = said(d, std::slice::from_ref(t), &Said { seen: &l.seen, pictures: signs, from: 0, center: true }, &mut items, links, (x, y, cw))? + 8.
+            }
             continue;
         };
         let (l, _, th) = d.text(t, size, weight, cw, 0)?;
@@ -351,12 +690,21 @@ fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], signs: &[Option<(usiz
     if !p.tags.is_empty() {
         let t = p.tags.iter().map(|t| d.text(t, 12., 600, 300., 1)).collect::<Result<Vec<_>>>()?;
         let mut tx = x + (cw - t.iter().map(|t| t.1 + 16.).sum::<f32>() - 8. * (t.len() - 1) as f32) / 2.;
-        for (l, tw, th) in t { items.push(item(Shape::Tag, None, Some(l), tx, y, tw + 16., th + 8.)); tx += tw + 24. }
+        for (l, tw, th) in t {
+            items.push(item(Shape::Tag, None, Some(l), tx, y, tw + 16., th + 8.));
+            tx += tw + 24.
+        }
         y += 32.;
     }
     y += 8.;
     // A box with a heading and a grid of columns at least that wide; `cell` draws one and says how high it is.
-    let card = |items: &mut Vec<Item>, y: &mut f32, heading: &str, n: usize, (least, gap): (f32, f32), cell: &dyn Fn(&mut Vec<Item>, usize, f32, f32, f32) -> Result<f32>| -> Result<()> {
+    let card = |items: &mut Vec<Item>,
+                y: &mut f32,
+                heading: &str,
+                n: usize,
+                (least, gap): (f32, f32),
+                cell: &dyn Fn(&mut Vec<Item>, usize, f32, f32, f32) -> Result<f32>|
+     -> Result<()> {
         let (at, top) = (items.len(), *y);
         items.push(item(Shape::Card, None, None, x, top, cw, 0.));
         let (l, tw, th) = d.text(heading, 16., 600, cw - 34., 1)?;
@@ -367,7 +715,9 @@ fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], signs: &[Option<(usiz
         let one = (inner + 16.) / columns as f32 - 16.;
         for row in 0..n.div_ceil(columns) {
             let mut high = 0f32;
-            for i in row * columns..n.min((row + 1) * columns) { high = high.max(cell(items, i, x + 17. + (i % columns) as f32 * (one + 16.), *y, one)?) }
+            for i in row * columns..n.min((row + 1) * columns) {
+                high = high.max(cell(items, i, x + 17. + (i % columns) as f32 * (one + 16.), *y, one)?)
+            }
             *y += high + gap;
         }
         *y += 17. - if n > 0 { gap } else { 0. };
@@ -377,19 +727,32 @@ fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], signs: &[Option<(usiz
     };
     if p.connected.is_some() {
         let none = l.people.is_empty();
-        card(&mut items, &mut y, &if none { "Connected".into() } else { format!("Connected - {}", l.people.len()) }, l.people.len().max(1), (cw, 4.), &|items, i, cx, cy, one| {
-            let Some((name, _, id)) = l.people.get(i) else { let (l, tw, th) = d.text("Nobody is connected right now.", 14., 400, one, 0)?; items.push(item(Shape::Text(Ink::Muted), None, Some(l), cx, cy, tw, th)); return Ok(th) };
-            let (l, tw, th) = d.text(name, 16., 500, one - 48., 1)?;
-            let tw = tw.min(one - 48.);
-            items.push(item(Shape::Lit, Some(Act::Profile(*id)), None, cx - 8., cy, tw + 56., 40.));
-            items.push(item(Shape::Text(Ink::Text), None, Some(l), cx + 40., cy + (40. - th) / 2., tw + 1., th));
-            // Until the picture is there, a letter.
-            if let Some(n) = faces[i] { items.push(item(Shape::Image(n, 16.), None, None, cx, cy + 4., 32., 32.)) } else {
-                let (l, ..) = d.text(&name.chars().take(1).collect::<String>().to_uppercase(), 14., 600, 32., 1)?;
-                items.push(item(Shape::Initial, None, Some(l), cx, cy + 4., 32., 32.));
-            }
-            Ok(40.)
-        })?;
+        card(
+            &mut items,
+            &mut y,
+            &if none { "Connected".into() } else { format!("Connected - {}", l.people.len()) },
+            l.people.len().max(1),
+            (cw, 4.),
+            &|items, i, cx, cy, one| {
+                let Some((name, _, id)) = l.people.get(i) else {
+                    let (l, tw, th) = d.text("Nobody is connected right now.", 14., 400, one, 0)?;
+                    items.push(item(Shape::Text(Ink::Muted), None, Some(l), cx, cy, tw, th));
+                    return Ok(th);
+                };
+                let (l, tw, th) = d.text(name, 16., 500, one - 48., 1)?;
+                let tw = tw.min(one - 48.);
+                items.push(item(Shape::Lit, Some(Act::Profile(*id)), None, cx - 8., cy, tw + 56., 40.));
+                items.push(item(Shape::Text(Ink::Text), None, Some(l), cx + 40., cy + (40. - th) / 2., tw + 1., th));
+                // Until the picture is there, a letter.
+                if let Some(n) = faces[i] {
+                    items.push(item(Shape::Image(n, 16.), None, None, cx, cy + 4., 32., 32.))
+                } else {
+                    let (l, ..) = d.text(&name.chars().take(1).collect::<String>().to_uppercase(), 14., 600, 32., 1)?;
+                    items.push(item(Shape::Initial, None, Some(l), cx, cy + 4., 32., 32.));
+                }
+                Ok(40.)
+            },
+        )?;
     }
     card(&mut items, &mut y, "Details", p.details.len(), (192., 12.), &|items, i, cx, cy, one| {
         let (label, value) = &p.details[i];
@@ -397,13 +760,17 @@ fn lock_items(d: &Draw, l: &Lock, faces: &[Option<usize>], signs: &[Option<(usiz
         items.push(item(Shape::Text(Ink::Muted), None, Some(l), cx, cy, one, lh));
         let (l, vw, vh) = d.text(value, 16., 500, one, 0)?;
         items.push(item(Shape::Text(Ink::Text), None, Some(l), cx, cy + lh + 4., one, vh));
-        if *label == "Created" { items.push(item(Shape::Blank, Some(Act::When), None, cx, cy + lh + 4., vw, vh)) }
+        if *label == "Created" {
+            items.push(item(Shape::Blank, Some(Act::When), None, cx, cy + lh + 4., vw, vh))
+        }
         Ok(lh + 4. + vh)
     })?;
     let height = y + 32.;
     // In the middle if there's room.
     let down = ((h - height) / 2.).max(0.);
-    for i in &mut items { i.y += down }
+    for i in &mut items {
+        i.y += down
+    }
     Ok((items, height.max(h)))
 }
 
@@ -416,67 +783,143 @@ fn toast(app: &Arc<App>, owner: HWND, t: &str, icon: &str) -> Result<()> {
     let (x, y) = ((a.left + a.right - (pw * k) as i32) / 2, a.top + (56. * k) as i32);
     let mut p = open(app, owner, Kind::Toast, RECT { left: x, top: y, right: x + (pw * k) as i32, bottom: y + (ph * k) as i32 }, d)?;
     p.d.bg = MENU_BG.with(|b| *b.borrow());
-    p.body = Layer { items: vec![item(Shape::Icon, None, Some(icon), 14., 12., 20., 20.), item(Shape::Text(Ink::Text), None, Some(l), 42., (ph - h) / 2., w, h)], height: ph, scroll: 0., x: 0., y: 0., w: pw, view: ph };
+    p.body = Layer {
+        items: vec![item(Shape::Icon, None, Some(icon), 14., 12., 20., 20.), item(Shape::Text(Ink::Text), None, Some(l), 42., (ph - h) / 2., w, h)],
+        height: ph,
+        scroll: 0.,
+        x: 0.,
+        y: 0.,
+        w: pw,
+        view: ph,
+    };
     present(p)
 }
 
 impl Dialog {
-    pub fn picture(p: Picture, url: String) -> Self { Self { plain: true, pictures: vec![p], buttons: vec![("Open in Browser".into(), Press::Open(url))], ..Default::default() } }
+    pub fn picture(p: Picture, url: String) -> Self {
+        Self { plain: true, pictures: vec![p], buttons: vec![("Open in Browser".into(), Press::Open(url))], ..Default::default() }
+    }
     /// Whether it was for this one.
     fn fill(&mut self, f: &mut Fill) -> bool {
-        if self.serial != f.serial || f.tab >= self.tabs.len() { return false }
+        if self.serial != f.serial || f.tab >= self.tabs.len() {
+            return false;
+        }
         let from = self.pictures.len();
         self.pictures.append(&mut f.pictures);
-        for b in &mut f.blocks { if let Block::Users(l) = b { for p in l { if let Some(n) = &mut p.picture { *n += from } } } }
+        for b in &mut f.blocks {
+            if let Block::Users(l) = b {
+                for p in l {
+                    if let Some(n) = &mut p.picture {
+                        *n += from
+                    }
+                }
+            }
+        }
         self.tabs[f.tab] = (std::mem::take(&mut f.name), std::mem::take(&mut f.blocks));
         true
     }
 }
 /// The dialog with tabs that's open, as it is now.
-fn now_open() -> Option<Dialog> { POPS.with(|p| { let p = p.borrow(); let p = p.iter().find(|p| p.kind == Kind::Dialog)?; Some(Dialog { scroll: p.body.scroll, ..p.dialog.clone()? }) }) }
+fn now_open() -> Option<Dialog> {
+    POPS.with(|p| {
+        let p = p.borrow();
+        let p = p.iter().find(|p| p.kind == Kind::Dialog)?;
+        Some(Dialog { scroll: p.body.scroll, ..p.dialog.clone()? })
+    })
+}
 fn fill(app: &Arc<App>, owner: HWND, mut f: Fill) -> Result<()> {
     // A picture may be on top of it.
     let under = POPS.with(|p| p.borrow_mut().iter_mut().find(|p| p.kind == Kind::Dialog).and_then(|p| p.back.as_mut()).is_some_and(|d| d.fill(&mut f)));
     let Some(mut d) = now_open().filter(|_| !under) else { return Ok(()) };
-    if d.fill(&mut f) { dialog(app, owner, d) } else { Ok(()) }
+    if d.fill(&mut f) {
+        dialog(app, owner, d)
+    } else {
+        Ok(())
+    }
 }
 
 /// What a message is shown with: the spoilers that are open, where its emojis are among the pictures and how big they are,
 /// how many buttons there are before its links, and whether it's in the middle.
-struct Said<'a> { seen: &'a [usize], pictures: &'a [Option<(usize, u32, u32)>], from: usize, center: bool }
+struct Said<'a> {
+    seen: &'a [usize],
+    pictures: &'a [Option<(usize, u32, u32)>],
+    from: usize,
+    center: bool,
+}
 /// A message, below `y`; returns where it ends.
 fn said(d: &Draw, parts: &[Part], c: &Said, it: &mut Vec<Item>, more: &mut Vec<Press>, (x, mut y, w): (f32, f32, f32)) -> Result<f32> {
-    let quote = |it: &mut Vec<Item>, from: Option<f32>, to: f32| if let Some(from) = from { it.push(item(Shape::Quote, None, None, x, from, 4., to - from)) };
+    let quote = |it: &mut Vec<Item>, from: Option<f32>, to: f32| {
+        if let Some(from) = from {
+            it.push(item(Shape::Quote, None, None, x, from, 4., to - from))
+        }
+    };
     let (top, mut open) = (y, None);
     for p in parts {
-        if p.quote && open.is_none() { open = Some(y) } else if !p.quote { quote(it, open.take(), y) }
+        if p.quote && open.is_none() {
+            open = Some(y)
+        } else if !p.quote {
+            quote(it, open.take(), y)
+        }
         let left = x + if p.quote { 16. } else { 0. } + p.depth as f32 * 24.;
         let w = w - (left - x);
         if p.kind == Look::Code {
-            if y > top { y += 6. }
+            if y > top {
+                y += 6.
+            }
             let (l, h) = d.code(&p.text, w - 18.)?;
             it.push(item(Shape::Code, None, None, left, y, w, h + 16.));
             it.push(item(Shape::Text(Ink::Text), None, Some(l), left + 9., y + 8., w - 18., h));
             y += h + 16.;
             continue;
         }
-        let (size, weight, line, ink) = match p.kind { Look::Head(1) => (24., 700, 33., Ink::Text), Look::Head(2) => (20., 700, 27.5, Ink::Text), Look::Head(_) => (16., 700, 22., Ink::Text), Look::Small => (13., 400, 18., Ink::Muted), _ => (16., 400, 22., Ink::Text) };
-        if matches!(p.kind, Look::Head(_)) && y > top { y += 16. }
+        let (size, weight, line, ink) = match p.kind {
+            Look::Head(1) => (24., 700, 33., Ink::Text),
+            Look::Head(2) => (20., 700, 27.5, Ink::Text),
+            Look::Head(_) => (16., 700, 22., Ink::Text),
+            Look::Small => (13., 400, 18., Ink::Muted),
+            _ => (16., 400, 22., Ink::Text),
+        };
+        if matches!(p.kind, Look::Head(_)) && y > top {
+            y += 16.
+        }
         let (l, _, h) = d.rich(p, size, weight, line, w)?;
-        if c.center { unsafe { l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? } }
-        if !p.point.is_empty() { let (l, tw, h) = d.text(&p.point, 16., 400, 60., 1)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), left - tw - 8., y, tw, h)) }
+        if c.center {
+            unsafe { l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? }
+        }
+        if !p.point.is_empty() {
+            let (l, tw, h) = d.text(&p.point, 16., 400, 60., 1)?;
+            it.push(item(Shape::Text(Ink::Text), None, Some(l), left - tw - 8., y, tw, h))
+        }
         let hidden = |m: &Mark| m.spoiler.is_some_and(|s| !c.seen.contains(&s));
         let mut t = item(Shape::Text(ink), None, Some(l.clone()), left, y, w, h);
         for m in &p.marks {
             // What's under a spoiler shows once it's opened.
-            if hidden(m) { t.marks.push((m.from, m.to, Tint::Unseen)); continue }
-            if m.spoiler.is_some() { t.marks.push((m.from, m.to, Tint::Seen)) }
-            t.marks.extend(match m.paint { Paint::Plain => None, Paint::Link => Some(Tint::Link), Paint::Mention(c) => Some(Tint::Mention(c)), Paint::Code => Some(Tint::Code), Paint::Time => Some(Tint::Time), Paint::Emoji(_) => Some(Tint::Empty) }.map(|k| (m.from, m.to, k)));
+            if hidden(m) {
+                t.marks.push((m.from, m.to, Tint::Unseen));
+                continue;
+            }
+            if m.spoiler.is_some() {
+                t.marks.push((m.from, m.to, Tint::Seen))
+            }
+            t.marks.extend(
+                match m.paint {
+                    Paint::Plain => None,
+                    Paint::Link => Some(Tint::Link),
+                    Paint::Mention(c) => Some(Tint::Mention(c)),
+                    Paint::Code => Some(Tint::Code),
+                    Paint::Time => Some(Tint::Time),
+                    Paint::Emoji(_) => Some(Tint::Empty),
+                }
+                .map(|k| (m.from, m.to, k)),
+            );
         }
         it.push(t);
         for m in &p.marks {
             let at = ranges(&l, m.from, m.to).into_iter().map(|r| (left + r.left, y + r.top, r.width, r.height));
-            if hidden(m) { it.extend(at.map(|r| item(Shape::Blank, m.spoiler.map(Act::Reveal), None, r.0, r.1, r.2, r.3))); continue }
+            if hidden(m) {
+                it.extend(at.map(|r| item(Shape::Blank, m.spoiler.map(Act::Reveal), None, r.0, r.1, r.2, r.3)));
+                continue;
+            }
             if let Paint::Emoji(n) = m.paint {
                 let Some(&Some((n, w, h))) = c.pictures.get(n) else { continue };
                 let k = 22. / w.max(h).max(1) as f32;
@@ -486,7 +929,14 @@ fn said(d: &Draw, parts: &[Part], c: &Said, it: &mut Vec<Item>, more: &mut Vec<P
             }
             let act = match m.go.clone() {
                 Some(Go::Profile(id)) => Act::Profile(id),
-                Some(go) => { more.push(match go { Go::Web(u) => Press::Open(u), Go::Channel(g, ch) => Press::Go(g, ch), Go::Profile(_) => unreachable!() }); Act::Press(c.from + more.len() - 1) }
+                Some(go) => {
+                    more.push(match go {
+                        Go::Web(u) => Press::Open(u),
+                        Go::Channel(g, ch) => Press::Go(g, ch),
+                        Go::Profile(_) => unreachable!(),
+                    });
+                    Act::Press(c.from + more.len() - 1)
+                }
                 None => continue,
             };
             it.extend(at.map(|r| item(if m.paint == Paint::Link { Shape::Under } else { Shape::Blank }, Some(act), None, r.0, r.1, r.2, r.3)));
@@ -516,7 +966,15 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
         let s = (aw * 0.8 / pw).min((ah - 140.) / ph).min((512. / pw.max(ph)).max(1.));
         let (w, h) = (pw * s, ph * s);
         let (t, tw, th) = d.text(&c.buttons[0].0, 14., 500, 300., 1)?;
-        body = Layer { items: vec![item(Shape::Image(0, 8.), None, None, 0., 0., w, h), item(Shape::Text(Ink::Link), Some(Act::Press(0)), Some(t), 0., h + 8., tw, th)], height: h + 8. + th, scroll: 0., x: (aw - w) / 2., y: (ah - h - 28.) / 2., w: w.max(tw), view: h + 8. + th };
+        body = Layer {
+            items: vec![item(Shape::Image(0, 8.), None, None, 0., 0., w, h), item(Shape::Text(Ink::Link), Some(Act::Press(0)), Some(t), 0., h + 8., tw, th)],
+            height: h + 8. + th,
+            scroll: 0.,
+            x: (aw - w) / 2.,
+            y: (ah - h - 28.) / 2.,
+            w: w.max(tw),
+            view: h + 8. + th,
+        };
     } else {
         let w = c.width.min(aw - 48.);
         let (x, cw) = (24., w - 48.);
@@ -524,16 +982,23 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
         let it = &mut body.items;
         // Pictures that can be opened in full size.
         let view = |n: usize| c.views.iter().position(|v| v.0 == n).map(Act::View);
-        if let Some(t) = &c.acronym { let (l, ..) = d.text(t, 16., 500, 44., 1)?; it.push(item(Shape::Acronym, None, Some(l), x, y, 48., 48.)) }
+        if let Some(t) = &c.acronym {
+            let (l, ..) = d.text(t, 16., 500, 44., 1)?;
+            it.push(item(Shape::Acronym, None, Some(l), x, y, 48., 48.))
+        }
         let badge = c.badge || c.acronym.is_some();
-        if c.badge { it.push(item(Shape::Image(0, 16.), view(0), None, x, y, 48., 48.)) }
+        if c.badge {
+            it.push(item(Shape::Image(0, 16.), view(0), None, x, y, 48., 48.))
+        }
         let left = if badge { x + 60. } else { x };
         let (t, _, th) = d.text(&c.title, 20., 700, w - left - 60., 1)?;
         let about = c.about.as_ref().map(|a| d.text(a, 14., 400, w - left - 60., 2)).transpose()?;
         let high = th + about.as_ref().map_or(0., |a| a.2 + 3.);
         let top = if badge { y + (48. - high).max(0.) / 2. } else { y };
         it.push(item(Shape::Text(Ink::Text), None, Some(t), left, top, w - left - 60., th));
-        if let Some((a, _, h)) = about { it.push(item(Shape::Text(Ink::Muted), None, Some(a), left, top + th + 3., w - left - 60., h)) }
+        if let Some((a, _, h)) = about {
+            it.push(item(Shape::Text(Ink::Muted), None, Some(a), left, top + th + 3., w - left - 60., h))
+        }
         let (t, ..) = d.text(CLOSE, -17., 400, 24., 1)?;
         it.push(item(Shape::Icon, Some(Act::Close), Some(t), w - 48., y, 24., 24.));
         y += if badge { high.max(48.) } else { high } + 20.;
@@ -541,32 +1006,92 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
         for (n, (name, _)) in c.tabs.iter().enumerate() {
             let on = n == c.tab;
             let (l, tw, h) = d.text(name, 16., 500, 300., 1)?;
-            if tx > x && tx + tw > x + cw { (tx, y) = (x, y + h + 20.) }
+            if tx > x && tx + tw > x + cw {
+                (tx, y) = (x, y + h + 20.)
+            }
             it.push(item(Shape::Text(if on { Ink::Text } else { Ink::Muted }), None, Some(l), tx, y, tw, h));
-            if on { it.push(item(Shape::Mark, None, None, tx, y + h + 10., tw, 2.)) }
+            if on {
+                it.push(item(Shape::Mark, None, None, tx, y + h + 10., tw, 2.))
+            }
             it.push(item(Shape::Hit, Some(Act::Tab(n)), None, tx - 12., y - 8., tw + 24., h + 20.));
             tx += tw + 40.;
         }
-        if !c.tabs.is_empty() { it.push(item(Shape::Line, None, None, x, y + 32., cw, 1.)); y += 32. + 17. }
+        if !c.tabs.is_empty() {
+            it.push(item(Shape::Line, None, None, x, y + 32., cw, 1.));
+            y += 32. + 17.
+        }
         for b in c.blocks.iter().chain(c.tabs.get(c.tab).into_iter().flat_map(|t| &t.1)) {
             match b {
-                Block::Input => { it.push(item(Shape::Field(Key::Message), Some(Act::Edit(Key::Message)), None, x, y, cw, INPUT)); y += INPUT + 24. }
-                Block::Heading(t) => { let (l, _, h) = d.text(t, 16., 600, cw, 0)?; it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h)); y += h + 8. }
-                Block::Text(t) => { let (l, _, h) = d.text(t, 14., 400, cw, 0)?; it.push(item(Shape::Text(Ink::Muted), None, Some(l), x, y, cw, h)); y += h + 20. }
-                Block::Said(parts) => y = said(&d, parts, &Said { seen: &c.seen, pictures: &c.pictures.iter().enumerate().map(|(n, p)| Some((n, p.w, p.h))).collect::<Vec<_>>(), from: c.buttons.len(), center: false }, it, &mut more, (x, y, cw))? + 20.,
-                Block::Code(t) => { let (l, h) = d.code(t, cw - 24.)?; it.push(item(Shape::Code, None, None, x, y, cw, h + 20.)); it.push(item(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 10., cw - 24., h)); y += h + 40. }
-                Block::Banner(n) => { let h = (cw * 135. / 240.).min(334.); it.push(item(Shape::Image(*n, 8.), view(*n), None, x, y, cw, h)); y += h + 20. }
+                Block::Input => {
+                    it.push(item(Shape::Field(Key::Message), Some(Act::Edit(Key::Message)), None, x, y, cw, INPUT));
+                    y += INPUT + 24.
+                }
+                Block::Heading(t) => {
+                    let (l, _, h) = d.text(t, 16., 600, cw, 0)?;
+                    it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h));
+                    y += h + 8.
+                }
+                Block::Text(t) => {
+                    let (l, _, h) = d.text(t, 14., 400, cw, 0)?;
+                    it.push(item(Shape::Text(Ink::Muted), None, Some(l), x, y, cw, h));
+                    y += h + 20.
+                }
+                Block::Said(parts) => {
+                    y = said(
+                        &d,
+                        parts,
+                        &Said {
+                            seen: &c.seen,
+                            pictures: &c.pictures.iter().enumerate().map(|(n, p)| Some((n, p.w, p.h))).collect::<Vec<_>>(),
+                            from: c.buttons.len(),
+                            center: false,
+                        },
+                        it,
+                        &mut more,
+                        (x, y, cw),
+                    )? + 20.
+                }
+                Block::Code(t) => {
+                    let (l, h) = d.code(t, cw - 24.)?;
+                    it.push(item(Shape::Code, None, None, x, y, cw, h + 20.));
+                    it.push(item(Shape::Text(Ink::Text), None, Some(l), x + 12., y + 10., cw - 24., h));
+                    y += h + 40.
+                }
+                Block::Banner(n) => {
+                    let h = (cw * 135. / 240.).min(334.);
+                    it.push(item(Shape::Image(*n, 8.), view(*n), None, x, y, cw, h));
+                    y += h + 20.
+                }
                 Block::Info(f) => {
                     let fw = cw / 3.;
                     for (i, (name, v, pic)) in f.iter().enumerate() {
                         let (fx, fy) = (x + (i % 3) as f32 * fw, y + (i / 3) as f32 * 66.);
                         let (a, _, h1) = d.text(name, 16., 600, fw - 12., 1)?;
                         it.push(item(Shape::Text(Ink::Text), None, Some(a), fx, fy, fw - 12., h1));
-                        let left = if let Some(p) = pic { it.push(item(Shape::Image(*p, 10.), view(*p), None, fx, fy + h1 + 7., 20., 20.)); 25. } else { 0. };
+                        let left = if let Some(p) = pic {
+                            it.push(item(Shape::Image(*p, 10.), view(*p), None, fx, fy + h1 + 7., 20., 20.));
+                            25.
+                        } else {
+                            0.
+                        };
                         let (b, b_w, h2) = d.text(v, 16., 400, fw - 12. - left, 1)?;
                         let mention = c.owner != 0 && i == 0 && v.starts_with('@');
-                        if mention { let w = b_w.min(fw - 12. - left); let mut t = item(Shape::Text(Ink::Text), Some(Act::Profile(c.owner)), Some(b), fx + left, fy + h1 + 7., w, h2); t.marks.push((0, v.encode_utf16().count(), Tint::Mention(None))); it.push(t); continue }
-                        it.push(item(Shape::Text(if v.starts_with("discord.gg/") { Ink::Link } else { Ink::Muted }), None, Some(b), fx + left, fy + h1 + 7., fw - 12. - left, h2));
+                        if mention {
+                            let w = b_w.min(fw - 12. - left);
+                            let mut t = item(Shape::Text(Ink::Text), Some(Act::Profile(c.owner)), Some(b), fx + left, fy + h1 + 7., w, h2);
+                            t.marks.push((0, v.encode_utf16().count(), Tint::Mention(None)));
+                            it.push(t);
+                            continue;
+                        }
+                        it.push(item(
+                            Shape::Text(if v.starts_with("discord.gg/") { Ink::Link } else { Ink::Muted }),
+                            None,
+                            Some(b),
+                            fx + left,
+                            fy + h1 + 7.,
+                            fw - 12. - left,
+                            h2,
+                        ));
                     }
                     y += f.len().div_ceil(3) as f32 * 66. + 8.;
                 }
@@ -576,13 +1101,30 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
                         it.push(item(Shape::Lit, Some(Act::Profile(*id)), None, x, fy, cw, 50.));
                         it.push(item(Shape::Image(picture.unwrap_or(usize::MAX), 16.), None, None, x + 8., fy + 9., 32., 32.));
                         // Dots are drawn at two thirds of their size.
-                        if *mobile { it.push(item(Shape::Dot(d.bg), None, None, x + 24., fy + 25., 20., 20.)); it.push(item(Shape::Phone(*status), None, None, x + 30., fy + 28., 9., 14.)) }
-                        else { for (c, s) in [(d.bg, 24.), (*status, 15.)] { it.push(item(Shape::Dot(c), None, None, x + 35. - s / 2., fy + 36. - s / 2., s, s)) } }
+                        if *mobile {
+                            it.push(item(Shape::Dot(d.bg), None, None, x + 24., fy + 25., 20., 20.));
+                            it.push(item(Shape::Phone(*status), None, None, x + 30., fy + 28., 9., 14.))
+                        } else {
+                            for (c, s) in [(d.bg, 24.), (*status, 15.)] {
+                                it.push(item(Shape::Dot(c), None, None, x + 35. - s / 2., fy + 36. - s / 2., s, s))
+                            }
+                        }
                         let ((a, w1, h1), (b, _, h2)) = (d.text(name, 16., 600, cw - 70., 1)?, d.text(doing, 14., 400, cw - 70., 1)?);
                         let h2 = if doing.is_empty() { 0. } else { h2 };
                         it.push(item(Shape::Text(Ink::Text), None, Some(a), x + 52., fy + (50. - h1 - h2) / 2., cw - 70., h1));
                         // The username, while the row is pointed at.
-                        if w1 < cw - 130. { let (u, uw, uh) = d.text(user, 14., 400, cw - 76. - w1, 1)?; it.push(item(Shape::Text(Ink::Hovered), Some(Act::Profile(*id)), Some(u), x + 58. + w1, fy + (50. - h1 - h2) / 2. + (h1 - uh) / 2., uw, uh)) }
+                        if w1 < cw - 130. {
+                            let (u, uw, uh) = d.text(user, 14., 400, cw - 76. - w1, 1)?;
+                            it.push(item(
+                                Shape::Text(Ink::Hovered),
+                                Some(Act::Profile(*id)),
+                                Some(u),
+                                x + 58. + w1,
+                                fy + (50. - h1 - h2) / 2. + (h1 - uh) / 2.,
+                                uw,
+                                uh,
+                            ))
+                        }
                         it.push(item(Shape::Text(Ink::Muted), None, Some(b), x + 52., fy + (50. - h1 - h2) / 2. + h1, cw - 70., h2));
                     }
                     y += l.len() as f32 * 50. + 12.;
@@ -591,7 +1133,9 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
         }
         let fh = if c.buttons.is_empty() { 0. } else { 68. };
         // A dialog with tabs keeps its size when another one is opened.
-        if !c.tabs.is_empty() { y = y.max(520.) }
+        if !c.tabs.is_empty() {
+            y = y.max(520.)
+        }
         let view = y.min(ah - 64. - fh);
         let (px, py) = ((aw - w) / 2., (ah - view - fh) / 2.);
         (body.height, body.x, body.y, body.w, body.view) = (y, px, py, w, view);
@@ -619,10 +1163,18 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
 }
 
 /// What a message leads to once the window isn't in use anymore.
-enum After { Handled, Close, Run(Do, Target), Again(Dialog), /// A picture's address.
-    View(String), /// A hidden channel's page.
-    Page(Lock), /// EditMessages: the new text, or none for the original.
-    Write(Target, Option<String>) }
+enum After {
+    Handled,
+    Close,
+    Run(Do, Target),
+    Again(Dialog),
+    /// A picture's address.
+    View(String),
+    /// A hidden channel's page.
+    Page(Lock),
+    /// EditMessages: the new text, or none for the original.
+    Write(Target, Option<String>),
+}
 
 impl Pop {
     /// The timer's text for now. It goes behind the channel's name, or over its end if there's no room.
@@ -633,7 +1185,15 @@ impl Pop {
         let (t, tw, th) = self.d.digits(&duration(crate::state::now_secs().saturating_sub(self.since), human), 12., 500, 200.)?;
         let x = (self.name + 8.).min(w - tw - 8.).max(0.);
         self.up = x < self.name;
-        self.body = Layer { items: vec![item(Shape::Tint([0x45 as f32 / 255., 0xa3 as f32 / 255., 0x66 as f32 / 255.]), None, Some(t), x, (h - th) / 2., tw, th)], height: h, scroll: 0., x: 0., y: 0., w, view: h };
+        self.body = Layer {
+            items: vec![item(Shape::Tint([0x45 as f32 / 255., 0xa3 as f32 / 255., 0x66 as f32 / 255.]), None, Some(t), x, (h - th) / 2., tw, th)],
+            height: h,
+            scroll: 0.,
+            x: 0.,
+            y: 0.,
+            w,
+            view: h,
+        };
         Ok(())
     }
     /// The text field: where it is, and its text as it's drawn.
@@ -657,19 +1217,37 @@ impl Pop {
         e.go(to, select);
         self.reveal();
     }
-    fn save(&self) -> Option<After> { Some(After::Write(self.target.clone()?, Some(self.edit.as_ref()?.text()))) }
+    fn save(&self) -> Option<After> {
+        Some(After::Write(self.target.clone()?, Some(self.edit.as_ref()?.text())))
+    }
     fn key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> Option<After> {
-        if k == VK_RETURN && !shift { return self.save() }
+        if k == VK_RETURN && !shift {
+            return self.save();
+        }
         let t = self.field()?.3;
         let e = self.edit.as_mut()?;
         let (x, y, line) = caret(&t, e.at);
         match k {
             VK_RETURN => e.put(&[10]),
-            VK_UP => { let to = if y < 1. { 0 } else { nearest(&t, x, y - line / 2.) }; e.go(to, shift) }
-            VK_DOWN => { let to = nearest(&t, x, y + line * 1.5).min(e.text.len()); e.go(to, shift) }
-            VK_HOME if !ctrl => { let to = nearest(&t, 0., y + line / 2.); e.go(to, shift) }
-            VK_END if !ctrl => { let to = nearest(&t, 1e5, y + line / 2.).min(e.text.len()); e.go(to, shift) }
-            _ => { e.key(k, ctrl, shift)?; }
+            VK_UP => {
+                let to = if y < 1. { 0 } else { nearest(&t, x, y - line / 2.) };
+                e.go(to, shift)
+            }
+            VK_DOWN => {
+                let to = nearest(&t, x, y + line * 1.5).min(e.text.len());
+                e.go(to, shift)
+            }
+            VK_HOME if !ctrl => {
+                let to = nearest(&t, 0., y + line / 2.);
+                e.go(to, shift)
+            }
+            VK_END if !ctrl => {
+                let to = nearest(&t, 1e5, y + line / 2.).min(e.text.len());
+                e.go(to, shift)
+            }
+            _ => {
+                e.key(k, ctrl, shift)?;
+            }
         }
         self.reveal();
         let _ = self.draw();
@@ -692,7 +1270,11 @@ impl Pop {
                     rt.FillRoundedRectangle(&r, &brush(bg, 1.)?);
                     rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
                 }
-                Kind::Toast => { let r = round(0.5, 0.5, w - 1., h - 1., 8.); rt.FillRoundedRectangle(&r, &brush(bg, 1.)?); rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None); }
+                Kind::Toast => {
+                    let r = round(0.5, 0.5, w - 1., h - 1., 8.);
+                    rt.FillRoundedRectangle(&r, &brush(bg, 1.)?);
+                    rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
+                }
                 Kind::Tip => {
                     let r = round(0.5, if self.up { 0.5 } else { ARROW + 0.5 }, w - 1., h - ARROW - 1., 8.);
                     rt.FillRoundedRectangle(&r, &brush(bg, 1.)?);
@@ -702,15 +1284,26 @@ impl Pop {
                     rt.FillGeometry(&self.d.outline(&format!("M{} {base}L{m} {end}L{} {base}Z", m - ARROW, m + ARROW))?, &brush(bg, 1.)?, None);
                 }
                 // It reaches into the window's rounded corner.
-                Kind::Lock => rt.FillRoundedRectangle(&round(-20., -20., w + 20., h + 20., if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush(bg, 1.)?),
-                Kind::Timer => if let (true, Some(i)) = (self.up, self.body.items.first()) { rt.FillRectangle(&rect(i.x - 6., 0., w, h), &brush(bg, 1.)?) },
+                Kind::Lock => {
+                    rt.FillRoundedRectangle(&round(-20., -20., w + 20., h + 20., if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush(bg, 1.)?)
+                }
+                Kind::Timer => {
+                    if let (true, Some(i)) = (self.up, self.body.items.first()) {
+                        rt.FillRectangle(&rect(i.x - 6., 0., w, h), &brush(bg, 1.)?)
+                    }
+                }
                 Kind::Dialog => {
-                    rt.FillRoundedRectangle(&round(0., 0., w, h, if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush([0.; 3], if self.plain { 0.85 } else { 0.7 })?);
+                    rt.FillRoundedRectangle(
+                        &round(0., 0., w, h, if IsZoomed(self.owner).as_bool() { 0. } else { 8. }),
+                        &brush([0.; 3], if self.plain { 0.85 } else { 0.7 })?,
+                    );
                     if !self.plain {
                         let r = round(self.body.x + 0.5, self.body.y + 0.5, self.body.w - 1., self.body.view + self.foot.view - 1., 8.);
                         rt.FillRoundedRectangle(&r, &brush(bg, 1.)?);
                         rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
-                        if self.foot.view > 0. { rt.FillRectangle(&rect(self.foot.x + 1., self.foot.y, self.foot.w - 2., 1.), &brush(edge, 1.)?) }
+                        if self.foot.view > 0. {
+                            rt.FillRectangle(&rect(self.foot.x + 1., self.foot.y, self.foot.w - 2., 1.), &brush(edge, 1.)?)
+                        }
                     }
                 }
             }
@@ -723,15 +1316,33 @@ impl Pop {
                 self.d.layer(rt, l, self.hover, None)?;
             }
             // Clicks go through what's fully clear as well.
-            if let Some(l) = &self.lock { if l.dim > 0. { rt.FillRoundedRectangle(&round(-20., -20., w + 20., h + 20., if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush([0.; 3], l.dim)?) } for r in &l.holes {
-                let k = self.d.scale;
-                rt.PushAxisAlignedClip(&rect((r.left - l.at.left) as f32 / k, (r.top - l.at.top) as f32 / k, (r.right - r.left) as f32 / k, (r.bottom - r.top) as f32 / k), D2D1_ANTIALIAS_MODE_ALIASED);
-                rt.Clear(Some(&D2D1_COLOR_F::default()));
-                rt.PopAxisAlignedClip();
-            } }
+            if let Some(l) = &self.lock {
+                if l.dim > 0. {
+                    rt.FillRoundedRectangle(&round(-20., -20., w + 20., h + 20., if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush([0.; 3], l.dim)?)
+                }
+                for r in &l.holes {
+                    let k = self.d.scale;
+                    rt.PushAxisAlignedClip(
+                        &rect((r.left - l.at.left) as f32 / k, (r.top - l.at.top) as f32 / k, (r.right - r.left) as f32 / k, (r.bottom - r.top) as f32 / k),
+                        D2D1_ANTIALIAS_MODE_ALIASED,
+                    );
+                    rt.Clear(Some(&D2D1_COLOR_F::default()));
+                    rt.PopAxisAlignedClip();
+                }
+            }
             rt.EndDraw(None, None)?;
             let (size, zero) = (SIZE { cx: self.w, cy: self.h }, POINT::default());
-            UpdateLayeredWindow(self.hwnd, None, None, Some(&size), Some(self.dc), Some(&zero), COLORREF(0), Some(&BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() }), ULW_ALPHA)
+            UpdateLayeredWindow(
+                self.hwnd,
+                None,
+                None,
+                Some(&size),
+                Some(self.dc),
+                Some(&zero),
+                COLORREF(0),
+                Some(&BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() }),
+                ULW_ALPHA,
+            )
         }
     }
     /// Discord's own menu for somebody opens under this window, so this is one with what works from here.
@@ -740,10 +1351,17 @@ impl Pop {
         let t = Target::Member(server.clone(), id.to_string());
         let list = tools::entries(&self.app, &t);
         // Like Discord's, in parts: who it is, what there is about them, and their ID.
-        let part = |e: Do| match e { Do::Profile | Do::Message => 0, Do::CopyId => 2, _ => 1 };
+        let part = |e: Do| match e {
+            Do::Profile | Do::Message => 0,
+            Do::CopyId => 2,
+            _ => 1,
+        };
         let (mut items, w, mut h, row) = (vec![], 220., 8., row(false));
         for (n, e) in list.iter().enumerate() {
-            if n > 0 && part(list[n - 1]) != part(*e) { items.push(item(Shape::Line, None, None, EDGE, h + 8., w - 2. * EDGE, 1.)); h += GAP }
+            if n > 0 && part(list[n - 1]) != part(*e) {
+                items.push(item(Shape::Line, None, None, EDGE, h + 8., w - 2. * EDGE, 1.));
+                h += GAP
+            }
             items.push(item(Shape::Entry(false), Some(Act::Tool(*e)), None, EDGE, h, w - 2. * EDGE, row));
             let (l, _, lh) = self.d.text(tools::name(*e, &t), 14., 500, w - 17. - EDGE, 1).ok()?;
             items.push(item(Shape::Text(Ink::Text), None, Some(l), 17., h + (row - lh) / 2., w - 17. - EDGE, lh));
@@ -756,8 +1374,12 @@ impl Pop {
         Some((Layer { items, height: h, scroll: 0., x: side(x, w, ww), y: side(y, h, wh), w, view: h }, t))
     }
     fn hit(&self, x: f32, y: f32) -> Option<Act> {
-        let all = match &self.menu { Some((m, _)) => vec![m], None => vec![&self.body, &self.foot] };
-        all.into_iter().filter(|l| x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.view)
+        let all = match &self.menu {
+            Some((m, _)) => vec![m],
+            None => vec![&self.body, &self.foot],
+        };
+        all.into_iter()
+            .filter(|l| x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.view)
             .find_map(|l| l.items.iter().rev().filter(|i| i.act.is_some()).find(|i| i.has(x - l.x, y - l.y + l.scroll))?.act)
     }
     /// Where something on a hidden channel's page is in Discord's window, in its pixels.
@@ -768,11 +1390,18 @@ impl Pop {
     /// Something else is pointed at. The date on a hidden channel's page says more then.
     fn point_at(&mut self, h: Option<Act>) {
         let was = std::mem::replace(&mut self.hover, h);
-        if (was == Some(Act::When)) == (h == Some(Act::When)) { return }
+        if (was == Some(Act::When)) == (h == Some(Act::When)) {
+            return;
+        }
         let tip = (|| {
             let (l, i) = (self.lock.as_ref()?, self.body.items.iter().find(|i| h == Some(Act::When) && i.act == h)?);
             let (k, top) = (self.d.scale, i.y - self.body.scroll);
-            let at = RECT { left: l.at.left + (i.x * k) as i32, top: l.at.top + (top * k) as i32, right: l.at.left + ((i.x + i.w) * k) as i32, bottom: l.at.top + ((top + i.h) * k) as i32 };
+            let at = RECT {
+                left: l.at.left + (i.x * k) as i32,
+                top: l.at.top + (top * k) as i32,
+                right: l.at.left + ((i.x + i.w) * k) as i32,
+                bottom: l.at.top + ((top + i.h) * k) as i32,
+            };
             Some(Show::Tip { at, text: crate::server::full_date(l.page.created), above: true })
         })();
         send(&self.app, tip.unwrap_or(Show::NoTip));
@@ -782,95 +1411,221 @@ impl Pop {
         let l = &mut self.body;
         match m {
             WM_MOUSEMOVE if self.pick => self.point(x, y, true),
-            WM_MOUSEMOVE => if let Some((y0, s0)) = self.drag {
-                if let Some((_, h)) = l.thumb() { l.scroll = (s0 + (y - y0) * l.end() / (l.view - 8. - h).max(1.)).clamp(0., l.end()) }
-            } else {
-                let h = self.hit(x, y);
-                unsafe {
-                    SetCursor(LoadCursorW(None, if matches!(h, Some(Act::Edit(_))) { IDC_IBEAM } else if h.is_some() && h != Some(Act::When) { IDC_HAND } else { IDC_ARROW }).ok());
-                    let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 });
+            WM_MOUSEMOVE => {
+                if let Some((y0, s0)) = self.drag {
+                    if let Some((_, h)) = l.thumb() {
+                        l.scroll = (s0 + (y - y0) * l.end() / (l.view - 8. - h).max(1.)).clamp(0., l.end())
+                    }
+                } else {
+                    let h = self.hit(x, y);
+                    unsafe {
+                        SetCursor(
+                            LoadCursorW(
+                                None,
+                                if matches!(h, Some(Act::Edit(_))) {
+                                    IDC_IBEAM
+                                } else if h.is_some() && h != Some(Act::When) {
+                                    IDC_HAND
+                                } else {
+                                    IDC_ARROW
+                                },
+                            )
+                            .ok(),
+                        );
+                        let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: self.hwnd,
+                            dwHoverTime: 0,
+                        });
+                    }
+                    if h == self.hover {
+                        return Some(After::Handled);
+                    }
+                    self.point_at(h);
                 }
-                if h == self.hover { return Some(After::Handled) }
-                self.point_at(h);
-            },
+            }
             WM_MOUSELEAVE => self.point_at(None),
             WM_RBUTTONUP if self.kind == Kind::Dialog => {
                 self.menu = None;
-                self.menu = match self.hit(x, y) { Some(Act::Profile(id)) => self.person(id, (x, y)), _ => None };
+                self.menu = match self.hit(x, y) {
+                    Some(Act::Profile(id)) => self.person(id, (x, y)),
+                    _ => None,
+                };
                 self.point_at(None)
             }
             // Until it's closed, nothing else does anything. A click next to it only closes it.
             WM_LBUTTONDOWN if self.menu.is_some() => {
-                if self.menu.as_ref().is_some_and(|(m, _)| x >= m.x && x < m.x + m.w && y >= m.y && y < m.y + m.view) { return Some(After::Handled) }
+                if self.menu.as_ref().is_some_and(|(m, _)| x >= m.x && x < m.x + m.w && y >= m.y && y < m.y + m.view) {
+                    return Some(After::Handled);
+                }
                 (self.menu, self.pressed) = (None, true);
             }
-            WM_KEYDOWN if self.menu.is_some() => if VIRTUAL_KEY(wp.0 as u16) == VK_ESCAPE { self.menu = None },
+            WM_KEYDOWN if self.menu.is_some() => {
+                if VIRTUAL_KEY(wp.0 as u16) == VK_ESCAPE {
+                    self.menu = None
+                }
+            }
             WM_MOUSEWHEEL if self.menu.is_some() => {}
-            WM_MOUSEWHEEL if matches!(self.hover, Some(Act::Edit(_))) => if let Some((.., view, _, h)) = self.field() {
-                let e = self.edit.as_mut().unwrap();
-                e.shift = (e.shift - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 60.).clamp(0., (h - view).max(0.));
-            },
-            WM_CHAR => { let c = wp.0 as u16; let e = self.edit.as_mut()?; if c >= 32 && c != 127 { e.put(&[c]); self.reveal() } }
-            WM_MOUSEWHEEL => { l.scroll = (l.scroll - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 100.).clamp(0., l.end()); self.point_at(None) }
+            WM_MOUSEWHEEL if matches!(self.hover, Some(Act::Edit(_))) => {
+                if let Some((.., view, _, h)) = self.field() {
+                    let e = self.edit.as_mut().unwrap();
+                    e.shift = (e.shift - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 60.).clamp(0., (h - view).max(0.));
+                }
+            }
+            WM_CHAR => {
+                let c = wp.0 as u16;
+                let e = self.edit.as_mut()?;
+                if c >= 32 && c != 127 {
+                    e.put(&[c]);
+                    self.reveal()
+                }
+            }
+            WM_MOUSEWHEEL => {
+                l.scroll = (l.scroll - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 100.).clamp(0., l.end());
+                self.point_at(None)
+            }
             // Like in Vencord, a click next to the small profile only closes it.
-            WM_LBUTTONDOWN if self.popout && self.lock.as_ref().is_some_and(|l| !l.holes.is_empty()) => { self.popout = false; self.pressed = true; escape(self.owner); return Some(After::Handled) }
+            WM_LBUTTONDOWN if self.popout && self.lock.as_ref().is_some_and(|l| !l.holes.is_empty()) => {
+                self.popout = false;
+                self.pressed = true;
+                escape(self.owner);
+                return Some(After::Handled);
+            }
             WM_LBUTTONUP if std::mem::take(&mut self.pressed) => return Some(After::Handled),
             WM_LBUTTONDOWN => {
-                if l.thumb().is_some() && x > l.x + l.w - 16. && x <= l.x + l.w && y >= l.y && y <= l.y + l.view { self.drag = Some((y, l.scroll)); unsafe { SetCapture(self.hwnd); } }
-                else if self.edit.is_some() {
-                    if std::env::var_os("CUTECORD_SANDBOX").is_none() { unsafe { let _ = SetForegroundWindow(self.hwnd); let _ = SetFocus(Some(self.hwnd)); } }
-                    if !matches!(self.hit(x, y), Some(Act::Edit(_))) { return Some(After::Handled) }
+                if l.thumb().is_some() && x > l.x + l.w - 16. && x <= l.x + l.w && y >= l.y && y <= l.y + l.view {
+                    self.drag = Some((y, l.scroll));
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                } else if self.edit.is_some() {
+                    if std::env::var_os("CUTECORD_SANDBOX").is_none() {
+                        unsafe {
+                            let _ = SetForegroundWindow(self.hwnd);
+                            let _ = SetFocus(Some(self.hwnd));
+                        }
+                    }
+                    if !matches!(self.hit(x, y), Some(Act::Edit(_))) {
+                        return Some(After::Handled);
+                    }
                     self.pick = true;
-                    unsafe { SetCapture(self.hwnd); }
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
                     self.point(x, y, wp.0 & 4 != 0);
                     let _ = self.draw();
                 }
                 return Some(After::Handled);
             }
             WM_LBUTTONUP => {
-                if self.drag.take().is_some() || std::mem::take(&mut self.pick) { unsafe { let _ = ReleaseCapture(); } return Some(After::Handled) }
+                if self.drag.take().is_some() || std::mem::take(&mut self.pick) {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    return Some(After::Handled);
+                }
                 let whole = self.body.view + self.foot.view;
                 return Some(match self.hit(x, y) {
                     Some(Act::Tool(d)) if self.menu.is_some() => {
                         let t = self.menu.take()?.1;
                         let Target::Member(_, id) = &t else { return None };
                         match d {
-                            Do::Profile => { self.app.open_profile(id.parse().unwrap_or(0)); After::Close }
-                            Do::Message => { self.app.open_messages(id.parse().unwrap_or(0)); After::Close }
-                            _ => { self.hover = None; let _ = self.draw(); After::Run(d, t) }
+                            Do::Profile => {
+                                self.app.open_profile(id.parse().unwrap_or(0));
+                                After::Close
+                            }
+                            Do::Message => {
+                                self.app.open_messages(id.parse().unwrap_or(0));
+                                After::Close
+                            }
+                            _ => {
+                                self.hover = None;
+                                let _ = self.draw();
+                                After::Run(d, t)
+                            }
                         }
                     }
                     Some(Act::Tool(d)) => After::Run(d, self.target.clone()?),
-                    Some(Act::Profile(id)) if self.kind == Kind::Lock => { self.popout = true; self.app.open_profile_by(id, self.beside(Act::Profile(id))); After::Handled }
-                    Some(Act::Profile(id)) => { self.app.open_profile(id); After::Close }
+                    Some(Act::Profile(id)) if self.kind == Kind::Lock => {
+                        self.popout = true;
+                        self.app.open_profile_by(id, self.beside(Act::Profile(id)));
+                        After::Handled
+                    }
+                    Some(Act::Profile(id)) => {
+                        self.app.open_profile(id);
+                        After::Close
+                    }
                     Some(Act::Press(n)) => match self.press.get(n)? {
-                        Press::Copy(t) => { crate::win::copy(t); send(&self.app, Show::Toast("Copied to clipboard!".into())); After::Handled }
-                        Press::Open(u) => { crate::win::open(u); After::Handled }
-                        Press::Go(g, ch) => { self.app.go_to(g, ch, std::time::Duration::ZERO); if self.kind == Kind::Lock { After::Handled } else { After::Close } }
+                        Press::Copy(t) => {
+                            crate::win::copy(t);
+                            send(&self.app, Show::Toast("Copied to clipboard!".into()));
+                            After::Handled
+                        }
+                        Press::Open(u) => {
+                            crate::win::open(u);
+                            After::Handled
+                        }
+                        Press::Go(g, ch) => {
+                            self.app.go_to(g, ch, std::time::Duration::ZERO);
+                            if self.kind == Kind::Lock {
+                                After::Handled
+                            } else {
+                                After::Close
+                            }
+                        }
                         Press::Save => self.save()?,
                         Press::Reset => After::Write(self.target.clone()?, None),
-                        Press::Restart => { self.app.restart.store(true, Ordering::Relaxed); After::Close }
-                        Press::Close => After::Close,
-                        Press::Answer(to, a) => { if let Some(to) = to.lock().unwrap().take() { let _ = to.send(*a); } After::Close }
-                    },
-                    Some(Act::Tab(n)) => { let mut d = self.dialog.take()?; if n == d.tab { self.dialog = Some(d); After::Handled } else {
-                        (d.tab, d.scroll) = (n, 0.);
-                        d.seen.clear();
-                        // Like in Vencord, who's in the server is only looked up for a tab that's opened, and once.
-                        if !d.server.is_empty() && n > 0 && !d.asked.contains(&n) {
-                            d.asked.push(n);
-                            let (app, server, serial) = (self.app.clone(), d.server.clone(), d.serial);
-                            self.app.rt.spawn(async move { crate::server::people(&app, &server, serial, n).await });
+                        Press::Restart => {
+                            self.app.restart.store(true, Ordering::Relaxed);
+                            After::Close
                         }
-                        After::Again(d)
-                    } }
+                        Press::Close => After::Close,
+                        Press::Answer(to, a) => {
+                            if let Some(to) = to.lock().unwrap().take() {
+                                let _ = to.send(*a);
+                            }
+                            After::Close
+                        }
+                    },
+                    Some(Act::Tab(n)) => {
+                        let mut d = self.dialog.take()?;
+                        if n == d.tab {
+                            self.dialog = Some(d);
+                            After::Handled
+                        } else {
+                            (d.tab, d.scroll) = (n, 0.);
+                            d.seen.clear();
+                            // Like in Vencord, who's in the server is only looked up for a tab that's opened, and once.
+                            if !d.server.is_empty() && n > 0 && !d.asked.contains(&n) {
+                                d.asked.push(n);
+                                let (app, server, serial) = (self.app.clone(), d.server.clone(), d.serial);
+                                self.app.rt.spawn(async move { crate::server::people(&app, &server, serial, n).await });
+                            }
+                            After::Again(d)
+                        }
+                    }
                     Some(Act::When) => After::Handled,
-                    Some(Act::Reveal(n)) if self.kind == Kind::Lock => { let mut l = self.lock.clone()?; l.seen.push(n); After::Page(l) }
-                    Some(Act::Reveal(n)) => { let mut d = self.dialog.take()?; d.seen.push(n); d.scroll = self.body.scroll; After::Again(d) }
+                    Some(Act::Reveal(n)) if self.kind == Kind::Lock => {
+                        let mut l = self.lock.clone()?;
+                        l.seen.push(n);
+                        After::Page(l)
+                    }
+                    Some(Act::Reveal(n)) => {
+                        let mut d = self.dialog.take()?;
+                        d.seen.push(n);
+                        d.scroll = self.body.scroll;
+                        After::Again(d)
+                    }
                     Some(Act::View(n)) => After::View(self.dialog.as_ref()?.views.get(n)?.1.clone()),
                     Some(Act::Edit(_)) => After::Handled,
                     Some(_) => After::Close,
-                    None if self.menu.is_none() && self.kind == Kind::Dialog && (x < self.body.x || x > self.body.x + self.body.w || y < self.body.y || y > self.body.y + whole) => After::Close,
+                    None if self.menu.is_none()
+                        && self.kind == Kind::Dialog
+                        && (x < self.body.x || x > self.body.x + self.body.w || y < self.body.y || y > self.body.y + whole) =>
+                    {
+                        After::Close
+                    }
                     None => After::Handled,
                 });
             }
@@ -879,8 +1634,15 @@ impl Pop {
                 let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 };
                 return self.key(VIRTUAL_KEY(wp.0 as u16), down(VK_CONTROL), down(VK_SHIFT));
             }
-            WM_TIMER if self.kind == Kind::Timer => { let _ = self.tick(); }
-            WM_TIMER if self.kind == Kind::Menu => { unsafe { let _ = KillTimer(Some(self.hwnd), 1); } self.d.bg = menu_colour(self.owner, self.probe) }
+            WM_TIMER if self.kind == Kind::Timer => {
+                let _ = self.tick();
+            }
+            WM_TIMER if self.kind == Kind::Menu => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), 1);
+                }
+                self.d.bg = menu_colour(self.owner, self.probe)
+            }
             WM_TIMER => return Some(After::Close),
             _ => return None,
         }
@@ -890,7 +1652,13 @@ impl Pop {
 }
 
 /// Closes what Discord has on top.
-fn escape(owner: HWND) { unsafe { for (m, l) in [(WM_KEYDOWN, 0x0001_0001), (WM_KEYUP, 0xc001_0001u32 as i32 as isize)] { let _ = PostMessageW(Some(owner), m, WPARAM(VK_ESCAPE.0 as usize), LPARAM(l)); } } }
+fn escape(owner: HWND) {
+    unsafe {
+        for (m, l) in [(WM_KEYDOWN, 0x0001_0001), (WM_KEYUP, 0xc001_0001u32 as i32 as isize)] {
+            let _ = PostMessageW(Some(owner), m, WPARAM(VK_ESCAPE.0 as usize), LPARAM(l));
+        }
+    }
+}
 
 extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
@@ -899,23 +1667,53 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         WM_SETCURSOR => return LRESULT(1),
         _ => {}
     }
-    let done = POPS.with(|p| { let mut p = p.try_borrow_mut().ok()?; let p = p.iter_mut().find(|p| p.hwnd == h)?; Some((p.kind, p.owner, p.app.clone(), p.event(m, w, l)?)) });
+    let done = POPS.with(|p| {
+        let mut p = p.try_borrow_mut().ok()?;
+        let p = p.iter_mut().find(|p| p.hwnd == h)?;
+        Some((p.kind, p.owner, p.app.clone(), p.event(m, w, l)?))
+    });
     match done {
         None if crate::page::over(h, m, w, l) => {}
         None => return unsafe { DefWindowProcW(h, m, w, l) },
         Some((_, _, _, After::Handled)) => {}
         Some((k, owner, app, After::Close)) => match POPS.with(|p| p.borrow_mut().iter_mut().find(|p| p.hwnd == h).and_then(|p| p.back.take())) {
-            Some(d) => if let Err(e) = dialog(&app, owner, *d) { eprintln!("showing something failed: {e}"); close(k) },
+            Some(d) => {
+                if let Err(e) = dialog(&app, owner, *d) {
+                    eprintln!("showing something failed: {e}");
+                    close(k)
+                }
+            }
             None => close(k),
         },
         Some((_, _, app, After::View(url))) => {
             let to = app.clone();
             // Animated ones are shown as they start.
-            app.rt.spawn(async move { send(&to, match tools::picture(&to, &url.replace(".webp?", ".png?").replace("&animated=true", ""), 1024).await { Some(p) => Show::View(p, url), None => Show::Sorry("Couldn't load the image".into()) }) });
+            app.rt.spawn(async move {
+                send(
+                    &to,
+                    match tools::picture(&to, &url.replace(".webp?", ".png?").replace("&animated=true", ""), 1024).await {
+                        Some(p) => Show::View(p, url),
+                        None => Show::Sorry("Couldn't load the image".into()),
+                    },
+                )
+            });
         }
-        Some((k, _, app, After::Write(t, text))) => { close(k); if let Target::Message { channel, id } = t { app.fake_message(&channel, &id, text) } }
-        Some((_, owner, app, After::Page(l))) => if let Err(e) = lock(&app, owner, l) { eprintln!("showing something failed: {e}") },
-        Some((_, owner, app, After::Again(d))) => if let Err(e) = dialog(&app, owner, d) { eprintln!("showing something failed: {e}") },
+        Some((k, _, app, After::Write(t, text))) => {
+            close(k);
+            if let Target::Message { channel, id } = t {
+                app.fake_message(&channel, &id, text)
+            }
+        }
+        Some((_, owner, app, After::Page(l))) => {
+            if let Err(e) = lock(&app, owner, l) {
+                eprintln!("showing something failed: {e}")
+            }
+        }
+        Some((_, owner, app, After::Again(d))) => {
+            if let Err(e) = dialog(&app, owner, d) {
+                eprintln!("showing something failed: {e}")
+            }
+        }
         Some((Kind::Dialog, _, app, After::Run(d, t))) => tools::over(&app, d, t),
         Some((k, owner, app, After::Run(d, t))) => {
             close(k);
@@ -949,49 +1747,92 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
         let app = crate::app::App::new(Default::default()).unwrap();
-        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) { *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect() }
+        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
+            *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect()
+        }
         // No pictures: nothing is loaded from the network, and the owner is known.
         let guild = serde_json::json!({ "id": "9", "joined_at": "2024-01-01T00:00:00+00:00", "properties": { "name": "Cute server", "vanity_url_code": "cute", "description": "Hello", "owner_id": "5", "preferred_locale": "en-US" }, "roles": [{ "id": "9", "permissions": "1024" }], "channels": [{ "id": "1", "type": 0 }] });
-        { let mut st = app.st(); st.note_guild(&guild); st.me = "4".into(); st.note_user(&serde_json::json!({ "id": "5", "username": "ann" })) }
+        {
+            let mut st = app.st();
+            st.note_guild(&guild);
+            st.me = "4".into();
+            st.note_user(&serde_json::json!({ "id": "5", "username": "ann" }))
+        }
         let Show::Dialog(mut d) = rt.block_on(crate::server::info(&app, "9")) else { panic!() };
-        assert_eq!((d.acronym.as_deref(), d.badge, d.tabs.iter().map(|t| t.0.as_str()).collect::<Vec<_>>()), (Some("Cs"), false, vec!["Server Info", "Friends", "Blocked Users", "Ignored Users"]));
+        assert_eq!(
+            (d.acronym.as_deref(), d.badge, d.tabs.iter().map(|t| t.0.as_str()).collect::<Vec<_>>()),
+            (Some("Cs"), false, vec!["Server Info", "Friends", "Blocked Users", "Ignored Users"])
+        );
         // One red dot, for the owner.
         let mut bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
         bmp.resize(54, 0);
         bmp.extend([0, 0, 255, 0]);
-        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
         let red = || Picture::decode(&bmp, 64).unwrap();
         let own = d.pictures.len();
         d.views = vec![(own, "https://example.invalid/a.webp?size=512".into())];
         d.pictures.push(red());
-        if let Some(Block::Info(l)) = d.tabs[0].1.iter_mut().find(|b| matches!(b, Block::Info(_))) { assert_eq!(l[0].1, "@ann"); l[0].2 = Some(own) } else { panic!() }
+        if let Some(Block::Info(l)) = d.tabs[0].1.iter_mut().find(|b| matches!(b, Block::Info(_))) {
+            assert_eq!(l[0].1, "@ann");
+            l[0].2 = Some(own)
+        } else {
+            panic!()
+        }
         let serial = d.serial;
         // Not asked for in a test.
         d.asked = vec![1];
         unsafe {
-            let owner = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 900, 700, None, None, None, None).unwrap();
-            let shot = |name: &str| POPS.with(|p| {
-                let p = p.borrow();
-                let p = p.iter().find(|p| p.kind == Kind::Dialog).unwrap();
-                let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: p.w, biHeight: -p.h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-                let mut px = vec![0u8; (p.w * p.h * 4) as usize];
-                GetDIBits(p.dc, p.bmp, 0, p.h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
-                std::fs::write(std::path::Path::new(&out).join(format!("{name}_{}x{}.bgra", p.w, p.h)), px).unwrap();
-            });
+            let owner =
+                CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 900, 700, None, None, None, None).unwrap();
+            let shot = |name: &str| {
+                POPS.with(|p| {
+                    let p = p.borrow();
+                    let p = p.iter().find(|p| p.kind == Kind::Dialog).unwrap();
+                    let mut bi = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: p.w, biHeight: -p.h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+                        ..Default::default()
+                    };
+                    let mut px = vec![0u8; (p.w * p.h * 4) as usize];
+                    GetDIBits(p.dc, p.bmp, 0, p.h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+                    std::fs::write(std::path::Path::new(&out).join(format!("{name}_{}x{}.bgra", p.w, p.h)), px).unwrap();
+                })
+            };
             // Clicks the middle of whatever does this.
-            let click = |a: Act| POPS.with(|p| {
-                let mut p = p.borrow_mut();
-                let p = p.iter_mut().find(|p| p.kind == Kind::Dialog).unwrap();
-                let i = p.body.items.iter().find(|i| i.act == Some(a)).unwrap();
-                let (x, y) = ((p.body.x + i.x + i.w / 2.) * p.d.scale, (p.body.y + i.y + i.h / 2.) * p.d.scale);
-                p.event(WM_LBUTTONUP, WPARAM(0), LPARAM((y as isize) << 16 | x as isize))
-            });
+            let click = |a: Act| {
+                POPS.with(|p| {
+                    let mut p = p.borrow_mut();
+                    let p = p.iter_mut().find(|p| p.kind == Kind::Dialog).unwrap();
+                    let i = p.body.items.iter().find(|i| i.act == Some(a)).unwrap();
+                    let (x, y) = ((p.body.x + i.x + i.w / 2.) * p.d.scale, (p.body.y + i.y + i.h / 2.) * p.d.scale);
+                    p.event(WM_LBUTTONUP, WPARAM(0), LPARAM((y as isize) << 16 | x as isize))
+                })
+            };
             dialog(&app, owner, d).unwrap();
             shot("server");
             assert!(matches!(click(Act::View(0)), Some(After::View(u)) if u.ends_with("a.webp?size=512")));
             let Some(After::Again(d)) = click(Act::Tab(1)) else { panic!() };
             dialog(&app, owner, d).unwrap();
-            let who = |n: usize| Fill { serial, tab: 1, name: format!("Friends ({n})"), blocks: vec![Block::Users((0..n).map(|i| Person { picture: (i == 0).then_some(0), name: format!("Friend {i}"), doing: if i == 0 { "Playing Chess".into() } else { String::new() }, mobile: i == 1, user: format!("friend{i}"), status: [0.137, 0.647, 0.353], id: i as u64 + 1 }).collect())], pictures: vec![red()] };
+            let who = |n: usize| Fill {
+                serial,
+                tab: 1,
+                name: format!("Friends ({n})"),
+                blocks: vec![Block::Users(
+                    (0..n)
+                        .map(|i| Person {
+                            picture: (i == 0).then_some(0),
+                            name: format!("Friend {i}"),
+                            doing: if i == 0 { "Playing Chess".into() } else { String::new() },
+                            mobile: i == 1,
+                            user: format!("friend{i}"),
+                            status: [0.137, 0.647, 0.353],
+                            id: i as u64 + 1,
+                        })
+                        .collect(),
+                )],
+                pictures: vec![red()],
+            };
             fill(&app, owner, who(2)).unwrap();
             // One for another dialog changes nothing.
             fill(&app, owner, Fill { serial: serial + 1, ..who(5) }).unwrap();
@@ -1000,20 +1841,34 @@ mod tests {
             assert_eq!((now.tab, now.tabs[1].0.as_str(), now.pictures.len()), (1, "Friends (2)", own + 2));
             assert!(matches!(&now.tabs[1].1[0], Block::Users(l) if l[0].picture == Some(own + 1)));
             // A right click on somebody opens a menu, next to which nothing can be clicked until it's closed.
-            let at = |a: Act, m: u32| POPS.with(|p| {
-                let mut p = p.borrow_mut();
-                let p = p.iter_mut().find(|p| p.kind == Kind::Dialog).unwrap();
-                let l = match &p.menu { Some((l, _)) if m != WM_RBUTTONUP => l, _ => &p.body };
-                let i = l.items.iter().find(|i| i.act == Some(a)).unwrap();
-                let (x, y) = ((l.x + i.x + i.w / 2.) * p.d.scale, (l.y + i.y + i.h / 2.) * p.d.scale);
-                let r = p.event(m, WPARAM(0), LPARAM((y as isize) << 16 | x as isize));
-                (r, p.menu.as_ref().map(|(l, _)| l.items.iter().filter_map(|i| i.act).collect::<Vec<_>>()))
-            });
+            let at = |a: Act, m: u32| {
+                POPS.with(|p| {
+                    let mut p = p.borrow_mut();
+                    let p = p.iter_mut().find(|p| p.kind == Kind::Dialog).unwrap();
+                    let l = match &p.menu {
+                        Some((l, _)) if m != WM_RBUTTONUP => l,
+                        _ => &p.body,
+                    };
+                    let i = l.items.iter().find(|i| i.act == Some(a)).unwrap();
+                    let (x, y) = ((l.x + i.x + i.w / 2.) * p.d.scale, (l.y + i.y + i.h / 2.) * p.d.scale);
+                    let r = p.event(m, WPARAM(0), LPARAM((y as isize) << 16 | x as isize));
+                    (r, p.menu.as_ref().map(|(l, _)| l.items.iter().filter_map(|i| i.act).collect::<Vec<_>>()))
+                })
+            };
             app.st().with.insert("71".into(), "1".into());
-            assert!(at(Act::Profile(1), WM_RBUTTONUP).1.is_some_and(|l| l[..2] == [Act::Tool(Do::Profile), Act::Tool(Do::Message)] && l.last() == Some(&Act::Tool(Do::CopyId))));
+            assert!(at(Act::Profile(1), WM_RBUTTONUP)
+                .1
+                .is_some_and(|l| l[..2] == [Act::Tool(Do::Profile), Act::Tool(Do::Message)] && l.last() == Some(&Act::Tool(Do::CopyId))));
             at(Act::Tool(Do::Message), WM_MOUSEMOVE);
             shot("server_menu");
-            let next = |m: u32, x: i32, y: i32, k: u16| POPS.with(|p| { let mut p = p.borrow_mut(); let p = p.iter_mut().find(|p| p.kind == Kind::Dialog).unwrap(); let r = p.event(m, WPARAM(k as usize), LPARAM((y as isize) << 16 | x as isize)); (matches!(r, Some(After::Handled)), p.menu.is_some()) });
+            let next = |m: u32, x: i32, y: i32, k: u16| {
+                POPS.with(|p| {
+                    let mut p = p.borrow_mut();
+                    let p = p.iter_mut().find(|p| p.kind == Kind::Dialog).unwrap();
+                    let r = p.event(m, WPARAM(k as usize), LPARAM((y as isize) << 16 | x as isize));
+                    (matches!(r, Some(After::Handled)), p.menu.is_some())
+                })
+            };
             assert_eq!([next(WM_LBUTTONDOWN, 2, 2, 0), next(WM_LBUTTONUP, 2, 2, 0)], [(true, false); 2]);
             at(Act::Profile(1), WM_RBUTTONUP);
             assert_eq!([next(WM_KEYDOWN, 0, 0, VK_RETURN.0), next(WM_KEYDOWN, 0, 0, VK_ESCAPE.0)], [(true, true), (true, false)]);
@@ -1039,27 +1894,49 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
         let app = crate::app::App::new(Default::default()).unwrap();
-        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) { *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect() }
+        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
+            *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect()
+        }
         let mut st = crate::state::State::default();
         st.note_guild(&serde_json::json!({ "id": "9", "properties": { "name": "S" }, "roles": [{ "id": "7", "name": "mods", "color": 0xe91e63, "permissions": "0" }], "channels": [] }));
         st.note_user(&serde_json::json!({ "id": "3", "username": "ann", "global_name": "Ann" }));
         let text = "# Heading\nHello **bold** *italic* __under__ ~~gone~~ `code` 😀 <:a:22> and a [link **here**](https://a.b) <@3> <@&7> <t:1700000000:F> ||a secret 😀|| https://discord.com/a/rather/long/address/that/goes/on/and/on/until/the/line/is/full/and/then/some/more\n## Smaller\n> a quote\n> - with a point\n>   - and one below\n1. first\n2. second, which is so long that it needs another line to fit in here, and so it wraps around below itself, not below the number\n-# small text\n```rs\nfn main() {}\n```\nafter";
-        let parts = crate::markdown::parse(text, &crate::markdown::Names { st: &st, msg: &serde_json::json!({ "guild_id": "9" }), emojis: &std::collections::HashMap::from([("22".into(), 0)]) });
+        let parts = crate::markdown::parse(
+            text,
+            &crate::markdown::Names { st: &st, msg: &serde_json::json!({ "guild_id": "9" }), emojis: &std::collections::HashMap::from([("22".into(), 0)]) },
+        );
         let mut bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
         bmp.resize(54, 0);
         bmp.extend([0, 0, 255, 0]);
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-            let owner = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 900, 900, None, None, None, None).unwrap();
-            let shot = |name: &str| POPS.with(|p| {
-                let p = p.borrow();
-                let p = p.iter().find(|p| p.kind == Kind::Dialog).unwrap();
-                let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: p.w, biHeight: -p.h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-                let mut px = vec![0u8; (p.w * p.h * 4) as usize];
-                GetDIBits(p.dc, p.bmp, 0, p.h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
-                std::fs::write(std::path::Path::new(&out).join(format!("{name}_{}x{}.bgra", p.w, p.h)), px).unwrap();
-            });
-            dialog(&app, owner, Dialog { title: "Message Edit History".into(), width: 800., tabs: vec![("Today".into(), vec![Block::Said(parts)])], pictures: vec![Picture::decode(&bmp, 64).unwrap()], ..Default::default() }).unwrap();
+            let owner =
+                CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 900, 900, None, None, None, None).unwrap();
+            let shot = |name: &str| {
+                POPS.with(|p| {
+                    let p = p.borrow();
+                    let p = p.iter().find(|p| p.kind == Kind::Dialog).unwrap();
+                    let mut bi = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: p.w, biHeight: -p.h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+                        ..Default::default()
+                    };
+                    let mut px = vec![0u8; (p.w * p.h * 4) as usize];
+                    GetDIBits(p.dc, p.bmp, 0, p.h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+                    std::fs::write(std::path::Path::new(&out).join(format!("{name}_{}x{}.bgra", p.w, p.h)), px).unwrap();
+                })
+            };
+            dialog(
+                &app,
+                owner,
+                Dialog {
+                    title: "Message Edit History".into(),
+                    width: 800.,
+                    tabs: vec![("Today".into(), vec![Block::Said(parts)])],
+                    pictures: vec![Picture::decode(&bmp, 64).unwrap()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             shot("history");
             let d = POPS.with(|p| {
                 let mut p = p.borrow_mut();
@@ -1086,19 +1963,25 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
         let app = crate::app::App::new(Default::default()).unwrap();
-        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) { *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect() }
+        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
+            *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect()
+        }
         app.st().cache_message(&serde_json::json!({ "id": "5", "channel_id": "9", "content": "first line\nthe second one", "author": { "id": "2" } }));
         let t = Target::Message { channel: "9".into(), id: "5".into() };
         assert_eq!(tools::entries(&app, &t), [Do::Raw, Do::Edit]);
         app.st().faked.insert("5".into(), "first line\nthe second one".into());
         let Show::Dialog(d) = rt.block_on(tools::run(&app, Do::Edit, &t)) else { panic!() };
         unsafe {
-            let owner = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 900, 600, None, None, None, None).unwrap();
+            let owner =
+                CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 900, 600, None, None, None, None).unwrap();
             dialog(&app, owner, d).unwrap();
             let mut p = POPS.with(|p| p.borrow_mut().pop()).unwrap();
             let shot = |p: &mut Pop, name: &str| {
                 p.draw().unwrap();
-                let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: p.w, biHeight: -p.h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+                let mut bi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: p.w, biHeight: -p.h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+                    ..Default::default()
+                };
                 let mut px = vec![0u8; (p.w * p.h * 4) as usize];
                 GetDIBits(p.dc, p.bmp, 0, p.h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
                 assert!(px.chunks(4).any(|c| c[3] > 200));
@@ -1107,27 +1990,63 @@ mod tests {
             let at = |p: &Pop| p.edit.as_ref().unwrap().at;
             let text = |p: &Pop| p.edit.as_ref().unwrap().text();
             assert_eq!(at(&p), 25);
-            for (k, ctrl, want) in [(VK_HOME, false, 11), (VK_UP, false, 0), (VK_END, false, 10), (VK_DOWN, false, 0), (VK_END, true, 25), (VK_UP, false, 0), (VK_HOME, true, 0), (VK_UP, false, 0), (VK_DOWN, false, 11)] {
+            for (k, ctrl, want) in [
+                (VK_HOME, false, 11),
+                (VK_UP, false, 0),
+                (VK_END, false, 10),
+                (VK_DOWN, false, 0),
+                (VK_END, true, 25),
+                (VK_UP, false, 0),
+                (VK_HOME, true, 0),
+                (VK_UP, false, 0),
+                (VK_DOWN, false, 11),
+            ] {
                 p.key(k, ctrl, false);
-                if want > 0 || k == VK_HOME { assert_eq!(at(&p), want, "{k:?}") }
+                if want > 0 || k == VK_HOME {
+                    assert_eq!(at(&p), want, "{k:?}")
+                }
             }
             p.key(VK_END, false, true);
             shot(&mut p, "editor");
-            for (name, at) in [("tip", RECT { left: -8800, top: 200, right: -8700, bottom: 220 }), ("tip_above", RECT { left: -8600, top: 400, right: -8500, bottom: 420 })] {
-                tip(&app, owner, at, if name == "tip" { "1,234 total server members".into() } else { crate::server::full_date(1_485_900_000) }.as_str(), name != "tip").unwrap();
+            for (name, at) in
+                [("tip", RECT { left: -8800, top: 200, right: -8700, bottom: 220 }), ("tip_above", RECT { left: -8600, top: 400, right: -8500, bottom: 420 })]
+            {
+                tip(
+                    &app,
+                    owner,
+                    at,
+                    if name == "tip" { "1,234 total server members".into() } else { crate::server::full_date(1_485_900_000) }.as_str(),
+                    name != "tip",
+                )
+                .unwrap();
                 let mut p = POPS.with(|p| p.borrow_mut().pop()).unwrap();
                 shot(&mut p, name);
-                if name == "tip_above" { let mut r = RECT::default(); GetWindowRect(p.hwnd, &mut r).unwrap(); assert!(r.bottom < 400 && r.bottom > 390) }
+                if name == "tip_above" {
+                    let mut r = RECT::default();
+                    GetWindowRect(p.hwnd, &mut r).unwrap();
+                    assert!(r.bottom < 400 && r.bottom > 390)
+                }
                 let _ = DestroyWindow(p.hwnd);
             }
-            for c in wide("third") { p.event(WM_CHAR, WPARAM(c as usize), LPARAM(0)); }
+            for c in wide("third") {
+                p.event(WM_CHAR, WPARAM(c as usize), LPARAM(0));
+            }
             assert_eq!(text(&p), "first line\nthird");
-            for n in 0..12 { p.key(VK_RETURN, false, true); for c in wide(&format!("line {n}")) { p.event(WM_CHAR, WPARAM(c as usize), LPARAM(0)); } }
+            for n in 0..12 {
+                p.key(VK_RETURN, false, true);
+                for c in wide(&format!("line {n}")) {
+                    p.event(WM_CHAR, WPARAM(c as usize), LPARAM(0));
+                }
+            }
             assert!(p.edit.as_ref().unwrap().shift > 50.);
             // A click on the last visible line.
             let (left, top, view, ..) = p.field().unwrap();
             p.point(left + 1., top + view - 5., false);
-            assert!(text(&p)[..at(&p)].ends_with("line 10\n") || text(&p)[..at(&p)].ends_with("line 11\n") || text(&p)[at(&p)..].starts_with("line 1"), "{:?}", &text(&p)[at(&p)..]);
+            assert!(
+                text(&p)[..at(&p)].ends_with("line 10\n") || text(&p)[..at(&p)].ends_with("line 11\n") || text(&p)[at(&p)..].starts_with("line 1"),
+                "{:?}",
+                &text(&p)[at(&p)..]
+            );
             shot(&mut p, "editor_long");
             let Some(After::Write(Target::Message { id, .. }, Some(new))) = p.key(VK_RETURN, false, false) else { panic!() };
             assert!(id == "5" && new.starts_with("first line\nthird\nline 0\n") && new.ends_with("line 11"));
@@ -1149,22 +2068,73 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
         let app = crate::app::App::new(Default::default()).unwrap();
-        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) { *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect() }
+        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
+            *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect()
+        }
         let details = |d: &[(&'static str, &str)]| d.iter().map(|(a, b)| (*a, b.to_string())).collect::<Vec<_>>();
-        let text = crate::plugins::channels::Page { title: "secret-plans".into(), topic: Some("What we **do** next, and when: https://example.com ||soon||".into()), about: "You don't have access to this text channel.".into(), tags: vec!["Age-restricted", "Spoiler"], connected: None, created: 1_485_900_000,
-            details: details(&[("Category", "Text"), ("Created", "January 31, 2017"), ("Slowmode", "1 hour and 30 minutes"), ("Hides inactive threads after", "3 days")]) };
-        let voice = crate::plugins::channels::Page { title: "Staff".into(), topic: None, about: "You don't have access to this voice channel.".into(), tags: vec![], connected: Some(vec![]), created: 1_485_900_000, details: details(&[("Category", "None"), ("Created", "January 31, 2017"), ("Bitrate", "64 kbps")]) };
-        let owner = unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 1280, 800, None, None, None, None).unwrap() };
+        let text = crate::plugins::channels::Page {
+            title: "secret-plans".into(),
+            topic: Some("What we **do** next, and when: https://example.com ||soon||".into()),
+            about: "You don't have access to this text channel.".into(),
+            tags: vec!["Age-restricted", "Spoiler"],
+            connected: None,
+            created: 1_485_900_000,
+            details: details(&[
+                ("Category", "Text"),
+                ("Created", "January 31, 2017"),
+                ("Slowmode", "1 hour and 30 minutes"),
+                ("Hides inactive threads after", "3 days"),
+            ]),
+        };
+        let voice = crate::plugins::channels::Page {
+            title: "Staff".into(),
+            topic: None,
+            about: "You don't have access to this voice channel.".into(),
+            tags: vec![],
+            connected: Some(vec![]),
+            created: 1_485_900_000,
+            details: details(&[("Category", "None"), ("Created", "January 31, 2017"), ("Bitrate", "64 kbps")]),
+        };
+        let owner = unsafe {
+            CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 1280, 800, None, None, None, None).unwrap()
+        };
         let people = vec!["Alice".to_string(), "Bob".into(), "Eve".into()];
         // One of them has a picture: a red one.
         let mut red = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
         red.resize(54, 0);
         red.extend([0, 0, 255, 0]);
-        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
         app.faces.lock().unwrap().insert("Bob".into(), Some(Picture::decode(&red, 64).unwrap()));
-        for (name, w, h, page, people, holes) in [("lock", 830, 710, &text, vec![], vec![]), ("lock_voice", 830, 710, &voice, people, vec![RECT { left: -8990, top: 110, right: -8800, bottom: 300 }]), ("lock_small", 360, 300, &voice, vec![], vec![])] {
+        for (name, w, h, page, people, holes) in [
+            ("lock", 830, 710, &text, vec![], vec![]),
+            ("lock_voice", 830, 710, &voice, people, vec![RECT { left: -8990, top: 110, right: -8800, bottom: 300 }]),
+            ("lock_small", 360, 300, &voice, vec![], vec![]),
+        ] {
             let clear = !holes.is_empty();
-            lock(&app, owner, Lock { at: RECT { left: -9000, top: 100, right: -9000 + w, bottom: 100 + h }, page: page.clone(), faces: 0, people: people.into_iter().map(|n: String| (n.clone(), n, 5)).collect(), holes, bg: 0x1e1a1a, topic: page.topic.as_ref().map(|t| crate::markdown::topic(t, &crate::markdown::Names { st: &Default::default(), msg: &serde_json::Value::Null, emojis: &Default::default() })), emojis: vec![], seen: vec![], dim: if clear { 0.5 } else { 0. } }).unwrap();
+            lock(
+                &app,
+                owner,
+                Lock {
+                    at: RECT { left: -9000, top: 100, right: -9000 + w, bottom: 100 + h },
+                    page: page.clone(),
+                    faces: 0,
+                    people: people.into_iter().map(|n: String| (n.clone(), n, 5)).collect(),
+                    holes,
+                    bg: 0x1e1a1a,
+                    topic: page.topic.as_ref().map(|t| {
+                        crate::markdown::topic(
+                            t,
+                            &crate::markdown::Names { st: &Default::default(), msg: &serde_json::Value::Null, emojis: &Default::default() },
+                        )
+                    }),
+                    emojis: vec![],
+                    seen: vec![],
+                    dim: if clear { 0.5 } else { 0. },
+                },
+            )
+            .unwrap();
             POPS.with(|l| {
                 let mut l = l.borrow_mut();
                 let p = l.iter_mut().find(|p| p.kind == Kind::Lock).unwrap();
@@ -1202,6 +2172,8 @@ mod tests {
             });
         }
         close_all();
-        unsafe { let _ = DestroyWindow(owner); }
+        unsafe {
+            let _ = DestroyWindow(owner);
+        }
     }
 }

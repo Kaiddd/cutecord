@@ -1,0 +1,3 @@
+# Wide lines, so that the code stays compact.
+max_width = 160
+use_small_heuristics = "Max"

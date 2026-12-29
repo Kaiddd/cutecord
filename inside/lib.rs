@@ -4,9 +4,12 @@
 mod inside;
 
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! { unsafe { core::arch::asm!("ud2", options(noreturn)) } }
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    unsafe { core::arch::asm!("ud2", options(noreturn)) }
+}
 
-core::arch::global_asm!(r#"
+core::arch::global_asm!(
+    r#"
 .globl memcpy
 .globl memmove
 .globl memset
@@ -61,4 +64,5 @@ memcmp:
     ret
 3:  xor eax, eax
     ret
-"#);
+"#
+);

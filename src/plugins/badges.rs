@@ -1,9 +1,19 @@
 //! Badges on the profiles of the people behind cutecord and Vencord, like Vencord's BadgeAPI.
 use serde_json::{json, Value};
 
-struct Badge { id: &'static str, name: &'static str, emoji: &'static str, link: &'static str }
+struct Badge {
+    id: &'static str,
+    name: &'static str,
+    emoji: &'static str,
+    link: &'static str,
+}
 const OWNER: Badge = Badge { id: "cutecord_owner", name: "cutecord Owner", emoji: "1026533090627174460", link: "https://github.com/Kaiddd/cutecord" };
-const CONTRIBUTOR: Badge = Badge { id: "cutecord_contributor", name: "cutecord Contributor", emoji: "1026533070955872337", link: "https://github.com/Kaiddd/cutecord/graphs/contributors" };
+const CONTRIBUTOR: Badge = Badge {
+    id: "cutecord_contributor",
+    name: "cutecord Contributor",
+    emoji: "1026533070955872337",
+    link: "https://github.com/Kaiddd/cutecord/graphs/contributors",
+};
 const VENCORD_OWNER: Badge = Badge { id: "vencord_owner", name: "Vencord Owner", emoji: "1562267648857997356", link: "https://github.com/Vendicated/Vencord" };
 
 /// Contributed? Add your Discord user id here.
@@ -35,6 +45,9 @@ mod tests {
         assert_eq!(b, own);
         let mut c = own.clone();
         profile(&mut c, "1492642701320126504");
-        assert_eq!(c["badges"].as_array().unwrap().iter().map(|b| b["id"].as_str().unwrap()).collect::<Vec<_>>(), ["cutecord_owner", "cutecord_contributor", "staff"]);
+        assert_eq!(
+            c["badges"].as_array().unwrap().iter().map(|b| b["id"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["cutecord_owner", "cutecord_contributor", "staff"]
+        );
     }
 }

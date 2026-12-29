@@ -31,7 +31,9 @@ pub const RAW: (&str, &str, [f32; 4], &str, &str) = ("raw", "AngleBrackets", [0.
 /// MessageLogger's "Clear history", there a line 2.5 wide with round ends, here what that covers.
 pub const HISTORY: (&str, &str, [f32; 4], &str, &str) = ("history", "Clock", [0., 1.75, 22.25, 22.25], "0 0 24 24", "M4.752 19.248A10.25 10.25 0 1 0 1.75 12V14A1.25 1.25 0 0 0 4.25 14V12A7.75 7.75 0 1 1 6.52 17.48A1.25 1.25 0 0 0 4.752 19.248Z M1.884 11.116A1.25 1.25 0 0 0 0.116 12.884L2.116 14.884A1.25 1.25 0 0 0 3.884 13.116Z M2.116 13.116A1.25 1.25 0 0 0 3.884 14.884L5.884 12.884A1.25 1.25 0 0 0 4.116 11.116Z");
 /// All of them in the order of their numbers.
-pub fn all() -> impl Iterator<Item = &'static (&'static str, &'static str, [f32; 4], &'static str, &'static str)> { PLATFORMS.iter().chain(&COUNTS).chain([&RAW, &HISTORY]) }
+pub fn all() -> impl Iterator<Item = &'static (&'static str, &'static str, [f32; 4], &'static str, &'static str)> {
+    PLATFORMS.iter().chain(&COUNTS).chain([&RAW, &HISTORY])
+}
 
 // An icon: its name (address, length), its layers (the same; a layer is 6 numbers, with the file's name at the 4th), their looks
 // (the same), then its shape's edges, its width and height, and 0.
@@ -47,11 +49,23 @@ const ENTRY: usize = 16;
 /// The tables as they are in the file, an icon like most, before which file ours come, the pointers to the tables, what those point to,
 /// and what the second one leads to.
 #[derive(serde::Serialize, serde::Deserialize)]
-pub struct Shapes { base: usize, icons: Vec<u8>, files: Vec<u8>, entries: Vec<u8>, usual: usize, before: usize, pointers: [usize; 2], old: [usize; 2], pack: Vec<usize>,
+pub struct Shapes {
+    base: usize,
+    icons: Vec<u8>,
+    files: Vec<u8>,
+    entries: Vec<u8>,
+    usual: usize,
+    before: usize,
+    pointers: [usize; 2],
+    old: [usize; 2],
+    pack: Vec<usize>,
     /// Code with the first table's place built in: where that is, and what it says.
-    direct: Vec<(usize, [u8; 4])> }
+    direct: Vec<(usize, [u8; 4])>,
+}
 
-fn number(b: &[u8], at: usize) -> usize { u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) as usize }
+fn number(b: &[u8], at: usize) -> usize {
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) as usize
+}
 
 /// `names`: Discord's icons in the order of their numbers.
 pub fn find(pe: &Pe, names: &[String]) -> Result<Shapes> {
@@ -63,87 +77,144 @@ pub fn find(pe: &Pe, names: &[String]) -> Result<Shapes> {
     // Both tables lead to a file's name, each to its own copy of it.
     let (mut icons, mut files) = (vec![], vec![]);
     let name = b"icons/PuzzlePiece.svg";
-    for f in pe.find_rdata(name)? { for p in pe.find_rdata(&[at(f), (name.len() as u64).to_le_bytes()].concat())? {
-        // As an icon's layer:
-        for l in p.checked_sub(24).map_or(Ok(vec![]), |l| pe.find_rdata(&[at(l), 1u64.to_le_bytes()].concat()))? {
-            let Some(first) = l.checked_sub(16 + known * ICON) else { continue };
-            let Some(t) = pe.bytes(first, names.len() * ICON) else { continue };
-            if t.chunks(ICON).zip(names).all(|(i, n)| text(i, 0) == Some(n.as_bytes())) {
-                // One layer, with only a file.
-                if pe.bytes(p - 24, LAYER).is_none_or(|l| l[..24].iter().chain(&l[40..]).any(|b| *b != 0)) || number(&t[known * ICON..], 40) != 1 { bail!("{WHAT}: icons look different") }
-                icons.push((first, t));
+    for f in pe.find_rdata(name)? {
+        for p in pe.find_rdata(&[at(f), (name.len() as u64).to_le_bytes()].concat())? {
+            // As an icon's layer:
+            for l in p.checked_sub(24).map_or(Ok(vec![]), |l| pe.find_rdata(&[at(l), 1u64.to_le_bytes()].concat()))? {
+                let Some(first) = l.checked_sub(16 + known * ICON) else { continue };
+                let Some(t) = pe.bytes(first, names.len() * ICON) else { continue };
+                if t.chunks(ICON).zip(names).all(|(i, n)| text(i, 0) == Some(n.as_bytes())) {
+                    // One layer, with only a file.
+                    if pe.bytes(p - 24, LAYER).is_none_or(|l| l[..24].iter().chain(&l[40..]).any(|b| *b != 0)) || number(&t[known * ICON..], 40) != 1 {
+                        bail!("{WHAT}: icons look different")
+                    }
+                    icons.push((first, t));
+                }
+            }
+            // Among all files:
+            let file = |a: usize| pe.bytes(a, FILE).filter(|f| text(f, 0).is_some_and(|n| n.ends_with(b".svg")));
+            if file(p).is_none() || number(file(p).unwrap(), 16) > 4096 {
+                continue;
+            }
+            let (mut a, mut b) = (p, p);
+            while a >= r.rva + FILE && file(a - FILE).is_some_and(|f| number(f, 16) <= 4096) {
+                a -= FILE
+            }
+            while file(b).is_some_and(|f| number(f, 16) <= 4096) {
+                b += FILE
+            }
+            if (b - a) / FILE > 100 {
+                files.push((a, &d[a - r.rva..b - r.rva]))
             }
         }
-        // Among all files:
-        let file = |a: usize| pe.bytes(a, FILE).filter(|f| text(f, 0).is_some_and(|n| n.ends_with(b".svg")));
-        if file(p).is_none() || number(file(p).unwrap(), 16) > 4096 { continue }
-        let (mut a, mut b) = (p, p);
-        while a >= r.rva + FILE && file(a - FILE).is_some_and(|f| number(f, 16) <= 4096) { a -= FILE }
-        while file(b).is_some_and(|f| number(f, 16) <= 4096) { b += FILE }
-        if (b - a) / FILE > 100 { files.push((a, &d[a - r.rva..b - r.rva])) }
-    } }
-    let ([(icons_at, icons)], [(files_at, files)]) = (&icons[..], &files[..]) else { bail!("{WHAT}: found {} tables of icons and {} of files", icons.len(), files.len()) };
+    }
+    let ([(icons_at, icons)], [(files_at, files)]) = (&icons[..], &files[..]) else {
+        bail!("{WHAT}: found {} tables of icons and {} of files", icons.len(), files.len())
+    };
     let sorted: Vec<_> = files.chunks(FILE).map(|f| text(f, 0).unwrap_or_default()).collect();
-    if !sorted.is_sorted() || sorted.iter().any(|f| f.starts_with(FOLDER.as_bytes())) { bail!("{WHAT}: the files look different") }
+    if !sorted.is_sorted() || sorted.iter().any(|f| f.starts_with(FOLDER.as_bytes())) {
+        bail!("{WHAT}: the files look different")
+    }
     let before = sorted.partition_point(|f| *f < FOLDER.as_bytes());
     // The same picture isn't packed twice.
     let count = files.chunks(FILE).map(|f| number(f, 16)).max().unwrap_or(0) + 1;
-    let single = |v: Vec<usize>, what: &str| -> Result<usize> { let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) }; Ok(x) };
+    let single = |v: Vec<usize>, what: &str| -> Result<usize> {
+        let [x] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) };
+        Ok(x)
+    };
     let list = |a: usize, n: usize| [at(a), (n as u64).to_le_bytes()].concat();
     let icons_list = single(pe.find_rdata(&list(*icons_at, names.len()))?, "lists of icons")?;
     let pack_at = single(pe.find_rdata(&list(*files_at, files.len() / FILE))?, "lists of files")?;
     // Files, entries, dictionaries and data, each an address and how many.
     let pack: Vec<usize> = (0..8).filter_map(|i| pe.u64_at(pack_at + i * 8)).collect();
-    if pack.len() != 8 || pack[3] != count { bail!("{WHAT}: the packed files look different") }
+    if pack.len() != 8 || pack[3] != count {
+        bail!("{WHAT}: the packed files look different")
+    }
     let place = |i: usize| pack[i].checked_sub(pe.base).context("icons of our own: the packed files look different");
     let entries = pe.bytes(place(2)?, count * ENTRY).context("icons of our own: no packed files")?;
     let end = |e: &[u8]| (u32::from_le_bytes(e[..4].try_into().unwrap()) as usize, u32::from_le_bytes(e[4..8].try_into().unwrap()) as usize);
-    if !entries.chunks(ENTRY).all(|e| end(e).0 < end(e).1 && end(e).1 <= pack[7] && e[12] <= 1 && e[13] as usize <= pack[5]) { bail!("{WHAT}: the packed files look different") }
+    if !entries.chunks(ENTRY).all(|e| end(e).0 < end(e).1 && end(e).1 <= pack[7] && e[12] <= 1 && e[13] as usize <= pack[5]) {
+        bail!("{WHAT}: the packed files look different")
+    }
     place(6)?;
     // The pointers aren't constants for Discord, but it only reads them: mov r64, [rip + ..].
     let (s, data) = pe.section(".data")?;
-    let pointer = |to: usize, what: &str| -> Result<usize> {
-        single(memchr::memmem::find_iter(data, &at(to)).map(|i| s.rva + i).filter(|a| a % 8 == 0).collect(), what)
-    };
+    let pointer =
+        |to: usize, what: &str| -> Result<usize> { single(memchr::memmem::find_iter(data, &at(to)).map(|i| s.rva + i).filter(|a| a % 8 == 0).collect(), what) };
     let pointers = [pointer(icons_list, "pointers to icons")?, pointer(pack_at, "pointers to files")?];
     let (c, code) = pe.section(".text")?;
     let mut reads = [0; 2];
     for (i, x) in code.windows(4).enumerate() {
         let to = (c.rva + i + 4).wrapping_add(i32::from_le_bytes(x.try_into().unwrap()) as isize as usize);
         let Some(p) = pointers.iter().position(|p| *p == to) else { continue };
-        if i < 3 || code[i - 3] & 0xfb != 0x48 || code[i - 2] != 0x8b || code[i - 1] & 0xc7 != 5 { bail!("{WHAT}: the pointers are used differently") }
+        if i < 3 || code[i - 3] & 0xfb != 0x48 || code[i - 2] != 0x8b || code[i - 1] & 0xc7 != 5 {
+            bail!("{WHAT}: the pointers are used differently")
+        }
         reads[p] += 1;
     }
-    if reads.contains(&0) { bail!("{WHAT}: nobody uses the pointers") }
+    if reads.contains(&0) {
+        bail!("{WHAT}: nobody uses the pointers")
+    }
     // Where the table's place is built in: an icon by its number (mov rcx, [row + 16]), which has to know ours, or one by its
     // name (mov r64, count), which doesn't. Anything else could go past the table's end.
     let mut direct = vec![];
     for r in pe.lea_refs(*icons_at)? {
         let (a, z) = pe.function_range(r)?;
         let (all, next) = (pe.bytes(a, z - a).unwrap_or_default(), pe.bytes(r, 12).unwrap_or_default());
-        if next.starts_with(&[0x48, 0x8d, 0x0d]) && next[7..] == [0x48, 0x8b, 0x4c, 0x08, 0x10] { direct.push((r + 3, next[3..7].try_into()?)) }
-        else if !all.windows(4).any(|w| w == (names.len() as u32).to_le_bytes()) { bail!("{WHAT}: the icons are used differently") }
+        if next.starts_with(&[0x48, 0x8d, 0x0d]) && next[7..] == [0x48, 0x8b, 0x4c, 0x08, 0x10] {
+            direct.push((r + 3, next[3..7].try_into()?))
+        } else if !all.windows(4).any(|w| w == (names.len() as u32).to_le_bytes()) {
+            bail!("{WHAT}: the icons are used differently")
+        }
     }
-    if direct.is_empty() { bail!("{WHAT}: the icons are used differently") }
-    if !pe.lea_refs(*files_at)?.is_empty() { bail!("{WHAT}: the files are used differently") }
-    Ok(Shapes { direct, base: pe.base, icons: icons.to_vec(), files: files.to_vec(), entries: entries.to_vec(), usual: known, before, pointers, old: [icons_list, pack_at], pack })
+    if direct.is_empty() {
+        bail!("{WHAT}: the icons are used differently")
+    }
+    if !pe.lea_refs(*files_at)?.is_empty() {
+        bail!("{WHAT}: the files are used differently")
+    }
+    Ok(Shapes {
+        direct,
+        base: pe.base,
+        icons: icons.to_vec(),
+        files: files.to_vec(),
+        entries: entries.to_vec(),
+        usual: known,
+        before,
+        pointers,
+        old: [icons_list, pack_at],
+        pack,
+    })
 }
 
 impl Shapes {
     /// The number of our first icon.
-    pub fn first(&self) -> usize { self.icons.len() / ICON }
-    pub fn len(&self) -> usize { self.icons.len() + self.files.len() + self.entries.len() + 0x2000 }
+    pub fn first(&self) -> usize {
+        self.icons.len() / ICON
+    }
+    pub fn len(&self) -> usize {
+        self.icons.len() + self.files.len() + self.entries.len() + 0x2000
+    }
     /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`.
     pub fn place(&self, base: usize, at: usize) -> Result<(Vec<u8>, Vec<Patch>)> {
         let here = |p: usize| p.wrapping_sub(self.base).wrapping_add(base);
-        let moved = |b: &mut [u8], o: usize| { let p = here(number(b, o)); b[o..o + 8].copy_from_slice(&p.to_le_bytes()) };
+        let moved = |b: &mut [u8], o: usize| {
+            let p = here(number(b, o));
+            b[o..o + 8].copy_from_slice(&p.to_le_bytes())
+        };
         let list = |v: &[usize]| v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
         // First what the two pointers lead to (80 bytes), then our texts.
         let mut b = vec![0u8; 80];
         let mut icons = self.icons.clone();
-        for i in icons.chunks_mut(ICON) { for o in [0, 16, 32] { moved(i, o) } }
+        for i in icons.chunks_mut(ICON) {
+            for o in [0, 16, 32] {
+                moved(i, o)
+            }
+        }
         let mut files = self.files.clone();
-        for f in files.chunks_mut(FILE) { moved(f, 0) }
+        for f in files.chunks_mut(FILE) {
+            moved(f, 0)
+        }
         let mut files: Vec<(Vec<u8>, Vec<u8>)> = files.chunks(FILE).map(|f| (vec![], f.to_vec())).collect();
         let mut entries = self.entries.clone();
         // The packed data stays where it is, and ours is far behind it.
@@ -152,16 +223,29 @@ impl Shapes {
         let mut ours = vec![];
         for &(name, _, edges, view, path) in all() {
             let file = format!("{FOLDER}{name}.svg");
-            let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="{view}" width="24" height="24"><path fill="#000" d="{path}" /></svg>"##);
-            let mut put = |t: &str| { let a = at + b.len(); b.extend(t.bytes()); [a, t.len()] };
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="{view}" width="24" height="24"><path fill="#000" d="{path}" /></svg>"##
+            );
+            let mut put = |t: &str| {
+                let a = at + b.len();
+                b.extend(t.bytes());
+                [a, t.len()]
+            };
             let (n, f, s) = (put(name), put(&file), put(&svg));
             layers.extend(list(&[0, 0, 0, f[0], f[1], 0]));
             ours.push((n, edges));
             let from = u32::try_from(s[0].checked_sub(data).context("icons of our own: too low in memory")?)?;
             files.push((file.into_bytes(), list(&[f[0], f[1], entries.len() / ENTRY])));
-            for n in [from, from.checked_add(s[1] as u32).context("icons of our own: too high in memory")?, s[1] as u32, 0] { entries.extend(n.to_le_bytes()) }
+            for n in [from, from.checked_add(s[1] as u32).context("icons of our own: too high in memory")?, s[1] as u32, 0] {
+                entries.extend(n.to_le_bytes())
+            }
         }
-        let part = |b: &mut Vec<u8>, x: &[u8]| { b.resize(b.len().next_multiple_of(16), 0); let a = at + b.len(); b.extend(x); a };
+        let part = |b: &mut Vec<u8>, x: &[u8]| {
+            b.resize(b.len().next_multiple_of(16), 0);
+            let a = at + b.len();
+            b.extend(x);
+            a
+        };
         let layers = part(&mut b, &layers);
         for (i, (name, edges)) in ours.into_iter().enumerate() {
             // The looks of a usual icon's layer.
@@ -172,15 +256,35 @@ impl Shapes {
         }
         let mut own = files.split_off(self.files.len() / FILE);
         own.sort();
-        for (i, f) in own.into_iter().enumerate() { files.insert(self.before + i, f) }
+        for (i, f) in own.into_iter().enumerate() {
+            files.insert(self.before + i, f)
+        }
         let count = files.len();
         let files: Vec<u8> = files.into_iter().flat_map(|f| f.1).collect();
         let (icons_at, files_at, entries_at) = (part(&mut b, &icons), part(&mut b, &files), part(&mut b, &entries));
         // How long the data is only serves to refuse what's beyond it.
-        let heads = list(&[icons_at, self.first() + all().count(), files_at, count, entries_at, entries.len() / ENTRY, here(self.pack[4]), self.pack[5], data, u32::MAX as usize]);
+        let heads = list(&[
+            icons_at,
+            self.first() + all().count(),
+            files_at,
+            count,
+            entries_at,
+            entries.len() / ENTRY,
+            here(self.pack[4]),
+            self.pack[5],
+            data,
+            u32::MAX as usize,
+        ]);
         b[..80].copy_from_slice(&heads);
-        if b.len() > self.len() { bail!("icons of our own: too long") }
-        let patch = |i: usize, to: usize| Patch { what: "icons of our own".into(), rva: self.pointers[i], old: (base + self.old[i]).to_le_bytes().into(), new: to.to_le_bytes().into() };
+        if b.len() > self.len() {
+            bail!("icons of our own: too long")
+        }
+        let patch = |i: usize, to: usize| Patch {
+            what: "icons of our own".into(),
+            rva: self.pointers[i],
+            old: (base + self.old[i]).to_le_bytes().into(),
+            new: to.to_le_bytes().into(),
+        };
         let mut patches = vec![patch(0, at), patch(1, at + 16)];
         for (rva, old) in &self.direct {
             let to = i32::try_from(icons_at as i64 - (base + rva + 4) as i64).context("icons of our own: too far away")?;
@@ -204,7 +308,13 @@ mod tests {
         // Loaded elsewhere than the file says.
         let (base, at) = (pe.base + 0x1234_0000, pe.base + 0x4000_0000);
         let (b, p) = s.place(base, at).unwrap();
-        let read = |a: usize, n: usize| -> &[u8] { if a >= at { &b[a - at..][..n] } else { pe.bytes(a - base, n).unwrap() } };
+        let read = |a: usize, n: usize| -> &[u8] {
+            if a >= at {
+                &b[a - at..][..n]
+            } else {
+                pe.bytes(a - base, n).unwrap()
+            }
+        };
         // Windows moves the addresses in Discord's own memory when it's loaded elsewhere.
         let address = |a: usize| number(read(a, 8), 0) + if a >= at { 0 } else { base - pe.base };
         let text = |a: usize| std::str::from_utf8(read(address(a), number(read(a + 8, 8), 0))).unwrap();
@@ -217,12 +327,17 @@ mod tests {
         // The place that's built in leads there too.
         let to = i32::from_le_bytes(p[2].new[..].try_into().unwrap());
         assert_eq!((base + p[2].rva + 4).wrapping_add_signed(to as isize), icons);
-        for (i, name) in names.iter().enumerate() { assert_eq!((text(icons + i * ICON), file(i).split(['/', '.']).nth(1)), (&name[..], Some(&name[..]))) }
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!((text(icons + i * ICON), file(i).split(['/', '.']).nth(1)), (&name[..], Some(&name[..])))
+        }
         let pack = number(&p[1].new, 0);
         let q: Vec<usize> = (0..8).map(|i| number(read(pack + i * 8, 8), 0)).collect();
         let files: Vec<&str> = (0..q[1]).map(|i| text(q[0] + i * FILE)).collect();
         assert!(files.is_sorted() && q[1] == s.files.len() / FILE + all().count());
-        let entry = |f: &str| { let i = files.binary_search(&f).unwrap(); read(q[2] + number(read(q[0] + i * FILE + 16, 8), 0) * ENTRY, ENTRY) };
+        let entry = |f: &str| {
+            let i = files.binary_search(&f).unwrap();
+            read(q[2] + number(read(q[0] + i * FILE + 16, 8), 0) * ENTRY, ENTRY)
+        };
         for (i, x) in all().enumerate() {
             let e = entry(file(s.first() + i));
             let n = |o: usize| u32::from_le_bytes(e[o..o + 4].try_into().unwrap()) as usize;
@@ -235,7 +350,11 @@ mod tests {
             let (b, p) = s.place(pe.base, pe.base + 0x3100_0000).unwrap();
             let o = o.into_string().unwrap() + ".shapes";
             std::fs::write(&o, b).unwrap();
-            std::fs::write(o + ".txt", p.iter().map(|x| format!("{:x} {}\n", x.rva, x.new.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect::<String>()).unwrap();
+            std::fs::write(
+                o + ".txt",
+                p.iter().map(|x| format!("{:x} {}\n", x.rva, x.new.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect::<String>(),
+            )
+            .unwrap();
         }
     }
 }

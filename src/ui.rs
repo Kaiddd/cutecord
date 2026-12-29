@@ -2,9 +2,31 @@
 //!
 //! Clicks come from Windows' accessibility events for Discord's window (no input hook, nothing global),
 //! and Discord's own accessibility tree says what was clicked. Its ids don't depend on the language.
-use crate::{cave, clicks, copyfile, rawbar::{self, Main}, launch, page, pop::{self, Show}, app::App, tools::{self, Node, Role}, voice, wholefile};
-use std::{cell::RefCell, sync::{atomic::Ordering, mpsc::{channel, Receiver, RecvTimeoutError, Sender}, Arc}, time::{Duration, Instant}};
-use windows::{core::*, Win32::{Foundation::*, System::{Com::*, Threading::GetCurrentThreadId, Variant::VARIANT}, UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}}};
+use crate::{
+    app::App,
+    cave, clicks, copyfile, launch, page,
+    pop::{self, Show},
+    rawbar::{self, Main},
+    tools::{self, Node, Role},
+    voice, wholefile,
+};
+use std::{
+    cell::RefCell,
+    sync::{
+        atomic::Ordering,
+        mpsc::{channel, Receiver, RecvTimeoutError, Sender},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+use windows::{
+    core::*,
+    Win32::{
+        Foundation::*,
+        System::{Com::*, Threading::GetCurrentThreadId, Variant::VARIANT},
+        UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+};
 
 const HIDE: u32 = WM_APP + 1;
 /// One message per page: `SHOW + n`.
@@ -12,15 +34,34 @@ const SHOW: u32 = WM_APP + 2;
 const SHOW_LAST: u32 = SHOW + crate::sidebar::ENTRIES.len() as u32 - 1;
 
 /// `down`: a button was pressed, not let go.
-struct Click { at: POINT, when: Instant, backspace: bool, modifier: bool, down: bool }
+struct Click {
+    at: POINT,
+    when: Instant,
+    backspace: bool,
+    modifier: bool,
+    down: bool,
+}
 
 thread_local! { static CLICKS: RefCell<Option<(Sender<Click>, isize)>> = const { RefCell::new(None) }; }
 
 extern "system" fn on_event(_: HWINEVENTHOOK, e: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
     if e == EVENT_SYSTEM_CAPTUREEND || e == EVENT_SYSTEM_CAPTURESTART {
         let at = crate::win::cursor();
-        CLICKS.with(|c| if let Some((tx, _)) = &*c.borrow() { let _ = tx.send(Click { at: POINT { x: at.0, y: at.1 }, when: Instant::now(), backspace: at.2, modifier: unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 || GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 }, down: e == EVENT_SYSTEM_CAPTURESTART }); });
-    } else if obj == OBJID_WINDOW.0 && CLICKS.with(|c| c.borrow().as_ref().is_some_and(|c| c.1 == h.0 as isize)) { page::with(|p| p.follow()); pop::follow(); }
+        CLICKS.with(|c| {
+            if let Some((tx, _)) = &*c.borrow() {
+                let _ = tx.send(Click {
+                    at: POINT { x: at.0, y: at.1 },
+                    when: Instant::now(),
+                    backspace: at.2,
+                    modifier: unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 || GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 },
+                    down: e == EVENT_SYSTEM_CAPTURESTART,
+                });
+            }
+        });
+    } else if obj == OBJID_WINDOW.0 && CLICKS.with(|c| c.borrow().as_ref().is_some_and(|c| c.1 == h.0 as isize)) {
+        page::with(|p| p.follow());
+        pop::follow();
+    }
 }
 
 fn main_window(pid: u32) -> Option<HWND> {
@@ -31,43 +72,71 @@ fn main_window(pid: u32) -> Option<HWND> {
             GetWindowThreadProcessId(h, Some(&mut pid));
             if pid == out.0 && IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).is_err() && GetWindowRect(h, &mut r).is_ok() {
                 let area = (r.right - r.left) * (r.bottom - r.top);
-                if area > out.1 { (out.1, out.2) = (area, h) }
+                if area > out.1 {
+                    (out.1, out.2) = (area, h)
+                }
             }
         }
         true.into()
     }
     let mut out = (pid, 200_000, HWND::default());
-    unsafe { let _ = EnumWindows(Some(each), LPARAM(&mut out as *mut _ as isize)); }
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut out as *mut _ as isize));
+    }
     (!out.2.is_invalid()).then_some(out.2)
 }
 
 /// Runs until this Discord process ends. Failing here costs the page and click actions, nothing else.
 pub fn start(app: Arc<App>, pid: u32) {
     std::thread::spawn(move || {
-        unsafe { let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); }
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
         while app.pid.load(Ordering::Relaxed) == pid {
-            if let Some(h) = main_window(pid) { if let Err(e) = session(&app, pid, h) { eprintln!("settings page: {e}"); return } }
+            if let Some(h) = main_window(pid) {
+                if let Err(e) = session(&app, pid, h) {
+                    eprintln!("settings page: {e}");
+                    return;
+                }
+            }
             std::thread::sleep(Duration::from_millis(500));
         }
     });
 }
 
 /// A message for one of cutecord's windows. Pressed keys only become typed text with the first of these.
-fn pass(m: &MSG) { unsafe { let _ = TranslateMessage(m); DispatchMessageW(m); } }
+fn pass(m: &MSG) {
+    unsafe {
+        let _ = TranslateMessage(m);
+        DispatchMessageW(m);
+    }
+}
 
 /// One Discord window, from appearing to closing.
 fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
     page::create(app.clone(), hwnd)?;
     app.ui.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
-    if let at @ 1.. = app.voice.load(Ordering::Relaxed) { launch::poke(pid, at, &unsafe { GetCurrentThreadId() }.to_le_bytes()) }
-    if let Some(t) = &*app.icons.lock().unwrap() { t.listener(unsafe { GetCurrentThreadId() }) }
-    if let at @ 1.. = app.clicks.load(Ordering::Relaxed) { launch::poke(pid, at, &unsafe { GetCurrentThreadId() }.to_le_bytes()) }
-    if let at @ 1.. = app.whole.load(Ordering::Relaxed) { launch::poke(pid, at, &unsafe { GetCurrentThreadId() }.to_le_bytes()) }
+    if let at @ 1.. = app.voice.load(Ordering::Relaxed) {
+        launch::poke(pid, at, &unsafe { GetCurrentThreadId() }.to_le_bytes())
+    }
+    if let Some(t) = &*app.icons.lock().unwrap() {
+        t.listener(unsafe { GetCurrentThreadId() })
+    }
+    if let at @ 1.. = app.clicks.load(Ordering::Relaxed) {
+        launch::poke(pid, at, &unsafe { GetCurrentThreadId() }.to_le_bytes())
+    }
+    if let at @ 1.. = app.whole.load(Ordering::Relaxed) {
+        launch::poke(pid, at, &unsafe { GetCurrentThreadId() }.to_le_bytes())
+    }
     let (tx, rx) = channel();
     CLICKS.with(|c| *c.borrow_mut() = Some((tx, hwnd.0 as isize)));
     let (h, ui, a) = (hwnd.0 as isize, unsafe { GetCurrentThreadId() }, app.clone());
     // Accessibility calls wait for Discord, so they never happen on the thread that owns the page.
-    let worker = std::thread::spawn(move || if let Err(e) = watch(&a, HWND(h as _), ui, rx) { eprintln!("accessibility: {e}") });
+    let worker = std::thread::spawn(move || {
+        if let Err(e) = watch(&a, HWND(h as _), ui, rx) {
+            eprintln!("accessibility: {e}")
+        }
+    });
     unsafe {
         let hooks = [(EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTUREEND), (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE)]
             .map(|(a, b)| SetWinEventHook(a, b, None, Some(on_event), pid, 0, WINEVENT_OUTOFCONTEXT));
@@ -78,22 +147,36 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                 SHOW..=SHOW_LAST if m.hwnd.is_invalid() => {
                     let (w, l) = (m.wParam.0 as u64, m.lParam.0 as u64);
                     let r = RECT { left: w as u32 as i32, top: (w >> 32) as i32, right: l as u32 as i32, bottom: (l >> 32) as i32 };
-                    if let Some(Err(e)) = page::with(|p| p.show((m.message - SHOW) as usize, r)) { eprintln!("settings page: {e}") }
+                    if let Some(Err(e)) = page::with(|p| p.show((m.message - SHOW) as usize, r)) {
+                        eprintln!("settings page: {e}")
+                    }
                 }
                 pop::SHOW if m.hwnd.is_invalid() => pop::receive(app, hwnd, m.lParam),
                 voice::CLICK if m.hwnd.is_invalid() => tools::save_shown(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
                 cave::CLICK if m.hwnd.is_invalid() && m.lParam.0 != 0 => tools::view(app, m.wParam.0 as u64, m.lParam.0 as u64),
-                cave::CLICK if m.hwnd.is_invalid() => if let Some(t) = app.clicked_voice(m.wParam.0 as u64, Duration::from_millis(GetDoubleClickTime() as u64)) { pop::send(app, Show::Sorry(t.into())) },
+                cave::CLICK if m.hwnd.is_invalid() => {
+                    if let Some(t) = app.clicked_voice(m.wParam.0 as u64, Duration::from_millis(GetDoubleClickTime() as u64)) {
+                        pop::send(app, Show::Sorry(t.into()))
+                    }
+                }
                 clicks::COPY if m.hwnd.is_invalid() => copyfile::pressed(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
                 wholefile::CLICK if m.hwnd.is_invalid() => wholefile::pressed(app, m.wParam.0),
                 clicks::CLEAR if m.hwnd.is_invalid() => rawbar::clear(app, m.wParam.0 as u64),
                 clicks::RAW if m.hwnd.is_invalid() => rawbar::pressed(app, m.wParam.0 as u64, m.lParam.0 == 1),
-                HIDE if m.hwnd.is_invalid() => { page::with(|p| p.hide()); }
-                WM_TIMER if m.hwnd.is_invalid() => if !IsWindow(Some(hwnd)).as_bool() || app.pid.load(Ordering::Relaxed) != pid { break },
+                HIDE if m.hwnd.is_invalid() => {
+                    page::with(|p| p.hide());
+                }
+                WM_TIMER if m.hwnd.is_invalid() => {
+                    if !IsWindow(Some(hwnd)).as_bool() || app.pid.load(Ordering::Relaxed) != pid {
+                        break;
+                    }
+                }
                 _ => pass(&m),
             }
         }
-        for h in hooks { let _ = UnhookWinEvent(h); }
+        for h in hooks {
+            let _ = UnhookWinEvent(h);
+        }
     }
     CLICKS.with(|c| *c.borrow_mut() = None);
     page::destroy();
@@ -102,31 +185,54 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
     Ok(())
 }
 
-struct Tree { hwnd: HWND, uia: IUIAutomation, root: IUIAutomationElement }
+struct Tree {
+    hwnd: HWND,
+    uia: IUIAutomation,
+    root: IUIAutomationElement,
+}
 impl Tree {
-    fn of(&self, t: UIA_CONTROLTYPE_ID) -> Option<IUIAutomationCondition> { unsafe { self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(t.0)).ok() } }
+    fn of(&self, t: UIA_CONTROLTYPE_ID) -> Option<IUIAutomationCondition> {
+        unsafe { self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(t.0)).ok() }
+    }
     fn by_id(&self, id: &str) -> Option<IUIAutomationElement> {
-        unsafe { self.root.FindFirst(TreeScope_Descendants, &self.uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(BSTR::from(id))).ok()?).ok() }
+        unsafe {
+            self.root.FindFirst(TreeScope_Descendants, &self.uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(BSTR::from(id))).ok()?).ok()
+        }
     }
     /// Everything on screen. With a menu open, Discord only lists the menu.
     #[allow(non_upper_case_globals)]
     fn nodes(&self) -> Option<Vec<Node>> {
         unsafe {
             let c = self.uia.CreateCacheRequest().ok()?;
-            for p in [UIA_ControlTypePropertyId, UIA_AutomationIdPropertyId, UIA_NamePropertyId, UIA_BoundingRectanglePropertyId] { c.AddProperty(p).ok()? }
+            for p in [UIA_ControlTypePropertyId, UIA_AutomationIdPropertyId, UIA_NamePropertyId, UIA_BoundingRectanglePropertyId] {
+                c.AddProperty(p).ok()?
+            }
             let all = self.root.FindAllBuildCache(TreeScope_Descendants, &self.uia.CreateTrueCondition().ok()?, &c).ok()?;
-            Some((0..all.Length().ok()?).filter_map(|i| {
-                let e = all.GetElement(i).ok()?;
-                let (r, t) = (e.CachedBoundingRectangle().ok()?, e.CachedControlType().ok()?);
-                let kind = match t {
-                    UIA_ListItemControlTypeId | UIA_TreeItemControlTypeId | UIA_ButtonControlTypeId | UIA_HyperlinkControlTypeId => Role::Row,
-                    UIA_TextControlTypeId => Role::Text, UIA_MenuControlTypeId => Role::Menu, _ => Role::Other,
-                };
-                Some(Node { kind, id: e.CachedAutomationId().ok()?.to_string(), name: e.CachedName().ok()?.to_string(), r: [r.left, r.top, r.right, r.bottom] })
-            }).collect())
+            Some(
+                (0..all.Length().ok()?)
+                    .filter_map(|i| {
+                        let e = all.GetElement(i).ok()?;
+                        let (r, t) = (e.CachedBoundingRectangle().ok()?, e.CachedControlType().ok()?);
+                        let kind = match t {
+                            UIA_ListItemControlTypeId | UIA_TreeItemControlTypeId | UIA_ButtonControlTypeId | UIA_HyperlinkControlTypeId => Role::Row,
+                            UIA_TextControlTypeId => Role::Text,
+                            UIA_MenuControlTypeId => Role::Menu,
+                            _ => Role::Other,
+                        };
+                        Some(Node {
+                            kind,
+                            id: e.CachedAutomationId().ok()?.to_string(),
+                            name: e.CachedName().ok()?.to_string(),
+                            r: [r.left, r.top, r.right, r.bottom],
+                        })
+                    })
+                    .collect(),
+            )
         }
     }
-    fn menu(&self) -> Option<RECT> { unsafe { self.root.FindFirst(TreeScope_Descendants, &self.of(UIA_MenuControlTypeId)?).ok()?.CurrentBoundingRectangle().ok() } }
+    fn menu(&self) -> Option<RECT> {
+        unsafe { self.root.FindFirst(TreeScope_Descendants, &self.of(UIA_MenuControlTypeId)?).ok()?.CurrentBoundingRectangle().ok() }
+    }
     /// The text field of the chat on screen or one of its messages, the largest thing around that which starts right under the channel's
     /// header, and the channel, if a message says which.
     fn chat(&self) -> Option<(Option<String>, IUIAutomationElement, IUIAutomationElement)> {
@@ -137,10 +243,19 @@ impl Tree {
             let (mut ch, mut at) = (None, None);
             for e in (0..all.Length().ok()?).filter_map(|i| all.GetElement(i).ok()) {
                 let id = e.CachedAutomationId().ok()?.to_string();
-                let of = id.strip_prefix("chat-messages-").and_then(|x| x.split_once('-')).filter(|(c, m)| c.parse::<u64>().is_ok() && m.parse::<u64>().is_ok()).map(|x| x.0.to_string());
+                let of = id
+                    .strip_prefix("chat-messages-")
+                    .and_then(|x| x.split_once('-'))
+                    .filter(|(c, m)| c.parse::<u64>().is_ok() && m.parse::<u64>().is_ok())
+                    .map(|x| x.0.to_string());
                 // Lists of posts have no messages, and announcements no text field.
-                if at.is_none() && (of.is_some() || id == "chat-composer") { at = Some(e) }
-                if of.is_some() { ch = of; break }
+                if at.is_none() && (of.is_some() || id == "chat-composer") {
+                    at = Some(e)
+                }
+                if of.is_some() {
+                    ch = of;
+                    break;
+                }
             }
             let at = at?;
             let walk = self.uia.ControlViewWalker().ok()?;
@@ -148,7 +263,9 @@ impl Tree {
             let (mut e, mut best) = (at.clone(), None);
             for _ in 0..24 {
                 let Ok(up) = walk.GetParentElement(&e) else { break };
-                if under_header(up.CurrentBoundingRectangle().ok()?, area, k) { best = Some(up.clone()) }
+                if under_header(up.CurrentBoundingRectangle().ok()?, area, k) {
+                    best = Some(up.clone())
+                }
                 e = up;
             }
             Some((ch, at, best?))
@@ -157,19 +274,28 @@ impl Tree {
     /// Where Discord shows something on top. None if it covers everything.
     fn on_top(&self) -> Option<Vec<RECT>> {
         unsafe {
-            let any = [UIA_WindowControlTypeId, UIA_MenuControlTypeId, UIA_ToolTipControlTypeId].into_iter().filter_map(|t| self.of(t)).reduce(|a, b| self.uia.CreateOrCondition(&a, &b).unwrap_or(a))?;
+            let any = [UIA_WindowControlTypeId, UIA_MenuControlTypeId, UIA_ToolTipControlTypeId]
+                .into_iter()
+                .filter_map(|t| self.of(t))
+                .reduce(|a, b| self.uia.CreateOrCondition(&a, &b).unwrap_or(a))?;
             let c = self.uia.CreateCacheRequest().ok()?;
             c.AddProperty(UIA_BoundingRectanglePropertyId).ok()?;
             let all = self.root.FindAllBuildCache(TreeScope_Descendants, &any, &c).ok()?;
-            let r: Vec<RECT> = (0..all.Length().ok()?).filter_map(|i| all.GetElement(i).ok()?.CachedBoundingRectangle().ok()).chain(self.by_id("search-popout").and_then(|e| e.CurrentBoundingRectangle().ok())).filter(|r| r.right > r.left && r.bottom > r.top).collect();
+            let r: Vec<RECT> = (0..all.Length().ok()?)
+                .filter_map(|i| all.GetElement(i).ok()?.CachedBoundingRectangle().ok())
+                .chain(self.by_id("search-popout").and_then(|e| e.CurrentBoundingRectangle().ok()))
+                .filter(|r| r.right > r.left && r.bottom > r.top)
+                .collect();
             let a = pop::area(self.hwnd);
             (!r.iter().any(|r| (r.right - r.left) * 10 > (a.right - a.left) * 9 && (r.bottom - r.top) * 10 > (a.bottom - a.top) * 9)).then_some(r)
         }
     }
     /// Something of Discord's is open on top that hides everything else from the tree. A tooltip doesn't.
     fn hides(&self) -> bool {
-        self.by_id("search-popout").is_some() || [UIA_WindowControlTypeId, UIA_MenuControlTypeId].into_iter()
-            .any(|t| self.of(t).is_some_and(|c| unsafe { self.root.FindFirst(TreeScope_Descendants, &c).is_ok() }))
+        self.by_id("search-popout").is_some()
+            || [UIA_WindowControlTypeId, UIA_MenuControlTypeId]
+                .into_iter()
+                .any(|t| self.of(t).is_some_and(|c| unsafe { self.root.FindFirst(TreeScope_Descendants, &c).is_ok() }))
     }
     /// Which of our pages is open, and where its content goes.
     fn page(&self, title: IUIAutomationElement) -> Option<(usize, RECT)> {
@@ -180,13 +306,22 @@ impl Tree {
             // The settings card, then the largest pane in it: the part next to the sidebar.
             let walk = self.uia.ControlViewWalker().ok()?;
             let mut card = title;
-            while card.CurrentControlType().ok()? != UIA_WindowControlTypeId { card = walk.GetParentElement(&card).ok()? }
+            while card.CurrentControlType().ok()? != UIA_WindowControlTypeId {
+                card = walk.GetParentElement(&card).ok()?
+            }
             let c = card.CurrentBoundingRectangle().ok()?;
             let panes = card.FindAll(TreeScope_Descendants, &self.of(UIA_PaneControlTypeId)?).ok()?;
-            (0..panes.Length().ok()?).filter_map(|i| panes.GetElement(i).ok()?.CurrentBoundingRectangle().ok())
-                .filter(|r| r.right - r.left > 200 && r.bottom - r.top > 100 && r.left > c.left + 100 && r.right > t.right).max_by_key(|r| (r.right - r.left) * (r.bottom - r.top))
+            (0..panes.Length().ok()?)
+                .filter_map(|i| panes.GetElement(i).ok()?.CurrentBoundingRectangle().ok())
+                .filter(|r| r.right - r.left > 200 && r.bottom - r.top > 100 && r.left > c.left + 100 && r.right > t.right)
+                .max_by_key(|r| (r.right - r.left) * (r.bottom - r.top))
                 // An empty page may have no pane. The title is centred in the bar above the content.
-                .or(Some(RECT { left: t.left - 17 * GetDpiForWindow(self.hwnd) as i32 / 96, top: t.top + t.bottom - c.top + 1, right: c.right, bottom: c.bottom }))
+                .or(Some(RECT {
+                    left: t.left - 17 * GetDpiForWindow(self.hwnd) as i32 / 96,
+                    top: t.top + t.bottom - c.top + 1,
+                    right: c.right,
+                    bottom: c.bottom,
+                }))
                 .map(|r| (tab, r))
         }
     }
@@ -197,9 +332,22 @@ impl Tree {
             let mut e = self.uia.ElementFromPoint(at).ok()?;
             for _ in 0..12 {
                 let id = e.CurrentAutomationId().ok()?.to_string();
-                if let Some((c, m)) = id.strip_prefix("chat-messages-").and_then(|x| x.rsplit_once('-')) { return Some((e, c.into(), m.into())) }
+                if let Some((c, m)) = id.strip_prefix("chat-messages-").and_then(|x| x.rsplit_once('-')) {
+                    return Some((e, c.into(), m.into()));
+                }
                 let t = e.CurrentControlType().ok()?;
-                if [UIA_ButtonControlTypeId, UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_EditControlTypeId, UIA_SliderControlTypeId, UIA_MenuItemControlTypeId].contains(&t) { return None }
+                if [
+                    UIA_ButtonControlTypeId,
+                    UIA_HyperlinkControlTypeId,
+                    UIA_ImageControlTypeId,
+                    UIA_EditControlTypeId,
+                    UIA_SliderControlTypeId,
+                    UIA_MenuItemControlTypeId,
+                ]
+                .contains(&t)
+                {
+                    return None;
+                }
                 e = walk.GetParentElement(&e).ok()?;
             }
             None
@@ -213,10 +361,14 @@ impl Tree {
             let mut e = self.uia.ElementFromPoint(at).ok()?;
             for _ in 0..12 {
                 let id = e.CurrentAutomationId().ok()?.to_string();
-                if let Some(m) = mark(&id) { return Some(m) }
+                if let Some(m) = mark(&id) {
+                    return Some(m);
+                }
                 // Not every element is found by where it is.
                 if let Some((_, m)) = id.strip_prefix("chat-messages-").and_then(|x| x.rsplit_once('-')) {
-                    let on = |e: IUIAutomationElement| e.CurrentBoundingRectangle().is_ok_and(|r| at.x >= r.left && at.x < r.right && at.y >= r.top && at.y < r.bottom);
+                    let on = |e: IUIAutomationElement| {
+                        e.CurrentBoundingRectangle().is_ok_and(|r| at.x >= r.left && at.x < r.right && at.y >= r.top && at.y < r.bottom)
+                    };
                     return ["message-edited-", "edited-"].iter().filter_map(|p| self.by_id(&format!("{p}{m}"))).any(on).then(|| m.to_string());
                 }
                 e = walk.GetParentElement(&e).ok()?;
@@ -234,9 +386,13 @@ impl Tree {
                 for i in (0..g.Length().ok()?).rev() {
                     let b = g.GetElement(i).ok()?.FindAll(TreeScope_Children, &buttons).ok()?;
                     let n = b.Length().ok()?;
-                    if n < after as i32 + 1 { continue }
+                    if n < after as i32 + 1 {
+                        continue;
+                    }
                     let last = b.GetElement(n - 1).ok()?.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
-                    if last.is_err() { continue }
+                    if last.is_err() {
+                        continue;
+                    }
                     return b.GetElement(n - 1 - after as i32).ok()?.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok()?.Invoke().ok();
                 }
             }
@@ -248,53 +404,104 @@ impl Tree {
 /// Whether something starts under a channel's header, which ends 80 below the window's top, and is large enough for a chat.
 fn under_header(r: RECT, window: RECT, dpi: i32) -> bool {
     let d = |n: i32| n * dpi / 96;
-    (d(56)..=d(150)).contains(&(r.top - window.top)) && r.left - window.left >= d(60) && r.right <= window.right + 2 && r.right - r.left >= d(200) && r.bottom - r.top >= d(150)
+    (d(56)..=d(150)).contains(&(r.top - window.top))
+        && r.left - window.left >= d(60)
+        && r.right <= window.right + 2
+        && r.right - r.left >= d(200)
+        && r.bottom - r.top >= d(150)
 }
 
 /// Discord's open context menu, and what it was opened on.
 #[derive(Default)]
-struct Menus { /// The screen as it was before a menu.
-    before: Vec<Node>, shown: Option<RECT>, at: (i32, i32) }
+struct Menus {
+    /// The screen as it was before a menu.
+    before: Vec<Node>,
+    shown: Option<RECT>,
+    at: (i32, i32),
+}
 impl Menus {
     fn remember(&mut self, app: &App, t: &Tree) {
         let Some(n) = t.nodes().filter(|n| !n.iter().any(|n| n.kind == Role::Menu)) else { return };
-        if let Some((ch, _)) = n.iter().find_map(|n| n.id.strip_prefix("chat-messages-")?.split_once('-')) { app.note_open(ch) }
+        if let Some((ch, _)) = n.iter().find_map(|n| n.id.strip_prefix("chat-messages-")?.split_once('-')) {
+            app.note_open(ch)
+        }
         self.before = n;
     }
     fn check(&mut self, app: &App, t: &Tree) {
         let now = t.menu();
-        if now == self.shown { return }
+        if now == self.shown {
+            return;
+        }
         let was = std::mem::replace(&mut self.shown, now);
         let more = || {
             let open = t.nodes()?;
             let of = tools::menu_of(open.iter().map(|n| n.id.as_str()))?;
-            let target = { let st = app.st(); tools::exact(open.iter().map(|n| n.id.as_str()), of, &st).or_else(|| tools::target(of, &self.before, self.at, &st))? };
+            let target = {
+                let st = app.st();
+                tools::exact(open.iter().map(|n| n.id.as_str()), of, &st).or_else(|| tools::target(of, &self.before, self.at, &st))?
+            };
             let mut entries = tools::entries(app, &target);
             tools::only(&mut entries, of, open.iter().map(|n| n.id.as_str()), &app.st());
-            (!entries.is_empty()).then(|| pop::Menu { at: now.unwrap_or_default(), icons: matches!(of, tools::Of::Message | tools::Of::Header), target, entries })
+            (!entries.is_empty()).then(|| pop::Menu {
+                at: now.unwrap_or_default(),
+                icons: matches!(of, tools::Of::Message | tools::Of::Header),
+                target,
+                entries,
+            })
         };
-        match now.and_then(|_| more()) { Some(m) => pop::send(app, Show::Menu(m)), None => if was.is_some() { pop::send(app, Show::NoMenu) } }
+        match now.and_then(|_| more()) {
+            Some(m) => pop::send(app, Show::Menu(m)),
+            None => {
+                if was.is_some() {
+                    pop::send(app, Show::NoMenu)
+                }
+            }
+        }
     }
 }
 
 /// UserVoiceShow: joins the voice channel that's being opened with Discord's own button for that, "Join Voice".
 #[derive(Default)]
-struct Join { /// When it was asked for, and whether there was such a button before, which may be another channel's.
-    at: Option<Instant>, before: bool, next: Option<Instant> }
+struct Join {
+    /// When it was asked for, and whether there was such a button before, which may be another channel's.
+    at: Option<Instant>,
+    before: bool,
+    next: Option<Instant>,
+}
 impl Join {
     fn check(&mut self, app: &App, hwnd: HWND, tree: impl Fn() -> Option<Tree>) {
-        let Some((name, at)) = app.joining.lock().unwrap().clone() else { self.at = None; return };
-        if at.elapsed() > Duration::from_secs(5) { *app.joining.lock().unwrap() = None; return }
-        if self.next.is_some_and(|n| Instant::now() < n) { return }
+        let Some((name, at)) = app.joining.lock().unwrap().clone() else {
+            self.at = None;
+            return;
+        };
+        if at.elapsed() > Duration::from_secs(5) {
+            *app.joining.lock().unwrap() = None;
+            return;
+        }
+        if self.next.is_some_and(|n| Instant::now() < n) {
+            return;
+        }
         self.next = Some(Instant::now() + Duration::from_millis(150));
         let Some(t) = tree() else { return };
         let button = t.by_id("call-join");
-        if self.at != Some(at) { (self.at, self.before) = (Some(at), button.is_some()); return }
-        let Some(b) = button else { self.before = false; return };
+        if self.at != Some(at) {
+            (self.at, self.before) = (Some(at), button.is_some());
+            return;
+        }
+        let Some(b) = button else {
+            self.before = false;
+            return;
+        };
         let (mut w, dpi) = (RECT::default(), unsafe { GetDpiForWindow(hwnd) } as i32);
-        if self.before && (unsafe { GetWindowRect(hwnd, &mut w) }.is_err() || !t.nodes().is_some_and(|n| titled(&n, &name, [w.left, w.top], dpi))) { return }
+        if self.before && (unsafe { GetWindowRect(hwnd, &mut w) }.is_err() || !t.nodes().is_some_and(|n| titled(&n, &name, [w.left, w.top], dpi))) {
+            return;
+        }
         *app.joining.lock().unwrap() = None;
-        unsafe { if let Ok(p) = b.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { let _ = p.Invoke(); } }
+        unsafe {
+            if let Ok(p) = b.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+                let _ = p.Invoke();
+            }
+        }
     }
 }
 /// Whether the header over what's open, right of the servers and channels, says this name.
@@ -304,13 +511,19 @@ fn titled(nodes: &[Node], name: &str, [left, top]: [i32; 2], dpi: i32) -> bool {
 
 /// CallTimer: finds the line with the voice channel's name above the user panel.
 #[derive(Default)]
-struct Timer { line: Option<(IUIAutomationElement, Option<IUIAutomationElement>, String)>, sent: Option<(RECT, u64)>, next: Option<Instant> }
+struct Timer {
+    line: Option<(IUIAutomationElement, Option<IUIAutomationElement>, String)>,
+    sent: Option<(RECT, u64)>,
+    next: Option<Instant>,
+}
 impl Timer {
     fn check(&mut self, app: &App, tree: impl Fn() -> Option<Tree>, covered: bool) {
         // Usually it's a line of the panel itself.
         let own = app.icons.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.panel);
         let since = if covered || own || !app.s().plugins.call_timer { None } else { app.st().joined };
-        if self.next.is_some_and(|n| Instant::now() < n) && (since.is_some() || self.sent.is_none()) { return }
+        if self.next.is_some_and(|n| Instant::now() < n) && (since.is_some() || self.sent.is_none()) {
+            return;
+        }
         self.next = Some(Instant::now() + Duration::from_millis(400));
         let at = since.and_then(|s| {
             // Once found, only its place is asked for, which costs Discord next to nothing.
@@ -321,48 +534,93 @@ impl Timer {
             };
             let mut p = self.line.as_ref().and_then(place);
             if p.is_none() || self.sent.is_none() {
-                self.line = tree().and_then(|t| { let c = t.by_id("rtc-channel")?; let n = unsafe { c.CurrentName().ok()? }.to_string(); Some((c, t.by_id("rtc-noise").or_else(|| t.by_id("rtc-disconnect")), n)) });
+                self.line = tree().and_then(|t| {
+                    let c = t.by_id("rtc-channel")?;
+                    let n = unsafe { c.CurrentName().ok()? }.to_string();
+                    Some((c, t.by_id("rtc-noise").or_else(|| t.by_id("rtc-disconnect")), n))
+                });
                 p = self.line.as_ref().and_then(place);
             }
             p.map(|p| (p.0, s))
         });
-        if at == self.sent { return }
+        if at == self.sent {
+            return;
+        }
         self.sent = at;
-        pop::send(app, match (at, &self.line) { (Some((r, since)), Some(l)) => Show::Timer { at: r, name: l.2.clone(), since }, _ => Show::NoTimer });
+        pop::send(
+            app,
+            match (at, &self.line) {
+                (Some((r, since)), Some(l)) => Show::Timer { at: r, name: l.2.clone(), since },
+                _ => Show::NoTimer,
+            },
+        );
     }
 }
 
 /// ShowHiddenChannels: Vencord's lock screen, over the chat of a channel this account can't open or join, its message box and the member list.
 /// Whatever isn't found where it should be leaves the message with the same text that's underneath.
 #[derive(Default)]
-struct Locked { channel: String, /// What's in Discord's header, if that's known.
-    header: Option<u64>, /// When that last changed.
-    since: Option<Instant>, found: Option<(IUIAutomationElement, IUIAutomationElement)>, sent: Option<pop::Lock>, /// The chat's colour, and that of the header above it.
-    ground: [u32; 2], next: Option<Instant>, look: Option<Instant> }
+struct Locked {
+    channel: String,
+    /// What's in Discord's header, if that's known.
+    header: Option<u64>,
+    /// When that last changed.
+    since: Option<Instant>,
+    found: Option<(IUIAutomationElement, IUIAutomationElement)>,
+    sent: Option<pop::Lock>,
+    /// The chat's colour, and that of the header above it.
+    ground: [u32; 2],
+    next: Option<Instant>,
+    look: Option<Instant>,
+}
 impl Locked {
     fn check(&mut self, app: &Arc<App>, hwnd: HWND, tree: impl Fn() -> Option<Tree>, covered: bool, clicked: bool) {
-        let on = !covered && app.s().plugins.show_hidden_channels && { let st = app.st(); !st.listed.is_empty() || !st.closed.is_empty() };
-        if self.next.is_some_and(|n| Instant::now() < n) && (on || self.sent.is_none()) { return }
+        let on = !covered && app.s().plugins.show_hidden_channels && {
+            let st = app.st();
+            !st.listed.is_empty() || !st.closed.is_empty()
+        };
+        if self.next.is_some_and(|n| Instant::now() < n) && (on || self.sent.is_none()) {
+            return;
+        }
         self.next = Some(Instant::now() + Duration::from_millis(80));
         let want = if on { self.want(app, hwnd, tree, clicked) } else { None };
-        if want == self.sent { return }
-        pop::send(app, match &want { Some(l) => Show::Lock(l.clone()), None => Show::NoLock });
+        if want == self.sent {
+            return;
+        }
+        pop::send(
+            app,
+            match &want {
+                Some(l) => Show::Lock(l.clone()),
+                None => Show::NoLock,
+            },
+        );
         self.sent = want;
     }
     /// Where the page goes, and what's on top of it. With a menu open that's all that is known (`Err`).
     fn find(&mut self, tree: impl Fn() -> Option<Tree>, clicked: bool) -> Option<std::result::Result<(RECT, Vec<RECT>), Vec<RECT>>> {
         let rect = |e: &IUIAutomationElement| unsafe { e.CurrentBoundingRectangle() }.ok().filter(|r| r.right > r.left && r.bottom > r.top);
-        let open = |f: &(IUIAutomationElement, IUIAutomationElement)| { rect(&f.0)?; rect(&f.1) };
+        let open = |f: &(IUIAutomationElement, IUIAutomationElement)| {
+            rect(&f.0)?;
+            rect(&f.1)
+        };
         let mut at = self.found.as_ref().and_then(open);
         // Looking around costs more, so without a click or another channel it only happens now and then.
         let new = self.since.is_some_and(|s| s.elapsed() < Duration::from_millis(2500));
-        if self.sent.is_none() && !clicked && !new && self.look.is_some_and(|l| Instant::now() < l) { return None }
+        if self.sent.is_none() && !clicked && !new && self.look.is_some_and(|l| Instant::now() < l) {
+            return None;
+        }
         self.look = Some(Instant::now() + Duration::from_millis(1500));
         let t = tree()?;
         let holes = t.on_top()?;
         if at.is_none() {
             match t.chat() {
-                Some((c, msg, around)) => { if self.header.is_none() { self.channel = c? } self.found = Some((msg, around)); at = self.found.as_ref().and_then(open) }
+                Some((c, msg, around)) => {
+                    if self.header.is_none() {
+                        self.channel = c?
+                    }
+                    self.found = Some((msg, around));
+                    at = self.found.as_ref().and_then(open)
+                }
                 // A menu hides everything else from the tree, but not from the screen.
                 None if !holes.is_empty() && t.hides() => return Some(Err(holes)),
                 // The next channel's chat isn't there right away.
@@ -374,9 +632,13 @@ impl Locked {
     }
     /// How much darker Discord's header is than it was, if that can be told: behind its own windows everything is.
     fn dim(&self, hwnd: HWND, at: &RECT, holes: &[RECT]) -> Option<f32> {
-        if holes.is_empty() || self.sent.is_none() { return Some(0.) }
+        if holes.is_empty() || self.sent.is_none() {
+            return Some(0.);
+        }
         let p = (at.left + 4, at.top - 6);
-        if holes.iter().any(|h| h.left <= p.0 && h.right > p.0 && h.top <= p.1 && h.bottom > p.1) { return None }
+        if holes.iter().any(|h| h.left <= p.0 && h.right > p.0 && h.top <= p.1 && h.bottom > p.1) {
+            return None;
+        }
         let light = |c: u32| (0..3).map(|i| c >> (i * 8) & 255).sum::<u32>() as f32;
         let d = 1. - light(pop::pixels(hwnd, [p])?[0]) / light(self.ground[1]).max(1.);
         Some(if d > 0.1 { (d * 50.).round() / 50. } else { 0. })
@@ -384,7 +646,9 @@ impl Locked {
     fn want(&mut self, app: &Arc<App>, hwnd: HWND, tree: impl Fn() -> Option<Tree>, clicked: bool) -> Option<pop::Lock> {
         let header = app.header();
         let other = header != self.header;
-        if other { (self.header, self.look, self.since) = (header, None, Some(Instant::now())) }
+        if other {
+            (self.header, self.look, self.since) = (header, None, Some(Instant::now()))
+        }
         if let Some(h) = header {
             self.channel = h.to_string();
             crate::plugins::channels::page(&self.channel, &app.s(), &app.st(), |_| String::new())?;
@@ -393,29 +657,65 @@ impl Locked {
         let (at, holes) = match &self.sent {
             // From one of these pages to the next only what it says is different.
             Some(l) if other && header.is_some() => (l.at, l.holes.clone()),
-            _ => match self.find(tree, clicked)? { Ok(f) => f, Err(holes) => return self.sent.clone().map(|l| pop::Lock { dim: self.dim(hwnd, &l.at, &holes).unwrap_or(l.dim), holes, ..l }) },
+            _ => match self.find(tree, clicked)? {
+                Ok(f) => f,
+                Err(holes) => return self.sent.clone().map(|l| pop::Lock { dim: self.dim(hwnd, &l.at, &holes).unwrap_or(l.dim), holes, ..l }),
+            },
         };
         let (page, people, topic, emojis) = {
             let (s, st) = (app.s(), app.st());
             let page = crate::plugins::channels::page(&self.channel, &s, &st, crate::server::long_day)?;
-            let people: Vec<_> = page.connected.iter().flatten().map(|i| { let (name, picture) = crate::plugins::channels::member(i, &self.channel, &st, &app.cdn); (name, picture, i.parse().unwrap_or(0)) }).collect();
+            let people: Vec<_> = page
+                .connected
+                .iter()
+                .flatten()
+                .map(|i| {
+                    let (name, picture) = crate::plugins::channels::member(i, &self.channel, &st, &app.cdn);
+                    (name, picture, i.parse().unwrap_or(0))
+                })
+                .collect();
             // Its emojis, once their pictures are there.
             let raw = page.topic.as_deref().unwrap_or("");
             let mut emojis = vec![];
-            let known = crate::markdown::emojis(raw).into_iter().take(20).filter_map(|e| { let u = format!("{}/emojis/{e}.png?size=48", app.cdn); app.face(&u).then(|| { emojis.push(u); (e, emojis.len() - 1) }) }).collect();
+            let known = crate::markdown::emojis(raw)
+                .into_iter()
+                .take(20)
+                .filter_map(|e| {
+                    let u = format!("{}/emojis/{e}.png?size=48", app.cdn);
+                    app.face(&u).then(|| {
+                        emojis.push(u);
+                        (e, emojis.len() - 1)
+                    })
+                })
+                .collect();
             let msg = serde_json::json!({ "channel_id": self.channel });
             let topic = page.topic.as_ref().map(|t| crate::markdown::topic(t, &crate::markdown::Names { st: &st, msg: &msg, emojis: &known }));
             (page, people, topic, emojis)
         };
-        if !under_header(at, area, unsafe { GetDpiForWindow(hwnd) } as i32) { return None }
+        if !under_header(at, area, unsafe { GetDpiForWindow(hwnd) } as i32) {
+            return None;
+        }
         if self.sent.is_none() {
             // Something on top elsewhere, like the tooltip of the server that was clicked, doesn't matter.
-            if holes.iter().any(|h| h.left <= at.left + 4 && h.right > at.left + 4 && h.top <= at.top + 4 && h.bottom > at.top + 4) { return None }
+            if holes.iter().any(|h| h.left <= at.left + 4 && h.right > at.left + 4 && h.top <= at.top + 4 && h.bottom > at.top + 4) {
+                return None;
+            }
             self.ground = pop::pixels(hwnd, [(at.left + 4, at.top + 4), (at.left + 4, at.top - 6)])?;
         }
         // Enough to fill a few screens; the rest go without a picture.
         let faces = people.iter().take(100).filter(|p| app.face(&p.1)).count();
-        Some(pop::Lock { faces, at: RECT { right: area.right, bottom: area.bottom, ..at }, page, people, topic, emojis, seen: vec![], dim: self.dim(hwnd, &at, &holes).unwrap_or(self.sent.as_ref().map_or(0., |l| l.dim)), holes, bg: self.ground[0] })
+        Some(pop::Lock {
+            faces,
+            at: RECT { right: area.right, bottom: area.bottom, ..at },
+            page,
+            people,
+            topic,
+            emojis,
+            seen: vec![],
+            dim: self.dim(hwnd, &at, &holes).unwrap_or(self.sent.as_ref().map_or(0., |l| l.dim)),
+            holes,
+            bg: self.ground[0],
+        })
     }
 }
 
@@ -436,15 +736,29 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
         loop {
             let busy = shown.is_some() || menus.shown.is_some() || Instant::now() < until;
             let front = sandbox || GetForegroundWindow() == hwnd;
-            match rx.recv_timeout(Duration::from_millis(if busy { 40 } else if front { 60 } else { 300 })) {
+            match rx.recv_timeout(Duration::from_millis(if busy {
+                40
+            } else if front {
+                60
+            } else {
+                300
+            })) {
                 Ok(c) if c.down => {
                     until = Instant::now() + Duration::from_millis(900);
                     down = c.at;
                     match menus.shown {
                         // Next to an open menu closes it. In it, it depends on the entry.
-                        Some(r) if !(c.at.x >= r.left && c.at.x < r.right && c.at.y >= r.top && c.at.y < r.bottom) => { pop::send(app, Show::NoMenu); menus.shown = None }
+                        Some(r) if !(c.at.x >= r.left && c.at.x < r.right && c.at.y >= r.top && c.at.y < r.bottom) => {
+                            pop::send(app, Show::NoMenu);
+                            menus.shown = None
+                        }
                         Some(_) => {}
-                        None => { menus.at = (c.at.x, c.at.y); if let Some(t) = tree() { menus.remember(app, &t) } }
+                        None => {
+                            menus.at = (c.at.x, c.at.y);
+                            if let Some(t) = tree() {
+                                menus.remember(app, &t)
+                            }
+                        }
                     }
                     continue;
                 }
@@ -452,21 +766,50 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                     until = Instant::now() + Duration::from_millis(900);
                     let Some(t) = tree() else { continue };
                     // As in Vencord, a click on "(edited)" shows what a message said before. With a menu open there's nothing but that in the tree.
-                    if app.s().plugins.message_logger && shown.is_none() && menus.shown.is_none() && !c.backspace && (c.at.x - down.x).abs() < 5 && (c.at.y - down.y).abs() < 5 {
-                        if let Some(id) = t.edited(c.at) { tools::start(app, tools::Do::History, tools::Target::Message { channel: String::new(), id }); last = None; continue }
+                    if app.s().plugins.message_logger
+                        && shown.is_none()
+                        && menus.shown.is_none()
+                        && !c.backspace
+                        && (c.at.x - down.x).abs() < 5
+                        && (c.at.y - down.y).abs() < 5
+                    {
+                        if let Some(id) = t.edited(c.at) {
+                            tools::start(app, tools::Do::History, tools::Target::Message { channel: String::new(), id });
+                            last = None;
+                            continue;
+                        }
                     }
                     if app.s().plugins.message_click_actions && shown.is_none() && menus.shown.is_none() {
-                        let double = last.as_ref().is_some_and(|l| c.when - l.when < Duration::from_millis(GetDoubleClickTime() as u64) && (c.at.x - l.at.x).abs() < 5 && (c.at.y - l.at.y).abs() < 5);
+                        let double = last.as_ref().is_some_and(|l| {
+                            c.when - l.when < Duration::from_millis(GetDoubleClickTime() as u64) && (c.at.x - l.at.x).abs() < 5 && (c.at.y - l.at.y).abs() < 5
+                        });
                         if double || c.backspace {
-                            if let Some((e, ch, id)) = t.message(c.at) { let s = app.s(); if c.backspace { if s.click_to_delete { app.delete_message(&ch, &id) } } else if (c.modifier || !s.click_needs_modifier) && app.can_answer(&ch, &id) && if app.is_mine(&id) { s.click_to_edit } else { s.click_to_reply } {
-                                // Usually there's Forward (or a button for threads) and the menu after it. What has no such button has nothing to press.
-                                let (main, after) = rawbar::main_button(app, &id).unwrap_or((if app.is_mine(&id) { Main::Edit } else { Main::Reply }, 2));
-                                if (main == Main::Edit) != app.is_mine(&id) || main == Main::None { last = None; continue }
-                                // Vencord's reply doesn't look at Shift when it's what a double click needs.
-                                let plain = |m| app.reply.lock().unwrap_or_else(|e| e.into_inner()).plain(m);
-                                if s.click_needs_modifier { plain(id.parse().unwrap_or(0)) }
-                                if t.press_main_action(&e, after).is_none() && s.click_needs_modifier { plain(0) }
-                            } }
+                            if let Some((e, ch, id)) = t.message(c.at) {
+                                let s = app.s();
+                                if c.backspace {
+                                    if s.click_to_delete {
+                                        app.delete_message(&ch, &id)
+                                    }
+                                } else if (c.modifier || !s.click_needs_modifier)
+                                    && app.can_answer(&ch, &id)
+                                    && if app.is_mine(&id) { s.click_to_edit } else { s.click_to_reply }
+                                {
+                                    // Usually there's Forward (or a button for threads) and the menu after it. What has no such button has nothing to press.
+                                    let (main, after) = rawbar::main_button(app, &id).unwrap_or((if app.is_mine(&id) { Main::Edit } else { Main::Reply }, 2));
+                                    if (main == Main::Edit) != app.is_mine(&id) || main == Main::None {
+                                        last = None;
+                                        continue;
+                                    }
+                                    // Vencord's reply doesn't look at Shift when it's what a double click needs.
+                                    let plain = |m| app.reply.lock().unwrap_or_else(|e| e.into_inner()).plain(m);
+                                    if s.click_needs_modifier {
+                                        plain(id.parse().unwrap_or(0))
+                                    }
+                                    if t.press_main_action(&e, after).is_none() && s.click_needs_modifier {
+                                        plain(0)
+                                    }
+                                }
+                            }
                         }
                         last = (!double).then_some(c);
                     }
@@ -475,9 +818,15 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                     // Discord's menu replaces everything else in the tree, so what's under the mouse is noted when it comes to rest.
                     if front && menus.shown.is_none() && shown.is_none() {
                         let p = crate::win::cursor();
-                        if (p.0, p.1) != mouse { (mouse, moved) = ((p.0, p.1), true) }
-                        else if std::mem::take(&mut moved) {
-                            if let Some(t) = tree() { menus.remember(app, &t); if let Some((ch, id, on)) = tools::pointed(&menus.before, mouse) { app.rest_on(ch, id, on) } }
+                        if (p.0, p.1) != mouse {
+                            (mouse, moved) = ((p.0, p.1), true)
+                        } else if std::mem::take(&mut moved) {
+                            if let Some(t) = tree() {
+                                menus.remember(app, &t);
+                                if let Some((ch, id, on)) = tools::pointed(&menus.before, mouse) {
+                                    app.rest_on(ch, id, on)
+                                }
+                            }
                         }
                     }
                 }
@@ -486,20 +835,43 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
             if front {
                 app.check_tooltip();
                 // Ctrl+, opens the settings too.
-                if GetAsyncKeyState(VK_OEM_COMMA.0 as i32) < 0 && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 { until = Instant::now() + Duration::from_millis(900) }
+                if GetAsyncKeyState(VK_OEM_COMMA.0 as i32) < 0 && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 {
+                    until = Instant::now() + Duration::from_millis(900)
+                }
             }
             join.check(app, hwnd, tree);
-            if front || shown.is_some() { timer.check(app, tree, shown.is_some() || menus.shown.is_some()); locked.check(app, hwnd, tree, shown.is_some(), Instant::now() < until) }
+            if front || shown.is_some() {
+                timer.check(app, tree, shown.is_some() || menus.shown.is_some());
+                locked.check(app, hwnd, tree, shown.is_some(), Instant::now() < until)
+            }
             // The arrow keys and a slow PC open a page long after the last click.
-            if !(shown.is_some() || menus.shown.is_some() || Instant::now() < until || settings && Instant::now() > next) { continue }
+            if !(shown.is_some() || menus.shown.is_some() || Instant::now() < until || settings && Instant::now() > next) {
+                continue;
+            }
             next = Instant::now() + Duration::from_millis(250);
             let t = if IsIconic(hwnd).as_bool() { None } else { tree() };
-            if let Some(t) = &t { menus.check(app, t) }
-            let now = t.and_then(|t| { let title = t.by_id("settings-page-title"); settings = title.is_some(); t.page(title?) });
+            if let Some(t) = &t {
+                menus.check(app, t)
+            }
+            let now = t.and_then(|t| {
+                let title = t.by_id("settings-page-title");
+                settings = title.is_some();
+                t.page(title?)
+            });
             if now != shown {
                 match now {
-                    Some((n, r)) => { let _ = PostThreadMessageW(ui, SHOW + n as u32, WPARAM((r.left as u32 as u64 | (r.top as u32 as u64) << 32) as usize), LPARAM((r.right as u32 as u64 | (r.bottom as u32 as u64) << 32) as isize)); }
-                    None => { let _ = PostThreadMessageW(ui, HIDE, WPARAM(0), LPARAM(0)); until = Instant::now() + Duration::from_millis(600) }
+                    Some((n, r)) => {
+                        let _ = PostThreadMessageW(
+                            ui,
+                            SHOW + n as u32,
+                            WPARAM((r.left as u32 as u64 | (r.top as u32 as u64) << 32) as usize),
+                            LPARAM((r.right as u32 as u64 | (r.bottom as u32 as u64) << 32) as isize),
+                        );
+                    }
+                    None => {
+                        let _ = PostThreadMessageW(ui, HIDE, WPARAM(0), LPARAM(0));
+                        until = Instant::now() + Duration::from_millis(600)
+                    }
                 }
                 shown = now;
             }
@@ -517,7 +889,10 @@ mod tests {
             PostMessageW(Some(h), WM_KEYDOWN, WPARAM(b'7' as usize), LPARAM(0x0008_0001)).unwrap();
             let mut m = MSG::default();
             let mut got = vec![];
-            while PeekMessageW(&mut m, Some(h), 0, 0, PM_REMOVE).as_bool() { got.push(m.message); pass(&m) }
+            while PeekMessageW(&mut m, Some(h), 0, 0, PM_REMOVE).as_bool() {
+                got.push(m.message);
+                pass(&m)
+            }
             assert!(got.starts_with(&[WM_KEYDOWN, WM_CHAR]), "{got:?}");
             DestroyWindow(h).unwrap();
         }
@@ -527,7 +902,9 @@ mod tests {
         let n = |name: &str, r| Node { kind: Role::Text, id: String::new(), name: name.into(), r };
         // The header's name; then the row in the channel list, and somebody's message.
         assert!(titled(&[n("General ", [430, 60, 500, 90])], "General", [100, 50], 96));
-        for r in [[180, 60, 260, 90], [430, 300, 500, 330]] { assert!(!titled(&[n("General", r)], "General", [100, 50], 96)) }
+        for r in [[180, 60, 260, 90], [430, 300, 500, 330]] {
+            assert!(!titled(&[n("General", r)], "General", [100, 50], 96))
+        }
         assert!(!titled(&[n("Other", [430, 60, 500, 90])], "General", [100, 50], 96) && !titled(&[n("", [430, 60, 500, 90])], "", [100, 50], 96));
     }
     #[test]
@@ -535,8 +912,12 @@ mod tests {
         let r = |left, top, right, bottom| RECT { left, top, right, bottom };
         let w = r(100, 50, 1380, 850);
         // The messages, with or without the member list. Then the header too, the whole window, one message, and a short list at the bottom.
-        for c in [r(412, 130, 1380, 780), r(412, 130, 1140, 780), r(172, 130, 1380, 850)] { assert!(under_header(c, w, 96)) }
-        for c in [r(412, 82, 1380, 850), w, r(412, 700, 1140, 780), r(412, 400, 1140, 780), r(1200, 130, 1380, 850)] { assert!(!under_header(c, w, 96)) }
+        for c in [r(412, 130, 1380, 780), r(412, 130, 1140, 780), r(172, 130, 1380, 850)] {
+            assert!(under_header(c, w, 96))
+        }
+        for c in [r(412, 82, 1380, 850), w, r(412, 700, 1140, 780), r(412, 400, 1140, 780), r(1200, 130, 1380, 850)] {
+            assert!(!under_header(c, w, 96))
+        }
         assert!(under_header(r(724, 210, 2660, 1510), r(100, 50, 2660, 1650), 192) && !under_header(r(724, 114, 2660, 1510), r(100, 50, 2660, 1650), 192));
     }
 }

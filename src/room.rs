@@ -13,17 +13,28 @@ const WHAT: &str = "room under menus";
 
 /// An instruction that loads the window's height, alone or as the second half of a size.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
-struct Load { rva: usize, old: Vec<u8>, reg: u8, second: bool }
+struct Load {
+    rva: usize,
+    old: Vec<u8>,
+    reg: u8,
+    second: bool,
+}
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
-pub struct Room { loads: Vec<Load> }
+pub struct Room {
+    loads: Vec<Load>,
+}
 
 /// 0, room, 0, 0 (to subtract from a size), then the other room alone; the copies come after.
 const CODE: usize = 32;
 
 impl Room {
-    pub fn changes(&self) -> usize { self.loads.len() }
-    pub fn len(&self) -> usize { 128 }
+    pub fn changes(&self) -> usize {
+        self.loads.len()
+    }
+    pub fn len(&self) -> usize {
+        128
+    }
     /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`. `below` is kept free
     /// under a menu, and one that's too tall for that scrolls once less than `least` would be.
     pub fn place(&self, base: usize, at: usize, (below, least): (f32, f32)) -> Result<(Vec<u8>, Vec<Patch>)> {
@@ -35,8 +46,12 @@ impl Room {
             let start = at + b.len();
             b.extend(&l.old);
             // subps reg, [the size] or subss reg, [the height]
-            if !l.second { b.push(0xf3) }
-            if l.reg > 7 { b.push(0x44) }
+            if !l.second {
+                b.push(0xf3)
+            }
+            if l.reg > 7 {
+                b.push(0x44)
+            }
             b.extend([0x0f, 0x5c, 5 | (l.reg & 7) << 3]);
             let next = at + b.len() + 4;
             b.extend(to(next, if l.second { at } else { at + 16 })?);
@@ -48,7 +63,9 @@ impl Room {
             new.resize(l.old.len(), 0x90);
             out.push(Patch { what: WHAT.into(), rva: l.rva, old: l.old.clone(), new });
         }
-        if b.len() > self.len() { bail!("{WHAT}: too long") }
+        if b.len() > self.len() {
+            bail!("{WHAT}: too long")
+        }
         Ok((b, out))
     }
 }
@@ -60,7 +77,11 @@ fn stack_loads(d: &[u8]) -> Vec<(u32, usize, usize, u8)> {
         let high = i >= 1 && d[i - 1] == 0x44;
         let Some(s) = i.checked_sub(1 + high as usize) else { continue };
         let (Some(m), Some(0x24), 0xf3, Some(x)) = (d.get(i + 2), d.get(i + 3), d[s], d.get(i + 4..i + 8)) else { continue };
-        let (x, n) = match m & 0xc7 { 0x44 if x[0] < 128 => (x[0] as u32, 5), 0x84 => (u32::from_le_bytes(x.try_into().unwrap()), 8), _ => continue };
+        let (x, n) = match m & 0xc7 {
+            0x44 if x[0] < 128 => (x[0] as u32, 5),
+            0x84 => (u32::from_le_bytes(x.try_into().unwrap()), 8),
+            _ => continue,
+        };
         out.push((x, s, i + n - s, (m >> 3 & 7) + if high { 8 } else { 0 }));
     }
     out
@@ -70,9 +91,15 @@ fn stack_loads(d: &[u8]) -> Vec<(u32, usize, usize, u8)> {
 /// five numbers in a row, each read once.
 fn window_height(f: &[u8]) -> Option<(usize, usize, u8)> {
     let l = stack_loads(f);
-    let once = |x: u32| { let mut m = l.iter().filter(|l| l.0 == x); m.next().filter(|_| m.next().is_none()) };
+    let once = |x: u32| {
+        let mut m = l.iter().filter(|l| l.0 == x);
+        m.next().filter(|_| m.next().is_none())
+    };
     let mut rows = l.iter().filter(|l| l.0 >= 0x48 && (0..5).all(|i| once(l.0 + i * 8).is_some()));
-    match (rows.next(), rows.next()) { (Some(r), None) => once(r.0 + 24).map(|l| (l.1, l.2, l.3)), _ => None }
+    match (rows.next(), rows.next()) {
+        (Some(r), None) => once(r.0 + 24).map(|l| (l.1, l.2, l.3)),
+        _ => None,
+    }
 }
 
 pub fn find(pe: &Pe) -> Result<Room> {
@@ -81,20 +108,36 @@ pub fn find(pe: &Pe) -> Result<Room> {
     let mut loads: Vec<Load> = vec![];
     for i in memchr::memmem::find_iter(d, &[1, 0, 3, 2, 4, 5, 7, 6]) {
         let (a, b) = pe.function_range(text.rva + i)?;
-        if b - a > 0x800 { continue }
+        if b - a > 0x800 {
+            continue;
+        }
         let f = pe.bytes(a, b - a).context("function outside the file")?;
-        if let Some((s, n, reg)) = window_height(f) { let l = Load { rva: a + s, old: f[s..s + n].into(), reg, second: false }; if !loads.contains(&l) { loads.push(l) } }
+        if let Some((s, n, reg)) = window_height(f) {
+            let l = Load { rva: a + s, old: f[s..s + n].into(), reg, second: false };
+            if !loads.contains(&l) {
+                loads.push(l)
+            }
+        }
     }
-    if !(1..=3).contains(&loads.len()) { bail!("{WHAT}: found {} functions that place something", loads.len()) }
+    if !(1..=3).contains(&loads.len()) {
+        bail!("{WHAT}: found {} functions that place something", loads.len())
+    }
 
     // The menu takes `Some(the window's size)` for its own limit: `mov word [window+..], 0x101; mov dword [menu+..], 1; movsd xmmN, [window+..]`.
     let re = Regex::new(r"(?s-u)\x66\x41?\xc7[\x80-\x87].{4}\x01\x01\x41?\xc7[\x80-\x87].{4}\x01\x00\x00\x00(\xf2\x41?\x0f\x10[\x80-\xbf].{4})\xf2").unwrap();
     let mut found = vec![];
     for a in pe.users_of(b"ManaMenuSurface")? {
         let (a, b) = pe.function_range(a)?;
-        found.extend(re.captures_iter(pe.bytes(a, b - a).unwrap_or_default()).map(|c| { let m = c.get(1).unwrap(); let b = m.as_bytes(); Load { rva: a + m.start(), old: b.into(), reg: b[b.len() - 5] >> 3 & 7, second: true } }));
+        found.extend(re.captures_iter(pe.bytes(a, b - a).unwrap_or_default()).map(|c| {
+            let m = c.get(1).unwrap();
+            let b = m.as_bytes();
+            Load { rva: a + m.start(), old: b.into(), reg: b[b.len() - 5] >> 3 & 7, second: true }
+        }));
     }
-    match found.len() { 1 => loads.append(&mut found), n => eprintln!("{WHAT}: found {n} height limits") }
+    match found.len() {
+        1 => loads.append(&mut found),
+        n => eprintln!("{WHAT}: found {n} height limits"),
+    }
     Ok(Room { loads })
 }
 

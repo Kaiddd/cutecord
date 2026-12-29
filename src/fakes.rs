@@ -3,7 +3,11 @@
 //! What a popout says about its emoji or sticker is a list of texts, made by one function for each of the two. Our code
 //! runs in place of that function: it calls it, and if the id is in the memory shared with cutecord, it puts another text
 //! behind the others. The list belongs to Discord then, so it's in memory from Discord's own allocator.
-use crate::{link, logged, scan::{Patch, Pe}, sidebar::Extension};
+use crate::{
+    link, logged,
+    scan::{Patch, Pe},
+    sidebar::Extension,
+};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 
@@ -12,7 +16,8 @@ pub const ROOM: usize = logged::ROOM;
 
 // The slots: the shared memory, what describes an emoji and a sticker, Discord's allocator (size, align) and what gives its
 // memory back (at, size, align). Then where the id is: of an emoji, a sticker, and a sticker that Discord knows nothing of.
-core::arch::global_asm!(r#"
+core::arch::global_asm!(
+    r#"
 .globl cc_fakes_emoji
 .globl cc_fakes_sticker
 .globl cc_fakes_unknown
@@ -126,15 +131,26 @@ cc_fakes_unknown:
 .p2align 3
 cc_fakes_slots: .fill 8, 8, 0
 cc_fakes_end:
-"#);
-extern "C" { fn cc_fakes_emoji(); fn cc_fakes_sticker(); fn cc_fakes_unknown(); static cc_fakes_slots: u8; static cc_fakes_end: u8; }
+"#
+);
+extern "C" {
+    fn cc_fakes_emoji();
+    fn cc_fakes_sticker();
+    fn cc_fakes_unknown();
+    static cc_fakes_slots: u8;
+    static cc_fakes_end: u8;
+}
 
 /// The instructions, where the parts for stickers start, and where the slots are.
 fn code() -> (Vec<u8>, [usize; 2], usize) {
     unsafe {
         let a = cc_fakes_emoji as *const () as *const u8;
         let at = |p: *const u8| p as usize - a as usize;
-        (std::slice::from_raw_parts(a, at(&raw const cc_fakes_end)).to_vec(), [cc_fakes_sticker as *const (), cc_fakes_unknown as *const ()].map(|p| at(p as _)), at(&raw const cc_fakes_slots))
+        (
+            std::slice::from_raw_parts(a, at(&raw const cc_fakes_end)).to_vec(),
+            [cc_fakes_sticker as *const (), cc_fakes_unknown as *const ()].map(|p| at(p as _)),
+            at(&raw const cc_fakes_slots),
+        )
     }
 }
 
@@ -145,43 +161,66 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     // The one match of an expression in the function at `f`: where it ends, and its groups.
     let one = |f: usize, re: &str, what: &str| -> Result<(usize, Vec<Vec<u8>>)> {
         let (a, z) = pe.function_range(f)?;
-        let v: Vec<_> = Regex::new(re)?.captures_iter(pe.bytes(a, z - a).context("code")?).map(|c| (a + c.get(0).unwrap().end(), c.iter().skip(1).flatten().map(|g| g.as_bytes().to_vec()).collect())).collect();
+        let v: Vec<_> = Regex::new(re)?
+            .captures_iter(pe.bytes(a, z - a).context("code")?)
+            .map(|c| (a + c.get(0).unwrap().end(), c.iter().skip(1).flatten().map(|g| g.as_bytes().to_vec()).collect()))
+            .collect();
         let [x] = &v[..] else { bail!("{WHAT}: found {} {what}", v.len()) };
         Ok(x.clone())
     };
     // What makes the texts, and the popout that has them, which has another text.
-    let function = |text: &[u8], what: &str| -> Result<usize> { let v = pe.users_of(text)?; let [f] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) }; Ok(f) };
+    let function = |text: &[u8], what: &str| -> Result<usize> {
+        let v = pe.users_of(text)?;
+        let [f] = v[..] else { bail!("{WHAT}: found {} {what}", v.len()) };
+        Ok(f)
+    };
     let emoji = function(b"EMOJI_POPOUT_UNJOINED_PRIVATE_GUILD_DESCRIPTION", "texts for emojis")?;
     let sticker = function(b"STICKER_POPOUT_UNJOINED_PRIVATE_GUILD_DESCRIPTION", "texts for stickers")?;
     let popout = function(b"EMOJI_POPOUT_STANDARD_EMOJI_DESCRIPTION", "popouts of emojis")?;
     let stickers = function(b"sticker-popout-unavailable", "popouts of stickers")?;
 
     // lea rdx, [r12 + kind]; mov byte [rbp + ..], 1; lea rcx, [rbp + out]; call; nop; mov byte [rbp + ..], 1; mov rcx, r13; call; nop; lea rdx, [r13 + 38h]
-    let (z, _) = one(popout, r"(?s-u)\x49\x8d\x94\x24....\xc6\x85....\x01\x48\x8d\x8d....\xe8....\x90\xc6\x85....\x01\x4c\x89\xe9\xe8....\x90\x49\x8d\x55\x38", "emojis with a text")?;
+    let (z, _) = one(
+        popout,
+        r"(?s-u)\x49\x8d\x94\x24....\xc6\x85....\x01\x48\x8d\x8d....\xe8....\x90\xc6\x85....\x01\x4c\x89\xe9\xe8....\x90\x49\x8d\x55\x38",
+        "emojis with a text",
+    )?;
     let e = z - 25;
     // Which emoji it is, its kind and its id: xor ecx, ecx; cmp [r13 + kind], -1; sete cl; mov rdx, [r13 + id]; movups xmm0, [r13 + 38h]
     let (_, id) = one(popout, r"(?s-u)\x49\x83\xbd(....)\xff\x0f\x94\xc1\x49\x8b\x95(....)\x41\x0f\x10\x45\x38", "ids of emojis")?;
     let emoji_id = number(&id[1]);
     // The same one is what its picture is asked for with: mov rax, [r13 + ..]; test rax, rax; je; mov rcx, [r13 + id]; lock inc [rax]
     let (_, again) = one(popout, r"(?s-u)\x49\x8b\x85....\x48\x85\xc0\x0f\x84....\x49\x8b\x8d(....)\xf0\x48\xff\x00", "emojis that are loaded")?;
-    if again[0] != id[1] { bail!("{WHAT}: other ids of emojis") }
+    if again[0] != id[1] {
+        bail!("{WHAT}: other ids of emojis")
+    }
 
     // mov rax, [rbp + sticker]; mov dl, [rax + kind]; lea rcx, [rbp + out]; call; nop
     let (z, a) = one(stickers, r"(?s-u)\x48\x8b\x85(....)\x8a\x90....\x48\x8d\x8d....\xe8....\x90", "stickers with a text")?;
     let s = z - 5;
     // mov r8, [rbp + sticker]; mov rax, [r8 + id]; movzx ecx, byte [r8 + format]; lea edx, [rcx - 1]; cmp dl, 4
     let (_, b) = one(stickers, r"(?s-u)\x4c\x8b\x85(....)\x49\x8b\x80(....)\x41\x0f\xb6\x88....\x8d\x51\xff\x80\xfa\x04", "ids of stickers")?;
-    if a[0] != b[0] { bail!("{WHAT}: other stickers") }
+    if a[0] != b[0] {
+        bail!("{WHAT}: other stickers")
+    }
     let sticker_id = number(&b[1]);
     // For one that isn't known: lea rdx, [r15 + name]; mov [rbp + ..], rax; mov rax, [r15 + id]; .. lea rcx, [rbp + out]; mov dl, 7; call; nop; .. mov rcx, r15; call
-    let (z, c) = one(stickers, r"(?s-u)\x49\x8d\x97....\x48\x89\x85....\x49\x8b\x87(....)\x48\x89\x85.{100,160}?\x48\x8d\x8d....\xb2\x07\xe8....\x90.{30,50}?\x4c\x89\xf9\xe8", "unknown stickers")?;
+    let (z, c) = one(
+        stickers,
+        r"(?s-u)\x49\x8d\x97....\x48\x89\x85....\x49\x8b\x87(....)\x48\x89\x85.{100,160}?\x48\x8d\x8d....\xb2\x07\xe8....\x90.{30,50}?\x4c\x89\xf9\xe8",
+        "unknown stickers",
+    )?;
     let (d, from) = (pe.bytes(z - 60, 60).context("code")?, z - 60);
     let Some(i) = memchr::memmem::find(d, &[0xb2, 0x07, 0xe8]) else { bail!("{WHAT}: no unknown stickers") };
     let u = from + i + 3;
     let unknown_id = number(&c[0]);
 
-    if to(e)? != emoji || to(s)? != sticker || to(u)? != sticker { bail!("{WHAT}: made by other functions") }
-    if [emoji_id, sticker_id, unknown_id].iter().any(|i| *i > 0x1000 || i % 8 != 0) { bail!("{WHAT}: other popouts") }
+    if to(e)? != emoji || to(s)? != sticker || to(u)? != sticker {
+        bail!("{WHAT}: made by other functions")
+    }
+    if [emoji_id, sticker_id, unknown_id].iter().any(|i| *i > 0x1000 || i % 8 != 0) {
+        bail!("{WHAT}: other popouts")
+    }
     // Both lists are made the same way: call; mov ecx, 38h; mov edx, 8; call alloc; .. mov byte [part + 18h], ff; mov byte [part + 30h], 0; mov eax, 1;
     // mov [out], 1; mov [out + 8], part; mov [out + 16], 1
     let (alloc, free) = link::allocator(pe).context(WHAT)?;
@@ -193,21 +232,41 @@ pub fn find(pe: &Pe) -> Result<Extension> {
             let Ok((a, z)) = to(a + i + 1).and_then(|t| pe.function_range(t)) else { continue };
             let Some(d) = pe.bytes(a, z - a).filter(|d| d.len() < 0x400) else { continue };
             let Some(m) = Regex::new(r"(?s-u)\xb9\x38\x00\x00\x00\xba\x08\x00\x00\x00\xe8(....)\x48\x85\xc0")?.captures(d) else { continue };
-            if to(a + m.get(1).unwrap().start())? != alloc { bail!("{WHAT}: another allocator") }
-            if Regex::new(r"(?s-u)\xc6[\x40\x41]\x18\xff\xc6[\x40\x41]\x30\x00[\xb8\xb9]\x01\x00\x00\x00\x48\x89[\x06\x0e]\x48\x89[\x46\x4e]\x08\x48\x89[\x46\x4e]\x10")?.is_match(d) { makes += 1 }
+            if to(a + m.get(1).unwrap().start())? != alloc {
+                bail!("{WHAT}: another allocator")
+            }
+            if Regex::new(
+                r"(?s-u)\xc6[\x40\x41]\x18\xff\xc6[\x40\x41]\x30\x00[\xb8\xb9]\x01\x00\x00\x00\x48\x89[\x06\x0e]\x48\x89[\x46\x4e]\x08\x48\x89[\x46\x4e]\x10",
+            )?
+            .is_match(d)
+            {
+                makes += 1
+            }
         }
-        if makes == 0 { bail!("{WHAT}: other lists of texts") }
+        if makes == 0 {
+            bail!("{WHAT}: other lists of texts")
+        }
     }
     let patch = |at: usize| -> Result<Patch> { Ok(Patch { what: WHAT.into(), rva: at, old: pe.bytes(at, 4).context("code")?.into(), new: vec![] }) };
     let (mut code, [second, third], slots) = code();
-    for (i, n) in [emoji_id, sticker_id, unknown_id].into_iter().enumerate() { code[slots + 40 + i * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes()) }
-    Ok(Extension::hooks(code, slots, vec![(slots + 8, emoji), (slots + 16, sticker), (slots + 24, alloc), (slots + 32, free)], vec![(patch(e)?, 0), (patch(s)?, second), (patch(u)?, third)]))
+    for (i, n) in [emoji_id, sticker_id, unknown_id].into_iter().enumerate() {
+        code[slots + 40 + i * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes())
+    }
+    Ok(Extension::hooks(
+        code,
+        slots,
+        vec![(slots + 8, emoji), (slots + 16, sticker), (slots + 24, alloc), (slots + 32, free)],
+        vec![(patch(e)?, 0), (patch(s)?, second), (patch(u)?, third)],
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{alloc::Layout, sync::atomic::{AtomicBool, AtomicIsize, Ordering::*}};
+    use std::{
+        alloc::Layout,
+        sync::atomic::{AtomicBool, AtomicIsize, Ordering::*},
+    };
 
     // Stand-ins change everything a function may change. `cc_test_fakes` calls r9 with every register a function has to keep
     // set to something, and says how many it didn't keep.
@@ -281,27 +340,69 @@ mod tests {
         pop rbx
         ret
     "#, emoji = sym describe_emoji, sticker = sym describe_sticker, alloc = sym alloc, free = sym free);
-    extern "C" { fn cc_test_describe_emoji(); fn cc_test_describe_sticker(); fn cc_test_fakes_alloc(); fn cc_test_fakes_free(); fn cc_test_fakes(out: *mut [usize; 3], kind: u64, popout: *const u64, code: *const u8) -> u64; }
+    extern "C" {
+        fn cc_test_describe_emoji();
+        fn cc_test_describe_sticker();
+        fn cc_test_fakes_alloc();
+        fn cc_test_fakes_free();
+        fn cc_test_fakes(out: *mut [usize; 3], kind: u64, popout: *const u64, code: *const u8) -> u64;
+    }
     static LIVE: AtomicIsize = AtomicIsize::new(0);
     static EMPTY: AtomicBool = AtomicBool::new(false);
-    extern "win64" fn alloc(size: usize, align: usize) -> usize { if EMPTY.load(SeqCst) { return 0 } LIVE.fetch_add(size as isize, SeqCst); unsafe { let p = std::alloc::alloc(Layout::from_size_align(size, align).unwrap()); std::ptr::write_bytes(p, 0xaa, size); p as usize } }
-    extern "win64" fn free(at: usize, size: usize, align: usize) { LIVE.fetch_sub(size as isize, SeqCst); unsafe { std::alloc::dealloc(at as _, Layout::from_size_align(size, align).unwrap()) } }
+    extern "win64" fn alloc(size: usize, align: usize) -> usize {
+        if EMPTY.load(SeqCst) {
+            return 0;
+        }
+        LIVE.fetch_add(size as isize, SeqCst);
+        unsafe {
+            let p = std::alloc::alloc(Layout::from_size_align(size, align).unwrap());
+            std::ptr::write_bytes(p, 0xaa, size);
+            p as usize
+        }
+    }
+    extern "win64" fn free(at: usize, size: usize, align: usize) {
+        LIVE.fetch_sub(size as isize, SeqCst);
+        unsafe { std::alloc::dealloc(at as _, Layout::from_size_align(size, align).unwrap()) }
+    }
     /// `kind` is how many texts there are and how many more there's room for. Their words are numbers.
     fn describe(out: *mut [usize; 3], kind: usize, first: u64) {
         let (n, room) = (kind & 0xff, kind >> 8);
         let p = if n + room == 0 { 8 } else { unsafe { std::alloc::alloc(Layout::from_size_align((n + room) * 0x38, 8).unwrap()) as usize } };
         LIVE.fetch_add(((n + room) * 0x38) as isize, SeqCst);
-        unsafe { for i in 0..n * 7 { (p as *mut u64).add(i).write(first + i as u64) } *out = [n + room, p, n] }
+        unsafe {
+            for i in 0..n * 7 {
+                (p as *mut u64).add(i).write(first + i as u64)
+            }
+            *out = [n + room, p, n]
+        }
     }
-    extern "win64" fn describe_emoji(out: *mut [usize; 3], kind: usize) { describe(out, kind, 1000) }
-    extern "win64" fn describe_sticker(out: *mut [usize; 3], kind: usize) { describe(out, kind, 2000) }
+    extern "win64" fn describe_emoji(out: *mut [usize; 3], kind: usize) {
+        describe(out, kind, 1000)
+    }
+    extern "win64" fn describe_sticker(out: *mut [usize; 3], kind: usize) {
+        describe(out, kind, 2000)
+    }
 
     #[test]
     fn fake_ones_say_so() {
         use windows_sys::Win32::System::Memory::*;
         let (mut c, [second, third], slots) = code();
         let room = logged::tests::filled(&[100, 300, 500]);
-        for (i, v) in [room.as_ptr() as u64, cc_test_describe_emoji as *const () as u64, cc_test_describe_sticker as *const () as u64, cc_test_fakes_alloc as *const () as u64, cc_test_fakes_free as *const () as u64, 8, 16, 24].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
+        for (i, v) in [
+            room.as_ptr() as u64,
+            cc_test_describe_emoji as *const () as u64,
+            cc_test_describe_sticker as *const () as u64,
+            cc_test_fakes_alloc as *const () as u64,
+            cc_test_fakes_free as *const () as u64,
+            8,
+            16,
+            24,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes())
+        }
         unsafe {
             let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
             std::ptr::copy_nonoverlapping(c.as_ptr(), at, c.len());
@@ -314,21 +415,36 @@ mod tests {
                 let first = if part == 0 { 1000 } else { 2000 };
                 assert!(words[..n * 7].iter().enumerate().all(|(i, w)| *w == first + i as u64));
                 assert_eq!(cap, if len > n { len } else { n + more });
-                let new = (len > n).then(|| { let w = &words[n * 7..]; assert_eq!((w[0], &w[3..]), (0x18, &[0xff, 0, 0, 0][..])); String::from_utf8(std::slice::from_raw_parts(w[1] as *const u8, w[2] as usize).to_vec()).unwrap() });
-                if cap > 0 { free(p, cap * 0x38, 8) }
+                let new = (len > n).then(|| {
+                    let w = &words[n * 7..];
+                    assert_eq!((w[0], &w[3..]), (0x18, &[0xff, 0, 0, 0][..]));
+                    String::from_utf8(std::slice::from_raw_parts(w[1] as *const u8, w[2] as usize).to_vec()).unwrap()
+                });
+                if cap > 0 {
+                    free(p, cap * 0x38, 8)
+                }
                 assert_eq!(LIVE.load(SeqCst), 0);
                 (len, new)
             };
-            let says = |what: &str| Some(format!(" This is a FakeNitro {what} and renders like a real {what} only for you. Appears as a link to non-plugin users."));
+            let says =
+                |what: &str| Some(format!(" This is a FakeNitro {what} and renders like a real {what} only for you. Appears as a link to non-plugin users."));
             for (part, i, what) in [(0, 0, "emoji"), (second, 1, "sticker"), (third, 2, "sticker")] {
                 // Only the id in its own place counts.
-                let ids = |id: u64| { let mut l = [500; 3]; l[i] = id; l };
+                let ids = |id: u64| {
+                    let mut l = [500; 3];
+                    l[i] = id;
+                    l
+                };
                 for (n, more) in [(1, 0), (3, 0), (2, 5), (64, 0)] {
                     assert_eq!(show(part, ids(100), n, more), (n + 1, says(what)));
-                    for id in [0, 1, 200, u64::MAX] { assert_eq!(show(part, ids(id), n, more), (n, None)) }
+                    for id in [0, 1, 200, u64::MAX] {
+                        assert_eq!(show(part, ids(id), n, more), (n, None))
+                    }
                 }
                 // Nothing said, or too much, stays as it is.
-                for n in [0, 65] { assert_eq!(show(part, ids(300), n, 0), (n, None)) }
+                for n in [0, 65] {
+                    assert_eq!(show(part, ids(300), n, 0), (n, None))
+                }
                 EMPTY.store(true, SeqCst);
                 assert_eq!(show(part, ids(300), 1, 0), (1, None));
                 EMPTY.store(false, SeqCst);
@@ -343,7 +459,11 @@ mod tests {
         let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
         let pe = Pe::open(std::path::Path::new(&p)).unwrap();
         let (b, p) = find(&pe).unwrap().place(pe.base, pe.base + 0x3000_0000).unwrap();
-        println!("{:x?} {:x?}", b[code().2..].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(), p.iter().map(|p| p.rva).collect::<Vec<_>>());
+        println!(
+            "{:x?} {:x?}",
+            b[code().2..].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(),
+            p.iter().map(|p| p.rva).collect::<Vec<_>>()
+        );
         assert_eq!(p.len(), 3);
     }
 }

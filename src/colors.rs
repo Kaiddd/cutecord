@@ -6,7 +6,13 @@
 //!
 //! Roles with more than one colour have a gradient, which Discord draws in chat and in the member list. Mentions have a
 //! place for the colours of one; the other names become the element Discord has for such names.
-use crate::{launch, scan::{Patch, Pe}, settings::Settings, sidebar::Extension, state::{Guild, Json, State}};
+use crate::{
+    launch,
+    scan::{Patch, Pe},
+    settings::Settings,
+    sidebar::Extension,
+    state::{Guild, Json, State},
+};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 use std::collections::{HashMap, HashSet};
@@ -32,7 +38,8 @@ const MANY: usize = 4096;
 // colours, gets its parent ready, adds it, and says whether text has a fixed size; the heights of lines of small and
 // normal text; and for names in voice: what sets a colour, makes text of several colours and adds that. Then Discord's
 // functions for the last places here, and what makes text of a string and drops one.
-core::arch::global_asm!(r#"
+core::arch::global_asm!(
+    r#"
 .globl cc_role
 .globl cc_role_voter
 .globl cc_role_reactor
@@ -456,20 +463,62 @@ cc_role_box_text:
 .p2align 3
 cc_role_slots: .fill 36, 8, 0
 cc_role_end:
-"#);
+"#
+);
 extern "C" {
-    fn cc_role(); fn cc_role_voter(); fn cc_role_reactor(); fn cc_role_voice(); fn cc_role_header(); fn cc_role_voter_text(); fn cc_role_reactor_text();
-    fn cc_role_voice_color(); fn cc_role_header_color(); fn cc_role_mention_back(); fn cc_role_mention_color(); fn cc_role_box(); fn cc_role_box_hovered();
-    fn cc_role_mention_gradient(); fn cc_role_header_text(); fn cc_role_voice_leaf(); fn cc_role_voice_other(); fn cc_role_voice_name();
-    fn cc_role_header_count(); fn cc_role_box_text();
-    static cc_role_slots: u8; static cc_role_end: u8;
+    fn cc_role();
+    fn cc_role_voter();
+    fn cc_role_reactor();
+    fn cc_role_voice();
+    fn cc_role_header();
+    fn cc_role_voter_text();
+    fn cc_role_reactor_text();
+    fn cc_role_voice_color();
+    fn cc_role_header_color();
+    fn cc_role_mention_back();
+    fn cc_role_mention_color();
+    fn cc_role_box();
+    fn cc_role_box_hovered();
+    fn cc_role_mention_gradient();
+    fn cc_role_header_text();
+    fn cc_role_voice_leaf();
+    fn cc_role_voice_other();
+    fn cc_role_voice_name();
+    fn cc_role_header_count();
+    fn cc_role_box_text();
+    static cc_role_slots: u8;
+    static cc_role_end: u8;
 }
 /// Our code by the slot of the function of Discord's it ends in.
-const PARTS: [unsafe extern "C" fn(); 19] = [cc_role_voter, cc_role_reactor, cc_role_voice, cc_role_header, cc_role_voter_text, cc_role_reactor_text, cc_role_voice_color, cc_role_header_color, cc_role_mention_back, cc_role_mention_color, cc_role_box, cc_role_box_hovered,
-    cc_role_mention_gradient, cc_role_header_text, cc_role_voice_leaf, cc_role_voice_other, cc_role_voice_name,
-    cc_role_header_count, cc_role_box_text];
+const PARTS: [unsafe extern "C" fn(); 19] = [
+    cc_role_voter,
+    cc_role_reactor,
+    cc_role_voice,
+    cc_role_header,
+    cc_role_voter_text,
+    cc_role_reactor_text,
+    cc_role_voice_color,
+    cc_role_header_color,
+    cc_role_mention_back,
+    cc_role_mention_color,
+    cc_role_box,
+    cc_role_box_hovered,
+    cc_role_mention_gradient,
+    cc_role_header_text,
+    cc_role_voice_leaf,
+    cc_role_voice_other,
+    cc_role_voice_name,
+    cc_role_header_count,
+    cc_role_box_text,
+];
 /// The slot of the function a part ends in: the first ones are together, the others are behind the rest.
-fn slot(part: usize) -> usize { if part < 17 { 1 + part } else { 15 + part } }
+fn slot(part: usize) -> usize {
+    if part < 17 {
+        1 + part
+    } else {
+        15 + part
+    }
+}
 const ROLE: usize = 18;
 const COLOR: usize = 19;
 const ID: usize = 20;
@@ -487,28 +536,51 @@ const PUT: usize = 31;
 const MAKE: usize = 34;
 const DROP: usize = 35;
 
-fn at(p: *const u8) -> usize { p as usize - cc_role as *const () as usize }
-fn code() -> (Vec<u8>, usize) { unsafe { (std::slice::from_raw_parts(cc_role as *const () as *const u8, at(&raw const cc_role_end)).to_vec(), at(&raw const cc_role_slots)) } }
+fn at(p: *const u8) -> usize {
+    p as usize - cc_role as *const () as usize
+}
+fn code() -> (Vec<u8>, usize) {
+    unsafe { (std::slice::from_raw_parts(cc_role as *const () as *const u8, at(&raw const cc_role_end)).to_vec(), at(&raw const cc_role_slots)) }
+}
 
 /// What was found for one place: the calls (which part of ours, where the call is), numbers for the slots, and functions for them.
 type Place = (Vec<(usize, usize)>, Vec<(usize, usize)>, Vec<(usize, usize)>);
 
-struct Look<'a> { pe: &'a Pe }
+struct Look<'a> {
+    pe: &'a Pe,
+}
 impl<'a> Look<'a> {
-    fn body(&self, f: usize) -> Result<(usize, &'a [u8])> { let (a, z) = self.pe.function_range(f)?; Ok((a, self.pe.bytes(a, z - a).context("no code")?)) }
+    fn body(&self, f: usize) -> Result<(usize, &'a [u8])> {
+        let (a, z) = self.pe.function_range(f)?;
+        Ok((a, self.pe.bytes(a, z - a).context("no code")?))
+    }
     /// The only match in the functions: where the match ends, and what its groups are.
     fn one(&self, fs: &[usize], re: &str, what: &str) -> Result<(usize, Vec<&'a [u8]>)> {
         let (re, mut v) = (Regex::new(&format!("(?s-u){re}"))?, vec![]);
-        for f in fs { let (a, d) = self.body(*f)?; for c in re.captures_iter(d) { v.push((a + c.get(0).unwrap().end(), c.iter().skip(1).flatten().map(|g| g.as_bytes()).collect())) } }
-        v.sort(); v.dedup();
-        if v.len() != 1 { bail!("found {} {what}", v.len()) }
+        for f in fs {
+            let (a, d) = self.body(*f)?;
+            for c in re.captures_iter(d) {
+                v.push((a + c.get(0).unwrap().end(), c.iter().skip(1).flatten().map(|g| g.as_bytes()).collect()))
+            }
+        }
+        v.sort();
+        v.dedup();
+        if v.len() != 1 {
+            bail!("found {} {what}", v.len())
+        }
         Ok(v.remove(0))
     }
     /// The same for a match that ends with the first byte of a call: where that is.
-    fn call(&self, fs: &[usize], re: &str, what: &str) -> Result<usize> { Ok(self.one(fs, &format!(r"{re}\xe8"), what)?.0 - 1) }
+    fn call(&self, fs: &[usize], re: &str, what: &str) -> Result<usize> {
+        Ok(self.one(fs, &format!(r"{re}\xe8"), what)?.0 - 1)
+    }
     /// Where a jump's or call's distance, which is the group that ends at `end`, goes.
-    fn to(&self, end: usize) -> Result<usize> { self.target(end - 5) }
-    fn target(&self, call: usize) -> Result<usize> { Ok((call + 5).wrapping_add(number(self.pe.bytes(call + 1, 4).context("no call")?) as i32 as isize as usize)) }
+    fn to(&self, end: usize) -> Result<usize> {
+        self.target(end - 5)
+    }
+    fn target(&self, call: usize) -> Result<usize> {
+        Ok((call + 5).wrapping_add(number(self.pe.bytes(call + 1, 4).context("no call")?) as i32 as isize as usize))
+    }
 
     /// Text can have a colour of its own; which kind of colour that is.
     fn own(&self, text: usize) -> Result<usize> {
@@ -517,12 +589,23 @@ impl<'a> Look<'a> {
         for i in memchr::memchr_iter(0xe8, d).filter(|i| i + 5 <= d.len()) {
             let Ok((b, x)) = self.target(a + i).and_then(|t| self.body(t)) else { continue };
             // mov eax, [rdx + kind]; inc eax; lea rcx, [table]; movsxd rax, [rcx + rax * 4]; add rax, rcx; mov rcx, rdx; jmp rax
-            let Some(m) = Regex::new(r"(?s-u)\x8b\x42(.)\xff\xc0\x48\x8d\x0d(....)\x48\x63\x04\x81\x48\x01\xc8\x48\x89\xd1\xff\xe0")?.captures(x) else { continue };
+            let Some(m) = Regex::new(r"(?s-u)\x8b\x42(.)\xff\xc0\x48\x8d\x0d(....)\x48\x63\x04\x81\x48\x01\xc8\x48\x89\xd1\xff\xe0")?.captures(x) else {
+                continue;
+            };
             let table = (b + m.get(2).unwrap().end()).wrapping_add(number(&m[2]) as i32 as isize as usize);
             // mov eax, [rcx + the number after the kind]
-            v.extend((1..16).filter(|k| self.pe.bytes(table + k * 4, 4).and_then(|o| self.pe.bytes(table.wrapping_add(number(o) as i32 as isize as usize), 3)) == Some(&[0x8b, 0x41, m[1][0] + 4])).take(1).map(|k| k - 1));
+            v.extend(
+                (1..16)
+                    .filter(|k| {
+                        self.pe.bytes(table + k * 4, 4).and_then(|o| self.pe.bytes(table.wrapping_add(number(o) as i32 as isize as usize), 3))
+                            == Some(&[0x8b, 0x41, m[1][0] + 4])
+                    })
+                    .take(1)
+                    .map(|k| k - 1),
+            );
         }
-        v.sort(); v.dedup();
+        v.sort();
+        v.dedup();
         let [k] = v[..] else { bail!("found {} kinds of text colour", v.len()) };
         Ok(k)
     }
@@ -545,7 +628,9 @@ impl<'a> Look<'a> {
         let text = self.call(&fs, r"\x66\xb9\x13\x00\x31\xd2.{3}", "texts of reactors")?;
         // It may go through a function that's only a jump.
         let mut to = self.target(text)?;
-        if self.pe.bytes(to, 1) == Some(&[0xe9]) { to = self.target(to)? }
+        if self.pe.bytes(to, 1) == Some(&[0xe9]) {
+            to = self.target(to)?
+        }
         Ok((vec![(1, who), (5, text)], vec![(ID, id as usize), (OWN, self.own(to)?)], vec![]))
     }
     /// People in voice in the channel list.
@@ -553,9 +638,15 @@ impl<'a> Look<'a> {
         // mov r8, [rbp + a]; mov r9, [rbp + a + 8]; mov [rsp + 0x20], rcx; lea rcx, [..]; mov rdx, r12
         let re = r"\x4c\x8b\x85(....)\x4c\x8b\x8d(....)(?:\xb0\x01(?:\x88\x85....)+)?\x48\x89\x4c\x24\x20\x48\x8d\x8d....\x4c\x89\xe2\xe8";
         let (end, g) = self.one(&self.pe.users_of_file("voice_rows.rs")?, re, "members in voice")?;
-        if number(g[1]) != number(g[0]) + 8 { bail!("other members in voice") }
+        if number(g[1]) != number(g[0]) + 8 {
+            bail!("other members in voice")
+        }
         // lea rcx, [r13 + ..]; add rcx, a colour of somebody speaking; jmp; the same for others; mov edx, [rcx]; mov rcx, rax
-        let color = self.call(&self.pe.users_of(b"vu-username-text")?, r"\x48\x81\xc1....\xeb.\x49\x8d\x4d.\x48\x81\xc1....\x8b\x11(?:\xc6\x85....\x01)?\x48\x89\xc1", "colours in voice")?;
+        let color = self.call(
+            &self.pe.users_of(b"vu-username-text")?,
+            r"\x48\x81\xc1....\xeb.\x49\x8d\x4d.\x48\x81\xc1....\x8b\x11(?:\xc6\x85....\x01)?\x48\x89\xc1",
+            "colours in voice",
+        )?;
         Ok((vec![(2, end - 1), (6, color)], vec![], vec![]))
     }
     /// The names of roles in the member list.
@@ -574,15 +665,19 @@ impl<'a> Look<'a> {
     fn mentions(&self) -> Result<Place> {
         let fs = self.pe.users_of_file(r"discord-desktop-markup/src\chat\tree.rs")?;
         // lea rax, [r12 + 16]; mov rdi, [rax], and which kinds are mentions; Discord's blurple for the background; mov edx, [text]
-        let re = concat!(r"\x49\x8d\x44\x24\x10\x48\x8b\x38\x48\x89\xf8\x48\x83\xe8\x02\xb9\x07\x00\x00\x00\x48\x0f\x42\xc1\x48\x83\xf8\x0e\x77.\xb9....\x48\x0f\xa3\xc1\x73.",
-            r"(?:\xc6\x85....\x01)?\x48\x8b\x8d....\xba\xff\xf2\x65\x58(\xe8)....\x90.{0,40}?\x89\xc2\xe8....\x90.{0,16}?\x8b\x90....(?:\xc6\x85....\x01)?\x4c\x89\xf9\xe8");
+        let re = concat!(
+            r"\x49\x8d\x44\x24\x10\x48\x8b\x38\x48\x89\xf8\x48\x83\xe8\x02\xb9\x07\x00\x00\x00\x48\x0f\x42\xc1\x48\x83\xf8\x0e\x77.\xb9....\x48\x0f\xa3\xc1\x73.",
+            r"(?:\xc6\x85....\x01)?\x48\x8b\x8d....\xba\xff\xf2\x65\x58(\xe8)....\x90.{0,40}?\x89\xc2\xe8....\x90.{0,16}?\x8b\x90....(?:\xc6\x85....\x01)?\x4c\x89\xf9\xe8"
+        );
         let (end, _) = self.one(&fs, re, "backgrounds of mentions")?;
         let f = self.pe.function_start(end)?;
         let back = self.call(&[f], r"\xba\xff\xf2\x65\x58", "backgrounds of mentions")?;
         // cmp rax, 4; je: a user's, with mov rsi, [r12 + 24] for the id
         let (at, g) = self.one(&[f], r"\x48\x83\xe8\x02\xb9\x07\x00\x00\x00\x48\x0f\x42\xc1\x48\x83\xf8\x04\x0f\x84(....)", "kinds of mentions")?;
         let user = self.pe.bytes(at.wrapping_add(number(g[0]) as i32 as isize as usize), 0x20).context("no code")?;
-        if memchr::memmem::find(user, &[0x49, 0x8b, 0x74, 0x24, 0x18]).is_none() { bail!("other mentions") }
+        if memchr::memmem::find(user, &[0x49, 0x8b, 0x74, 0x24, 0x18]).is_none() {
+            bail!("other mentions")
+        }
         Ok((vec![(8, back), (9, end - 1)], vec![], vec![]))
     }
     /// Mentions of roles with a gradient have it for their text already: what makes it from the colours.
@@ -592,11 +687,17 @@ impl<'a> Look<'a> {
         let re = r"\x4d\x85\xe4.{0,20}?\x49\x8d\x44\x24\x10\x83\x38\x0c.{0,1200}?\x48\x8d\x8d....\x48\x8b\x95....\x4c\x8d\x85....\xe8(....)\x90?\x48\x83\xbd....\xfe";
         let (end, _) = self.one(&fs, re, "gradients of mentions")?;
         let f = self.body(self.pe.function_start(end)?)?;
-        let calls: Vec<usize> = Regex::new(r"(?s-u)\x4c\x8d\x85....\xe8....\x90?\x48\x83\xbd....\xfe")?.find_iter(f.1).filter(|m| f.0 + m.end() == end).map(|m| f.0 + m.start() + 7).collect();
+        let calls: Vec<usize> = Regex::new(r"(?s-u)\x4c\x8d\x85....\xe8....\x90?\x48\x83\xbd....\xfe")?
+            .find_iter(f.1)
+            .filter(|m| f.0 + m.end() == end)
+            .map(|m| f.0 + m.start() + 7)
+            .collect();
         let [call] = calls[..] else { bail!("gradients of mentions look different") };
         // mov eax, [r8 + 0x28]; cmp eax, -1; .. cmp eax, 1; .. movups xmm0, [r8 + 0x2c]
         let d = self.body(self.target(call)?)?.1;
-        if !Regex::new(r"(?s-u)\x41\x8b\x40\x28\x83\xf8\xff.{2,6}\x83\xf8\x01.{2,12}\x41\x0f\x10\x40\x2c")?.is_match(d) { bail!("other gradients of mentions") }
+        if !Regex::new(r"(?s-u)\x41\x8b\x40\x28\x83\xf8\xff.{2,6}\x83\xf8\x01.{2,12}\x41\x0f\x10\x40\x2c")?.is_match(d) {
+            bail!("other gradients of mentions")
+        }
         Ok((vec![(12, call)], vec![], vec![]))
     }
     /// What Discord makes names with a gradient of in the member list. Without it, names have their main colour.
@@ -608,21 +709,31 @@ impl<'a> Look<'a> {
         let g = self.one(fs, r"\x4c\x89\xfa\xe8(....)\x90?\x41\x8a\x5f\x18.{0,60}?\x4c\x89\xe1\xe8(....)", "colours of names with gradients")?;
         let (copy, under) = (self.to(self.after(fs[0], g.1[0])?)?, self.to(g.0)?);
         // [rsp + 0x40] = whether the size is fixed; 0x38: group; 0x20: kind; 0x30: height, 20.0; 0x28: style, 19; name; id; text; colours; call; mov rcx, r15; mov rdx, rax; call
-        let re = concat!(r"\x88\x44\x24\x40\x48\x89\x4c\x24\x38\x88\x5c\x24\x20\xc7\x44\x24\x30\x00\x00\xa0\x41\x66\xc7\x44\x24\x28\x13\x00",
-            r"\x48\x8d\x8d....\x48\x8d\x95....\x4c\x8d\x45.\x4c\x8d\x4d.\xe8(....).{0,20}?\x4c\x89\xf9\x48\x89\xc2\xe8(....)");
+        let re = concat!(
+            r"\x88\x44\x24\x40\x48\x89\x4c\x24\x38\x88\x5c\x24\x20\xc7\x44\x24\x30\x00\x00\xa0\x41\x66\xc7\x44\x24\x28\x13\x00",
+            r"\x48\x8d\x8d....\x48\x8d\x95....\x4c\x8d\x45.\x4c\x8d\x4d.\xe8(....).{0,20}?\x4c\x89\xf9\x48\x89\xc2\xe8(....)"
+        );
         let g = self.one(fs, re, "names with gradients")?;
         let (name, add) = (self.to(self.after(fs[0], g.1[0])?)?, self.to(g.0)?);
         // movzx eax, bx; lea rax, [rax + rax * 4]; lea rcx, [styles]; movss xmm6, [rcx + rax * 8 + 0x14]; ..; call; ..; mov [rsp + 0x40], al
         let fs = self.pe.users_of(b"leaderboard-role-gradient")?;
-        let (_, g) = self.one(&fs, r"\x0f\xb7\xc3\x48\x8d\x04\x80\x48\x8d\x0d(....)\xf3\x0f\x10\x74\xc1\x14.{0,16}?\xe8(....)\x90?\x31\xc9(?:\x88\x8d....)?\x88\x44\x24\x40", "sizes of text")?;
+        let (_, g) = self.one(
+            &fs,
+            r"\x0f\xb7\xc3\x48\x8d\x04\x80\x48\x8d\x0d(....)\xf3\x0f\x10\x74\xc1\x14.{0,16}?\xe8(....)\x90?\x31\xc9(?:\x88\x8d....)?\x88\x44\x24\x40",
+            "sizes of text",
+        )?;
         let (styles, fixed) = (self.after_any(&fs, g[0])?, self.to(self.after_any(&fs, g[1])?)?);
         let styles = styles.wrapping_add(number(g[0]) as i32 as isize as usize);
         let height = |style: usize| -> Result<usize> {
             let h = number(self.pe.bytes(styles + style * 40 + 0x14, 4).context("no heights of lines")?);
-            if !(10. ..40.).contains(&f32::from_bits(h as u32)) { bail!("other heights of lines") }
+            if !(10. ..40.).contains(&f32::from_bits(h as u32)) {
+                bail!("other heights of lines")
+            }
             Ok(h)
         };
-        if height(18)? != height(19)? { bail!("other heights of lines") }
+        if height(18)? != height(19)? {
+            bail!("other heights of lines")
+        }
         Ok((vec![], vec![(SMALL, height(16)?), (NORMAL, height(18)?)], vec![(COPY, copy), (NAME, name), (UNDER, under), (ADD, add), (FIXED, fixed)]))
     }
     /// The titles of roles in the member list, for their gradients.
@@ -641,39 +752,52 @@ impl<'a> Look<'a> {
         let (a, d) = self.body(self.pe.function_start(title)?)?;
         // lea rdx, [rbp + ..]; mov rcx, rax; call
         let is = Regex::new(r"(?s-u)^\x48\x8d\x55.\x48\x89\xc1$")?;
-        let calls: Vec<usize> = memchr::memchr_iter(0xe8, d).filter(|i| *i >= 7 && a + i > title && i + 5 <= d.len() && self.target(a + i).ok() == self.target(title).ok()).collect();
+        let calls: Vec<usize> = memchr::memchr_iter(0xe8, d)
+            .filter(|i| *i >= 7 && a + i > title && i + 5 <= d.len() && self.target(a + i).ok() == self.target(title).ok())
+            .collect();
         let [i] = calls[..] else { bail!("found {} texts behind titles of roles", calls.len()) };
-        if !is.is_match(&d[i - 7..i]) || a + i - title > 0x200 { bail!("other texts behind titles of roles") }
+        if !is.is_match(&d[i - 7..i]) || a + i - title > 0x200 {
+            bail!("other texts behind titles of roles")
+        }
         Ok((vec![(17, a + i)], vec![], vec![]))
     }
     /// Names in voice in the channel list, which are drawn on their own, in a colour of their own.
     fn voice_names(&self) -> Result<Place> {
         let mut fs = self.pe.users_of(b"vu-tag")?;
         // lea r8, [text]; mov [r8 + 16], rax; movups xmm0, [rcx]; movaps [r8], xmm0; ..; lea rcx, [..]; lea rdx, [..]; call; xor ebx, ebx
-        let re = r"\x4c\x8d\x85....\x49\x89\x40\x10\x0f\x10\x01\x41\x0f\x29\x00(?:\xc6\x85....[\x00\x01])*\x48\x8d\x8d....\x48\x8d\x95....\xe8(....)\x90?\x31\xdb";
+        let re =
+            r"\x4c\x8d\x85....\x49\x89\x40\x10\x0f\x10\x01\x41\x0f\x29\x00(?:\xc6\x85....[\x00\x01])*\x48\x8d\x8d....\x48\x8d\x95....\xe8(....)\x90?\x31\xdb";
         let is = Regex::new(&format!("(?s-u){re}"))?;
         fs.retain(|f| self.body(*f).is_ok_and(|(_, d)| is.is_match(d)));
         let [f] = fs[..] else { bail!("found {} kinds of names in voice", fs.len()) };
         let text = self.after(f, self.one(&[f], re, "names in voice")?.1[0])? - 5;
         // mov r8d, r12d; call: its colour; ..; mov r12, [r14 + user]; mov r15, [r14 + server]; ..; mov r8d, 1; mov rdx, r12; mov r9, r15
-        let leaf = Regex::new(r"(?s-u)\x48\x8d\x8d....\x48\x8d\x95....\x45\x89\xe0\xe8(....)\x90?\x4d\x8b\xa6(....)\x4d\x8b\xbe(....).{0,500}?\x41\xb8\x01\x00\x00\x00\x4c\x89\xe2\x4d\x89\xf9(\xe8)")?;
+        let leaf = Regex::new(
+            r"(?s-u)\x48\x8d\x8d....\x48\x8d\x95....\x45\x89\xe0\xe8(....)\x90?\x4d\x8b\xa6(....)\x4d\x8b\xbe(....).{0,500}?\x41\xb8\x01\x00\x00\x00\x4c\x89\xe2\x4d\x89\xf9(\xe8)",
+        )?;
         let (mut calls, mut set) = (vec![(16, text)], vec![]);
         for c in self.pe.callers(f)? {
             let (a, d) = self.body(self.pe.function_start(c)?)?;
             let here = leaf.captures(d).filter(|m| a + m.get(4).unwrap().start() == c && number(&m[3]) == number(&m[2]) + 8);
-            if let Some(m) = &here { set.push(self.to(a + m.get(1).unwrap().end())?) }
+            if let Some(m) = &here {
+                set.push(self.to(a + m.get(1).unwrap().end())?)
+            }
             calls.push((if here.is_some() { 14 } else { 15 }, c));
         }
         let [set] = set[..] else { bail!("found {} lists with names in voice", set.len()) };
         // mov dword [rax + 0x88], 1: text has a colour
-        if memchr::memmem::find(self.body(set)?.1, b"\xc7\x80\x88\x00\x00\x00\x01\x00\x00\x00").is_none() { bail!("other colours of names in voice") }
+        if memchr::memmem::find(self.body(set)?.1, b"\xc7\x80\x88\x00\x00\x00\x01\x00\x00\x00").is_none() {
+            bail!("other colours of names in voice")
+        }
         Ok((calls, vec![], vec![(SET, set)]))
     }
     /// The same as in names with gradients, for what's drawn on its own.
     fn gradient_texts(&self) -> Result<Place> {
         // mov [rsp + 0x40], al; 0x38: pointed at; 0x30: colours; 0x28: height; 0x20: style; result; id; text; kind; call; ..; to; parent; result; call
-        let re = concat!(r"\x88\x44\x24\x40\x88\x5c\x24\x38\x4c\x89\x7c\x24\x30\xf3\x0f\x11\x74\x24\x28\x66\x44\x89\x64\x24\x20",
-            r"\x48\x8d\x8d....\x48\x8d\x55.\x4c\x8d\x85....\x45\x89\xf1\xe8(....)\x90?(?:\xc6\x85....\x00)?\x48\x8d\x4d.\x48\x8d\x55.\x4c\x8d\x85....\xe8(....)");
+        let re = concat!(
+            r"\x88\x44\x24\x40\x88\x5c\x24\x38\x4c\x89\x7c\x24\x30\xf3\x0f\x11\x74\x24\x28\x66\x44\x89\x64\x24\x20",
+            r"\x48\x8d\x8d....\x48\x8d\x55.\x4c\x8d\x85....\x45\x89\xf1\xe8(....)\x90?(?:\xc6\x85....\x00)?\x48\x8d\x4d.\x48\x8d\x55.\x4c\x8d\x85....\xe8(....)"
+        );
         let re = Regex::new(&format!("(?s-u){re}"))?;
         // Parts of the client have copies of the first one. Each match shows how its copy is called, so any of them will do.
         let mut v = vec![];
@@ -682,13 +806,19 @@ impl<'a> Look<'a> {
             let m = re.captures(d).context("no code")?;
             v.push((self.to(a + m.get(1).unwrap().end())?, self.to(a + m.get(2).unwrap().end())?));
         }
-        v.sort(); v.dedup();
+        v.sort();
+        v.dedup();
         let Some(&(text, put)) = v.first().filter(|f| v.iter().all(|x| x.1 == f.1)) else { bail!("found {} kinds of text with gradients", v.len()) };
         Ok((vec![], vec![], vec![(TEXT, text), (PUT, put)]))
     }
     /// Where a group of a match in a function ends.
-    fn after(&self, f: usize, group: &[u8]) -> Result<usize> { let (a, d) = self.body(f)?; Ok(a + (group.as_ptr() as usize).checked_sub(d.as_ptr() as usize).filter(|o| *o < d.len()).context("not in there")? + group.len()) }
-    fn after_any(&self, fs: &[usize], group: &[u8]) -> Result<usize> { fs.iter().find_map(|f| self.after(*f, group).ok()).context("not in there") }
+    fn after(&self, f: usize, group: &[u8]) -> Result<usize> {
+        let (a, d) = self.body(f)?;
+        Ok(a + (group.as_ptr() as usize).checked_sub(d.as_ptr() as usize).filter(|o| *o < d.len()).context("not in there")? + group.len())
+    }
+    fn after_any(&self, fs: &[usize], group: &[u8]) -> Result<usize> {
+        fs.iter().find_map(|f| self.after(*f, group).ok()).context("not in there")
+    }
     /// People mentioned in the message box. Discord has their roles' mentions in colour there already.
     fn written(&self) -> Result<Place> {
         let fs = self.pe.users_of(b"text-area-user-mention")?;
@@ -719,77 +849,153 @@ impl<'a> Look<'a> {
         let m = re.captures(&d[from..plain - a]).context("no texts of people in the message box")?;
         let table = (a + from + m.get(1).unwrap().end()).wrapping_add(number(&m[1]) as i32 as isize as usize);
         // Dropping, 24 bytes, aligned to 8, and what makes it
-        if (self.pe.u64_at(table + 8), self.pe.u64_at(table + 16)) != (Some(24), Some(8)) { bail!("other texts of people in the message box") }
+        if (self.pe.u64_at(table + 8), self.pe.u64_at(table + 16)) != (Some(24), Some(8)) {
+            bail!("other texts of people in the message box")
+        }
         let make = self.pe.u64_at(table + 24).and_then(|f| f.checked_sub(self.pe.base)).context("nothing makes texts of people in the message box")?;
         // mov rsi, rcx; mov rcx, [rdx + 16]; lea rax, [rsp + 32]; mov [rax + 16], rcx; movups xmm0, [rdx]; movaps [rax], xmm0; mov rcx, rsi; mov rdx, rax; call; and nothing else
-        let call = self.call(&[make], r"^\x56\x48\x83\xec\x40\x48\x89\xce\x48\x8b\x4a\x10\x48\x8d\x44\x24\x20\x48\x89\x48\x10\x0f\x10\x02\x0f\x29\x00\x48\x89\xf1\x48\x89\xc2", "texts of people in the message box")?;
-        if self.body(make)?.1.len() > 0x30 { bail!("other texts of people in the message box") }
+        let call = self.call(
+            &[make],
+            r"^\x56\x48\x83\xec\x40\x48\x89\xce\x48\x8b\x4a\x10\x48\x8d\x44\x24\x20\x48\x89\x48\x10\x0f\x10\x02\x0f\x29\x00\x48\x89\xf1\x48\x89\xc2",
+            "texts of people in the message box",
+        )?;
+        if self.body(make)?.1.len() > 0x30 {
+            bail!("other texts of people in the message box")
+        }
         // lea rcx, [text]; call, from what's in the string; its copy; (nothing;) mov rcx, the string; call
         let to = self.target(call)?;
         let (end, g) = self.one(&[to], r"\x48\x8b\x52\x08.{0,8}?\x4c\x8b\x40\x10\x48\x8d\x4d.\xe8(....)\x90?\x48\x8b\x45.\x48\x89\x45.\x0f\x10\x45.\x0f\x29\x45.(?:\x48\x8b\x4d.\xe8....(?:\xf3?\x90)?)?\x48\x8b\x4d.\xe8(....)\xf3?\x90?\x48\x8b\x45", "strings in the message box")?;
         let (make, drop) = (self.to(self.after(to, g[0])?)?, self.to(self.after(to, g[1])?)?);
         // mov edx, 1; mov r8d, 1; jmp: a string's bytes
-        if end - to > 0x78 || self.pe.bytes(drop, 12) != Some(b"\xba\x01\0\0\0\x41\xb8\x01\0\0\0\xe9") { bail!("other strings in the message box") }
+        if end - to > 0x78 || self.pe.bytes(drop, 12) != Some(b"\xba\x01\0\0\0\x41\xb8\x01\0\0\0\xe9") {
+            bail!("other strings in the message box")
+        }
         Ok((vec![(18, call)], vec![], vec![(MAKE, make), (DROP, drop)]))
     }
 }
-fn number(b: &[u8]) -> usize { u32::from_le_bytes(b.try_into().unwrap()) as usize }
+fn number(b: &[u8]) -> usize {
+    u32::from_le_bytes(b.try_into().unwrap()) as usize
+}
 
 /// The places that were found, or why each of them wasn't.
 fn places(pe: &Pe) -> Vec<(&'static str, Result<Place>)> {
     let l = Look { pe };
-    vec![("mentions", l.mentions()), ("mentions in the message box", l.written()), ("member list", l.headers()), ("voice", l.voice()), ("reactors", l.reactors()), ("poll results", l.voters()),
-        ("gradients of mentions", l.mention_gradients()), ("texts in the message box", l.written_texts()), ("titles in the member list", l.titles()), ("counts in the member list", l.counts()), ("gradients of names", l.gradient_names()), ("names in voice", l.voice_names()), ("gradients in voice", l.gradient_texts())]
+    vec![
+        ("mentions", l.mentions()),
+        ("mentions in the message box", l.written()),
+        ("member list", l.headers()),
+        ("voice", l.voice()),
+        ("reactors", l.reactors()),
+        ("poll results", l.voters()),
+        ("gradients of mentions", l.mention_gradients()),
+        ("texts in the message box", l.written_texts()),
+        ("titles in the member list", l.titles()),
+        ("counts in the member list", l.counts()),
+        ("gradients of names", l.gradient_names()),
+        ("names in voice", l.voice_names()),
+        ("gradients in voice", l.gradient_texts()),
+    ]
 }
 /// Not seen working in a client yet.
-const NEW: [&str; 8] = ["mentions in the message box", "texts in the message box", "gradients of mentions", "titles in the member list", "counts in the member list", "gradients of names", "names in voice", "gradients in voice"];
+const NEW: [&str; 8] = [
+    "mentions in the message box",
+    "texts in the message box",
+    "gradients of mentions",
+    "titles in the member list",
+    "counts in the member list",
+    "gradients of names",
+    "names in voice",
+    "gradients in voice",
+];
 /// One missing place doesn't turn off the others.
 pub fn find(pe: &Pe) -> Result<Extension> {
     let (mut code, slots) = code();
     let (mut functions, mut calls, mut missing) = (vec![], vec![], vec![]);
     for (name, p) in places(pe) {
-        if NEW.contains(&name) && !crate::safe::allowed() { eprintln!("skipped: role colours, {name}: {}", crate::safe::WHY); continue }
-        let (c, n, f) = match p { Ok(x) => x, Err(e) => { eprintln!("skipped: role colours, {name}: {e:#}"); missing.push(format!("{name}: {e:#}")); continue } };
-        for (slot, n) in n { code[slots + slot * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes()) }
+        if NEW.contains(&name) && !crate::safe::allowed() {
+            eprintln!("skipped: role colours, {name}: {}", crate::safe::WHY);
+            continue;
+        }
+        let (c, n, f) = match p {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("skipped: role colours, {name}: {e:#}");
+                missing.push(format!("{name}: {e:#}"));
+                continue;
+            }
+        };
+        for (slot, n) in n {
+            code[slots + slot * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes())
+        }
         functions.extend(f.into_iter().map(|(slot, f)| (slots + slot * 8, f)));
         for (part, call) in c {
             functions.push((slots + slot(part) * 8, Look { pe }.target(call)?));
-            calls.push((Patch { what: "role colours".into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("code")?.into(), new: vec![] }, at(PARTS[part] as *const () as _)));
+            calls.push((
+                Patch { what: "role colours".into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("code")?.into(), new: vec![] },
+                at(PARTS[part] as *const () as _),
+            ));
         }
     }
-    if calls.is_empty() { bail!("role colours: {}", missing.join(", ")) }
+    if calls.is_empty() {
+        bail!("role colours: {}", missing.join(", "))
+    }
     Ok(Extension::hooks(code, slots, functions, calls))
 }
 
-fn id(s: &str) -> u64 { s.parse().unwrap_or(0) }
-fn member(user: u64, guild: u64) -> u64 { user.wrapping_mul(HASH) ^ guild }
+fn id(s: &str) -> u64 {
+    s.parse().unwrap_or(0)
+}
+fn member(user: u64, guild: u64) -> u64 {
+    user.wrapping_mul(HASH) ^ guild
+}
 
 /// The colour of a name, 0xrrggbbaa or 0, and those of its gradient (0xrrggbb) if it has one.
 type Paint = (u32, Vec<u32>);
 
 /// What's in the shared memory. `at` is 0 without the hook.
 #[derive(Default)]
-pub struct Colors { at: usize, pid: u32, used: HashSet<usize>, known: HashMap<u64, (usize, Paint)>, gradients: HashMap<Vec<u32>, u32>, guild: u64 }
+pub struct Colors {
+    at: usize,
+    pid: u32,
+    used: HashSet<usize>,
+    known: HashMap<u64, (usize, Paint)>,
+    gradients: HashMap<Vec<u32>, u32>,
+    guild: u64,
+}
 
 impl Colors {
-    pub fn new(at: usize, pid: u32) -> Self { Self { at, pid, ..Default::default() } }
+    pub fn new(at: usize, pid: u32) -> Self {
+        Self { at, pid, ..Default::default() }
+    }
     /// The shared memory, which logged.rs reads too.
-    pub fn at(&self) -> usize { self.at }
+    pub fn at(&self) -> usize {
+        self.at
+    }
     /// The number of a gradient, and what has to be written where if it's a new one. They're never changed, because
     /// Discord could be reading them. 0 is none.
     fn gradient(&mut self, colors: &[u32]) -> (u32, Option<(usize, Vec<u8>)>) {
-        if !(2..=3).contains(&colors.len()) { return (0, None) }
-        if let Some(n) = self.gradients.get(colors) { return (*n, None) }
+        if !(2..=3).contains(&colors.len()) {
+            return (0, None);
+        }
+        if let Some(n) = self.gradients.get(colors) {
+            return (*n, None);
+        }
         let n = self.gradients.len() + 1;
-        if n >= MANY { return (0, None) }
+        if n >= MANY {
+            return (0, None);
+        }
         self.gradients.insert(colors.into(), n as u32);
         let (at, len) = (GRADIENTS + n * GRADIENT, colors.len() as u64);
         let mut b = vec![0; GRADIENT];
-        for (i, x) in [len, (self.at + at + 0x40) as u64, len].iter().enumerate() { b[i * 8..][..8].copy_from_slice(&x.to_le_bytes()) }
+        for (i, x) in [len, (self.at + at + 0x40) as u64, len].iter().enumerate() {
+            b[i * 8..][..8].copy_from_slice(&x.to_le_bytes())
+        }
         b[0x28] = 1;
         for (i, c) in colors.iter().enumerate() {
             b[0x2c + i * 4..][..4].copy_from_slice(&c.to_le_bytes());
-            for (k, x) in hsla(*c).iter().enumerate() { b[0x40 + i * 16 + k * 4..][..4].copy_from_slice(&x.to_le_bytes()) }
+            for (k, x) in hsla(*c).iter().enumerate() {
+                b[0x40 + i * 16 + k * 4..][..4].copy_from_slice(&x.to_le_bytes())
+            }
         }
         b[0x38] = len as u8;
         (n as u32, Some((at, b)))
@@ -817,34 +1023,69 @@ impl Colors {
     /// Writes what changed since the last time.
     pub fn update(&mut self, st: &mut State) {
         let who = std::mem::take(&mut st.recolor);
-        if self.at == 0 { return }
-        for (k, c) in changes(&who, st) { for (o, b) in self.set(k, c) { launch::poke(self.pid, self.at + o, &b) } }
+        if self.at == 0 {
+            return;
+        }
+        for (k, c) in changes(&who, st) {
+            for (o, b) in self.set(k, c) {
+                launch::poke(self.pid, self.at + o, &b)
+            }
+        }
         let guild = id(&st.screen);
-        if guild != self.guild { self.guild = guild; launch::poke(self.pid, self.at + GUILD, &guild.to_le_bytes()) }
+        if guild != self.guild {
+            self.guild = guild;
+            launch::poke(self.pid, self.at + GUILD, &guild.to_le_bytes())
+        }
     }
-    pub fn style(&self, s: &Settings) { if self.at != 0 { launch::poke(self.pid, self.at, &look(s)) } }
+    pub fn style(&self, s: &Settings) {
+        if self.at != 0 {
+            launch::poke(self.pid, self.at, &look(s))
+        }
+    }
 }
 /// The last one is for names in voice that are drawn on their own.
-fn look(s: &Settings) -> [u8; 6] { [s.role_chat_mentions, s.role_member_list, s.role_voice_users, s.role_reactors_list, s.role_poll_results, s.role_voice_users].map(|x| (x && s.plugins.role_color_everywhere) as u8) }
+fn look(s: &Settings) -> [u8; 6] {
+    [s.role_chat_mentions, s.role_member_list, s.role_voice_users, s.role_reactors_list, s.role_poll_results, s.role_voice_users]
+        .map(|x| (x && s.plugins.role_color_everywhere) as u8)
+}
 
 /// The keys and colours for (server, user), or for everybody and every role of a server: (server, "").
 fn changes(who: &HashSet<(String, String)>, st: &State) -> Vec<(u64, Paint)> {
     let mut out = vec![];
     let color = |g: &str, u: &str, r: &[String]| (member(id(u), id(g)), st.guilds.get(g).map_or((0, vec![]), |x| paint(x, r)));
     let whole: HashSet<&str> = who.iter().filter(|w| w.1.is_empty()).map(|w| &*w.0).collect();
-    for g in &whole { if let Some(x) = st.guilds.get(*g) { out.extend(x.roles.keys().map(|r| (id(r), paint(x, std::slice::from_ref(r))))) } }
-    if !whole.is_empty() { out.extend(st.member_roles.iter().filter(|(k, _)| whole.contains(&*k.0)).map(|((g, u), r)| color(g, u, r))) }
-    for k in who.iter().filter(|w| !whole.contains(&*w.0)) { if let Some(r) = st.member_roles.get(k) { out.push(color(&k.0, &k.1, r)) } }
+    for g in &whole {
+        if let Some(x) = st.guilds.get(*g) {
+            out.extend(x.roles.keys().map(|r| (id(r), paint(x, std::slice::from_ref(r)))))
+        }
+    }
+    if !whole.is_empty() {
+        out.extend(st.member_roles.iter().filter(|(k, _)| whole.contains(&*k.0)).map(|((g, u), r)| color(g, u, r)))
+    }
+    for k in who.iter().filter(|w| !whole.contains(&*w.0)) {
+        if let Some(r) = st.member_roles.get(k) {
+            out.push(color(&k.0, &k.1, r))
+        }
+    }
     out
 }
 /// The colour of the highest role that has one, and its gradient. Like in Vencord, that needs a server that can have them.
 fn paint(g: &Guild, of: &[String]) -> Paint {
-    let top = of.iter().filter_map(|r| { let x = g.roles.get(r)?; x["color"].as_u64().filter(|c| *c != 0)?; Some((x["position"].as_i64().unwrap_or(0), std::cmp::Reverse(id(r)), r)) }).max();
+    let top = of
+        .iter()
+        .filter_map(|r| {
+            let x = g.roles.get(r)?;
+            x["color"].as_u64().filter(|c| *c != 0)?;
+            Some((x["position"].as_i64().unwrap_or(0), std::cmp::Reverse(id(r)), r))
+        })
+        .max();
     let Some(role) = top.map(|t| &g.roles[t.2]) else { return (0, vec![]) };
     let color = role["color"].as_u64().unwrap_or(0) as u32 & 0xff_ffff;
     let more = |k: &str| role["colors"][k].as_u64().map(|c| c as u32 & 0xff_ffff);
     let gradient = match more("secondary_color") {
-        Some(second) if g.features.iter().any(|f| f == "ENHANCED_ROLE_COLORS") => [Some(more("primary_color").unwrap_or(color)), Some(second), more("tertiary_color")].into_iter().flatten().collect(),
+        Some(second) if g.features.iter().any(|f| f == "ENHANCED_ROLE_COLORS") => {
+            [Some(more("primary_color").unwrap_or(color)), Some(second), more("tertiary_color")].into_iter().flatten().collect()
+        }
         _ => vec![],
     };
     (color << 8 | 0xff, gradient)
@@ -854,15 +1095,28 @@ fn hsla(c: u32) -> [f32; 4] {
     let [r, g, b] = [c >> 16, c >> 8, c].map(|x| (x & 0xff) as f32 / 255.);
     let (max, min) = (r.max(g).max(b), r.min(g).min(b));
     let (d, l) = (max - min, (max + min) / 2.);
-    if d == 0. { return [0., 0., l, 1.] }
-    let h = if max == r { ((g - b) / d).rem_euclid(6.) } else if max == g { (b - r) / d + 2. } else { (r - g) / d + 4. };
+    if d == 0. {
+        return [0., 0., l, 1.];
+    }
+    let h = if max == r {
+        ((g - b) / d).rem_euclid(6.)
+    } else if max == g {
+        (b - r) / d + 2.
+    } else {
+        (r - g) / d + 4.
+    };
     [h / 6., if l < 0.5 { d / (2. * l) } else { d / (2. - 2. * l) }, l, 1.]
 }
 /// The members in READY and READY_SUPPLEMENTAL are in the order of the servers.
 pub fn merged(d: &serde_json::Value, st: &mut State) {
     for (g, m) in d.list("guilds").iter().zip(d.list("merged_members")) {
         let Some(g) = g.s("id") else { continue };
-        for m in m.as_array().into_iter().flatten() { if let Some(u) = m.s("user_id") { st.note_roles(g, u, m); st.note_member(g, u, m) } }
+        for m in m.as_array().into_iter().flatten() {
+            if let Some(u) = m.s("user_id") {
+                st.note_roles(g, u, m);
+                st.note_member(g, u, m)
+            }
+        }
     }
 }
 
@@ -873,7 +1127,8 @@ mod tests {
     use std::arch::asm;
 
     // Stands in for all of Discord's functions: keeps what it was called with.
-    core::arch::global_asm!(r#"
+    core::arch::global_asm!(
+        r#"
     cc_role_test:
         mov rax, [rsp+0x28]
         mov [rbx], rcx
@@ -882,8 +1137,11 @@ mod tests {
         mov [rbx+24], r9
         mov [rbx+32], rax
         ret
-    "#);
-    extern "C" { fn cc_role_test(); }
+    "#
+    );
+    extern "C" {
+        fn cc_role_test();
+    }
 
     // Those that make names with gradients: they keep what they were called with, in the order they were. Each is only
     // reached with an aligned stack, and leaves nothing in the registers it may change.
@@ -909,23 +1167,56 @@ mod tests {
     cc_role_stand_in cc_role_test_make, {make}
     cc_role_stand_in cc_role_test_drop, {drop}
     "#, copy = sym copy, name = sym name, under = sym under, add = sym add, fixed = sym fixed, set = sym set, text = sym text, put = sym put, make = sym make, drop = sym drop_string);
-    extern "C" { fn cc_role_test_copy(); fn cc_role_test_name(); fn cc_role_test_under(); fn cc_role_test_add(); fn cc_role_test_fixed(); fn cc_role_test_set(); fn cc_role_test_text(); fn cc_role_test_put(); fn cc_role_test_make(); fn cc_role_test_drop(); }
+    extern "C" {
+        fn cc_role_test_copy();
+        fn cc_role_test_name();
+        fn cc_role_test_under();
+        fn cc_role_test_add();
+        fn cc_role_test_fixed();
+        fn cc_role_test_set();
+        fn cc_role_test_text();
+        fn cc_role_test_put();
+        fn cc_role_test_make();
+        fn cc_role_test_drop();
+    }
     thread_local! { static CALLS: std::cell::RefCell<Vec<(&'static str, Vec<u64>)>> = const { std::cell::RefCell::new(vec![]) }; }
     fn called(what: &'static str, with: &[u64]) {
         CALLS.with_borrow_mut(|c| c.push((what, with.into())));
-        unsafe { asm!("mov rcx, -1", "mov rdx, rcx", "mov r8, rcx", "mov r9, rcx", "mov r10, rcx", "mov r11, rcx", out("rcx") _, out("rdx") _, out("r8") _, out("r9") _, out("r10") _, out("r11") _) }
+        unsafe {
+            asm!("mov rcx, -1", "mov rdx, rcx", "mov r8, rcx", "mov r9, rcx", "mov r10, rcx", "mov r11, rcx", out("rcx") _, out("rdx") _, out("r8") _, out("r9") _, out("r10") _, out("r11") _)
+        }
     }
-    fn calls() -> Vec<(&'static str, Vec<u64>)> { CALLS.take() }
+    fn calls() -> Vec<(&'static str, Vec<u64>)> {
+        CALLS.take()
+    }
     /// An id: its number, if the rest is as Discord has it.
     unsafe fn number_of(id: *const u8) -> u64 {
         assert_eq!((*id, std::slice::from_raw_parts(id.add(16), 9)), (5, &b"\x08cutecord"[..]));
         (id.add(8) as *const u64).read_unaligned()
     }
     /// How many colours are in a list, and their first number.
-    unsafe fn list(l: *const u64) -> [u64; 2] { [*l.add(2), *(*l.add(1) as *const f32) as f64 as u64] }
-    unsafe extern "C" fn copy(out: *mut u64, l: *const u64) -> *mut u64 { for i in 0..3 { *out.add(i) = *l.add(i) } called("copy", &[]); out }
+    unsafe fn list(l: *const u64) -> [u64; 2] {
+        [*l.add(2), *(*l.add(1) as *const f32) as f64 as u64]
+    }
+    unsafe extern "C" fn copy(out: *mut u64, l: *const u64) -> *mut u64 {
+        for i in 0..3 {
+            *out.add(i) = *l.add(i)
+        }
+        called("copy", &[]);
+        out
+    }
     #[allow(clippy::too_many_arguments)]
-    unsafe extern "C" fn name(key: *const u8, id: *const u8, text: *const u64, l: *const u64, kind: u8, style: u16, height: f32, group: *const u8, fixed: u8) -> u64 {
+    unsafe extern "C" fn name(
+        key: *const u8,
+        id: *const u8,
+        text: *const u64,
+        l: *const u64,
+        kind: u8,
+        style: u16,
+        height: f32,
+        group: *const u8,
+        fixed: u8,
+    ) -> u64 {
         // The name has the same number, with a letter for every four bits.
         assert_eq!(*key, 16);
         let n = (0..16).fold(0, |n, i| n | ((*key.add(1 + i) - b'a') as u64) << (i * 4));
@@ -933,20 +1224,42 @@ mod tests {
         called("name", &[n, *text as u8 as u64, *text.add(1), *text.add(2), list(l)[0], kind as u64, style as u64, height as u64, fixed as u64]);
         0xaaaa
     }
-    extern "C" fn under(parent: u64) -> u64 { called("under", &[parent]); 0xbbbb }
-    extern "C" fn add(parent: u64, child: u64) -> u64 { called("add", &[parent, child]); 0xcccc }
-    extern "C" fn fixed() -> u64 { called("fixed", &[]); 0xffff_ff01 }
-    extern "C" fn set(out: u64, parent: u64, color: u32) -> u64 { called("set", &[out, parent, color as u64]); out }
+    extern "C" fn under(parent: u64) -> u64 {
+        called("under", &[parent]);
+        0xbbbb
+    }
+    extern "C" fn add(parent: u64, child: u64) -> u64 {
+        called("add", &[parent, child]);
+        0xcccc
+    }
+    extern "C" fn fixed() -> u64 {
+        called("fixed", &[]);
+        0xffff_ff01
+    }
+    extern "C" fn set(out: u64, parent: u64, color: u32) -> u64 {
+        called("set", &[out, parent, color as u64]);
+        out
+    }
     #[allow(clippy::too_many_arguments)]
     unsafe extern "C" fn text(out: *mut u64, id: *const u8, text: u64, kind: u8, style: u16, height: f32, l: *const u64, hovered: u8, fixed: u8) -> *mut u64 {
         called("text", &[number_of(id), text, kind as u64, style as u64, height as u64, list(l)[0], hovered as u64, fixed as u64]);
-        for i in 0..4 { *out.add(i) = 0xe0 + i as u64 }
+        for i in 0..4 {
+            *out.add(i) = 0xe0 + i as u64
+        }
         out
     }
-    unsafe extern "C" fn put(out: u64, parent: u64, child: *const u64) -> u64 { called("put", &[out, parent, *child, *child.add(3)]); 0xdddd }
+    unsafe extern "C" fn put(out: u64, parent: u64, child: *const u64) -> u64 {
+        called("put", &[out, parent, *child, *child.add(3)]);
+        0xdddd
+    }
 
-    extern "C" fn make(out: u64, from: u64, len: u64) -> u64 { called("make", &[out, from, len]); out }
-    extern "C" fn drop_string(s: u64) { called("drop", &[s]) }
+    extern "C" fn make(out: u64, from: u64, len: u64) -> u64 {
+        called("make", &[out, from, len]);
+        out
+    }
+    extern "C" fn drop_string(s: u64) {
+        called("drop", &[s])
+    }
 
     struct Code(*mut u8);
     impl Code {
@@ -955,9 +1268,24 @@ mod tests {
             let (mut c, slots) = code();
             let mut n = [cc_role_test as *const () as u64; 36];
             (n[0], n[ID], n[OWN]) = (room.as_ptr() as u64, 16, 10);
-            for (slot, f) in [(COPY, cc_role_test_copy as unsafe extern "C" fn()), (NAME, cc_role_test_name), (UNDER, cc_role_test_under), (ADD, cc_role_test_add), (FIXED, cc_role_test_fixed), (SET, cc_role_test_set), (TEXT, cc_role_test_text), (PUT, cc_role_test_put), (MAKE, cc_role_test_make), (DROP, cc_role_test_drop)] { n[slot] = f as *const () as u64 }
+            for (slot, f) in [
+                (COPY, cc_role_test_copy as unsafe extern "C" fn()),
+                (NAME, cc_role_test_name),
+                (UNDER, cc_role_test_under),
+                (ADD, cc_role_test_add),
+                (FIXED, cc_role_test_fixed),
+                (SET, cc_role_test_set),
+                (TEXT, cc_role_test_text),
+                (PUT, cc_role_test_put),
+                (MAKE, cc_role_test_make),
+                (DROP, cc_role_test_drop),
+            ] {
+                n[slot] = f as *const () as u64
+            }
             (n[SMALL], n[NORMAL]) = (18f32.to_bits() as u64, 20f32.to_bits() as u64);
-            for (i, n) in n.iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&n.to_le_bytes()) }
+            for (i, n) in n.iter().enumerate() {
+                c[slots + i * 8..][..8].copy_from_slice(&n.to_le_bytes())
+            }
             unsafe {
                 let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
                 std::ptr::copy_nonoverlapping(c.as_ptr(), at, c.len());
@@ -965,9 +1293,14 @@ mod tests {
             }
         }
         /// Without one of Discord's functions, as if it hadn't been found.
-        fn without(self, slot: usize) -> Self { unsafe { (self.0.add(code().1 + slot * 8) as *mut u64).write_unaligned(0) } self }
+        fn without(self, slot: usize) -> Self {
+            unsafe { (self.0.add(code().1 + slot * 8) as *mut u64).write_unaligned(0) }
+            self
+        }
         /// Calls one part with five arguments and r12, for what Discord's function gets.
-        fn run(&self, part: usize, a: [u64; 5], r12: *const u64) -> [u64; 5] { self.result(part, a, r12).0 }
+        fn run(&self, part: usize, a: [u64; 5], r12: *const u64) -> [u64; 5] {
+            self.result(part, a, r12).0
+        }
         /// The same, and what it gives back.
         fn result(&self, part: usize, a: [u64; 5], r12: *const u64) -> ([u64; 5], u64) {
             let mut out = [0u64; 5];
@@ -979,9 +1312,17 @@ mod tests {
             }
             (out, back)
         }
-        fn at(&self, part: usize) -> u64 { self.0 as u64 + at(PARTS[part] as *const () as _) as u64 }
+        fn at(&self, part: usize) -> u64 {
+            self.0 as u64 + at(PARTS[part] as *const () as _) as u64
+        }
     }
-    fn write(room: &mut [u64], w: Vec<(usize, Vec<u8>)>) { for (o, b) in w { for (i, x) in b.chunks(8).enumerate() { room[o / 8 + i] = u64::from_le_bytes(x.try_into().unwrap()) } } }
+    fn write(room: &mut [u64], w: Vec<(usize, Vec<u8>)>) {
+        for (o, b) in w {
+            for (i, x) in b.chunks(8).enumerate() {
+                room[o / 8 + i] = u64::from_le_bytes(x.try_into().unwrap())
+            }
+        }
+    }
 
     const G: u64 = 1_100_000_000_000_000_001;
     const ALL: [u8; 8] = [1; 8];
@@ -991,8 +1332,14 @@ mod tests {
         let mut room = vec![0u64; ROOM / 8];
         let mut c = Colors::default();
         let users: Vec<u64> = (1..9000).map(|i| 1_200_000_000_000_000_000 + (i << 22)).collect();
-        let mut put = |room: &mut Vec<u64>, k: u64, v: u32| { let w = c.set(k, (v, vec![])); assert_eq!(w.len(), 1); write(room, w) };
-        for (i, u) in users.iter().enumerate() { put(&mut room, member(*u, G), (i as u32 + 1) << 8 | 0xff) }
+        let mut put = |room: &mut Vec<u64>, k: u64, v: u32| {
+            let w = c.set(k, (v, vec![]));
+            assert_eq!(w.len(), 1);
+            write(room, w)
+        };
+        for (i, u) in users.iter().enumerate() {
+            put(&mut room, member(*u, G), (i as u32 + 1) << 8 | 0xff)
+        }
         put(&mut room, 777, 0xabcdefff);
         room[0] = u64::from_le_bytes(ALL);
         let x = Code::new(&room);
@@ -1029,11 +1376,18 @@ mod tests {
         for (on, guild, mention, want) in [(1, G, &user, 0x112233ff), (1, G, &role, 9), (1, 0, &user, 9), (1, G + 1, &user, 9), (0, G, &user, 9)] {
             (room[0], room[1]) = (on, guild);
             let x = Code::new(&room);
-            for part in [8, 9] { assert_eq!(x.run(part, [1, 9, 3, 4, 5], mention.as_ptr()), [1, want, 3, 4, 5]) }
+            for part in [8, 9] {
+                assert_eq!(x.run(part, [1, 9, 3, 4, 5], mention.as_ptr()), [1, want, 3, 4, 5])
+            }
             // In the message box r12 is the person, and Discord's function for roles gets the colour in memory.
             for part in [10, 11] {
                 let a = x.run(part, [1, 9, 3, 4, 5], 5 as *const u64);
-                if on == 1 && guild == G { assert_eq!((a[0], a[2], a[3]), (1, part as u64 - 10, 9)); assert!(a[1] > 0x10000) } else { assert_eq!(a[..2], [1, 9]) }
+                if on == 1 && guild == G {
+                    assert_eq!((a[0], a[2], a[3]), (1, part as u64 - 10, 9));
+                    assert!(a[1] > 0x10000)
+                } else {
+                    assert_eq!(a[..2], [1, 9])
+                }
                 assert_eq!(x.run(part, [1, 9, 3, 4, 5], 6 as *const u64)[..2], [1, 9]);
             }
         }
@@ -1059,9 +1413,13 @@ mod tests {
         let b = unsafe { std::slice::from_raw_parts(out[2] as *const u8, 0x40) };
         assert_eq!([0x28, 0x2c, 0x30, 0x34].map(|o| u32::from_le_bytes(b[o..o + 4].try_into().unwrap())), [1, 0x112233, 0x445566, 0x778899]);
         assert_eq!(b[0x38], 3);
-        for m in [six.as_ptr(), role.as_ptr(), std::ptr::null()] { assert_eq!(x.run(12, [1, 2, 3, 4, 5], m), [1, 2, 3, 4, 5]) }
+        for m in [six.as_ptr(), role.as_ptr(), std::ptr::null()] {
+            assert_eq!(x.run(12, [1, 2, 3, 4, 5], m), [1, 2, 3, 4, 5])
+        }
         // The background and the text still have the main colour.
-        for part in [8, 9] { assert_eq!(x.run(part, [1, 9, 3, 4, 5], five.as_ptr()), [1, 0x112233ff, 3, 4, 5]) }
+        for part in [8, 9] {
+            assert_eq!(x.run(part, [1, 9, 3, 4, 5], five.as_ptr()), [1, 0x112233ff, 3, 4, 5])
+        }
         room[0] = 0;
         assert_eq!(Code::new(&room).run(12, [1, 2, 3, 4, 5], five.as_ptr()), [1, 2, 3, 4, 5]);
     }
@@ -1071,7 +1429,11 @@ mod tests {
         let x = Code::new(&room);
         // Voters and reactors: (style, kind, colour, text, length)
         for (who, part, style) in [(0, 4, 0x12), (1, 5, 0x13)] {
-            let ask = |user: u64| { let data = [0, 0, user]; let a = if who == 0 { [1, user, 1, G, 5] } else { [1, data.as_ptr() as u64, 1, G, 5] }; x.run(who, a, &0); };
+            let ask = |user: u64| {
+                let data = [0, 0, user];
+                let a = if who == 0 { [1, user, 1, G, 5] } else { [1, data.as_ptr() as u64, 1, G, 5] };
+                x.run(who, a, &0);
+            };
             ask(5);
             let (out, back) = x.result(part, [style, 0, 3, 0x7000, 30], &0);
             assert_eq!((out, back), ([0; 5], 0xaaaa));
@@ -1091,13 +1453,32 @@ mod tests {
         let room = gradients();
         let x = Code::new(&room);
         let text = [0x18u64, 0x7000, 30];
-        let title = |x: &Code, name: &str| { x.run(3, [name.as_ptr() as u64, name.len() as u64, 3, 4, 5], &0); x.result(13, [1, text.as_ptr() as u64, 3, 4, 5], &0) };
+        let title = |x: &Code, name: &str| {
+            x.run(3, [name.as_ptr() as u64, name.len() as u64, 3, 4, 5], &0);
+            x.result(13, [1, text.as_ptr() as u64, 3, 4, 5], &0)
+        };
         assert_eq!(title(&x, "777"), ([0; 5], 0xcccc));
         // r14 is where the part is, here.
-        assert_eq!(calls(), [("under", vec![1]), ("copy", vec![]), ("name", vec![777, 0x18, 0x7000, 30, 2, 0, 0x10, 18, x.at(13) as u8 as u64 ^ 1]), ("add", vec![0xbbbb, 0xaaaa])]);
+        assert_eq!(
+            calls(),
+            [
+                ("under", vec![1]),
+                ("copy", vec![]),
+                ("name", vec![777, 0x18, 0x7000, 30, 2, 0, 0x10, 18, x.at(13) as u8 as u64 ^ 1]),
+                ("add", vec![0xbbbb, 0xaaaa])
+            ]
+        );
         // The number behind it is another one of these.
         assert_eq!(x.result(17, [1, text.as_ptr() as u64, 3, 4, 5], &0), ([0; 5], 0xcccc));
-        assert_eq!(calls(), [("under", vec![1]), ("copy", vec![]), ("name", vec![!777, 0x18, 0x7000, 30, 2, 0, 0x10, 18, x.at(17) as u8 as u64 ^ 1]), ("add", vec![0xbbbb, 0xaaaa])]);
+        assert_eq!(
+            calls(),
+            [
+                ("under", vec![1]),
+                ("copy", vec![]),
+                ("name", vec![!777, 0x18, 0x7000, 30, 2, 0, 0x10, 18, x.at(17) as u8 as u64 ^ 1]),
+                ("add", vec![0xbbbb, 0xaaaa])
+            ]
+        );
         assert_eq!(title(&x, "online").0, [1, text.as_ptr() as u64, 3, 4, 5]);
         assert_eq!(x.run(17, [1, text.as_ptr() as u64, 3, 4, 5], &0), [1, text.as_ptr() as u64, 3, 4, 5]);
         assert_eq!(title(&x.without(NAME), "777").0, [1, text.as_ptr() as u64, 3, 4, 5]);
@@ -1108,7 +1489,11 @@ mod tests {
         let mut room = gradients();
         let x = Code::new(&room);
         // Discord asks for both kinds of colours, then makes the text: (where to, text)
-        let ask = |x: &Code, user: u64| { for part in [10, 11] { x.run(part, [1, 9, 3, 4, 5], user as *const u64); } };
+        let ask = |x: &Code, user: u64| {
+            for part in [10, 11] {
+                x.run(part, [1, 9, 3, 4, 5], user as *const u64);
+            }
+        };
         let mut to = [0u64; 4];
         let string = [40u64, 0x7000, 30];
         let a = [to.as_mut_ptr() as u64, string.as_ptr() as u64, 3, 4, 5];
@@ -1117,11 +1502,28 @@ mod tests {
         assert_eq!(to, [0xe0, 0xe1, 0xe2, 0xe3]);
         let c = calls();
         let text = c[0].1[0];
-        assert_eq!(c, [("make", vec![text, 0x7000, 30]), ("drop", vec![a[1]]), ("copy", vec![]), ("fixed", vec![]), ("text", vec![member(5, G), text, 0, 0x13, 20, 3, 0, 1])]);
+        assert_eq!(
+            c,
+            [
+                ("make", vec![text, 0x7000, 30]),
+                ("drop", vec![a[1]]),
+                ("copy", vec![]),
+                ("fixed", vec![]),
+                ("text", vec![member(5, G), text, 0, 0x13, 20, 3, 0, 1])
+            ]
+        );
         // It's only for that one text, and not for people without a gradient, or without what makes them.
         assert_eq!(x.run(18, a, &0), a);
-        for user in [6, 7] { ask(&x, 5); ask(&x, user); assert_eq!(x.run(18, a, &0), a) }
-        for slot in [TEXT, FIXED] { let x = Code::new(&room).without(slot); ask(&x, 5); assert_eq!(x.run(18, a, &0), a) }
+        for user in [6, 7] {
+            ask(&x, 5);
+            ask(&x, user);
+            assert_eq!(x.run(18, a, &0), a)
+        }
+        for slot in [TEXT, FIXED] {
+            let x = Code::new(&room).without(slot);
+            ask(&x, 5);
+            assert_eq!(x.run(18, a, &0), a)
+        }
         ask(&x, 5);
         room[0] = 0;
         let x = Code::new(&room);
@@ -1171,7 +1573,11 @@ mod tests {
         let w = c.set(1, b);
         assert_eq!((w[0].0, &w[1].1[12..]), (GRADIENTS + 2 * GRADIENT, &2u32.to_le_bytes()[..]));
         // No room for more: only the colour.
-        for i in 0..2 * MANY as u32 { for (o, b) in c.set(3, (0xff, vec![i, i])) { assert!(o + b.len() <= ROOM) } }
+        for i in 0..2 * MANY as u32 {
+            for (o, b) in c.set(3, (0xff, vec![i, i])) {
+                assert!(o + b.len() <= ROOM)
+            }
+        }
         assert_eq!(c.set(4, (0xff, vec![7, 8]))[0].1[8..], [0xffu32, 0].map(u32::to_le_bytes).concat());
         assert_eq!(c.set(5, a)[0].1[12..], 1u32.to_le_bytes());
     }
@@ -1194,17 +1600,36 @@ mod tests {
     }
     #[test]
     fn colors_as_discord_draws_them() {
-        for (c, want) in [(0xff0000, [0., 1., 0.5]), (0x00ff00, [1. / 3., 1., 0.5]), (0x0000ff, [2. / 3., 1., 0.5]), (0xffffff, [0., 0., 1.]), (0, [0., 0., 0.]), (0xff0080, [0.916340, 1., 0.5]), (0x404040, [0., 0., 0.250980]), (0x99aabb, [0.583333, 0.2, 0.666667])] {
-            for (a, b) in hsla(c).iter().zip(want.iter().chain(&[1.])) { assert!((a - b).abs() < 1e-5, "{c:06x}: {:?} {want:?}", hsla(c)) }
+        for (c, want) in [
+            (0xff0000, [0., 1., 0.5]),
+            (0x00ff00, [1. / 3., 1., 0.5]),
+            (0x0000ff, [2. / 3., 1., 0.5]),
+            (0xffffff, [0., 0., 1.]),
+            (0, [0., 0., 0.]),
+            (0xff0080, [0.916340, 1., 0.5]),
+            (0x404040, [0., 0., 0.250980]),
+            (0x99aabb, [0.583333, 0.2, 0.666667]),
+        ] {
+            for (a, b) in hsla(c).iter().zip(want.iter().chain(&[1.])) {
+                assert!((a - b).abs() < 1e-5, "{c:06x}: {:?} {want:?}", hsla(c))
+            }
         }
     }
     #[test]
     fn the_highest_role_with_a_color_counts() {
         let mut st = State::default();
         st.note_guild(&json!({ "id": "7", "roles": [{ "id": "7", "color": 0, "position": 0 }, { "id": "8", "color": 0x112233, "position": 1 }, { "id": "9", "color": 0x445566, "position": 2 }, { "id": "10", "color": 0, "position": 3 }] }));
-        merged(&json!({ "guilds": [{ "id": "7" }], "merged_members": [[{ "user_id": "1", "roles": ["8", "9", "10"] }, { "user_id": "2", "roles": ["10"] }]] }), &mut st);
+        merged(
+            &json!({ "guilds": [{ "id": "7" }], "merged_members": [[{ "user_id": "1", "roles": ["8", "9", "10"] }, { "user_id": "2", "roles": ["10"] }]] }),
+            &mut st,
+        );
         let mut c = Colors::default();
-        let mut drain = |st: &mut State| { let who = std::mem::take(&mut st.recolor); let mut v: Vec<_> = changes(&who, st).into_iter().filter(|(k, x)| !c.set(*k, x.clone()).is_empty()).map(|(k, x)| (k, x.0)).collect(); v.sort(); v };
+        let mut drain = |st: &mut State| {
+            let who = std::mem::take(&mut st.recolor);
+            let mut v: Vec<_> = changes(&who, st).into_iter().filter(|(k, x)| !c.set(*k, x.clone()).is_empty()).map(|(k, x)| (k, x.0)).collect();
+            v.sort();
+            v
+        };
         let mut want = vec![(8, 0x112233ff), (9, 0x445566ff), (member(1, 7), 0x445566ff)];
         want.sort();
         assert_eq!(drain(&mut st), want);
@@ -1235,7 +1660,10 @@ mod tests {
         let pe = Pe::open(std::path::Path::new(&p)).unwrap();
         for (name, x) in places(&pe) {
             let (calls, numbers, functions) = x.unwrap_or_else(|e| panic!("{name}: {e:#}"));
-            println!("{name}: {:x?} {numbers:x?} {functions:x?}", calls.iter().map(|(p, c)| (*p, *c, Look { pe: &pe }.target(*c).unwrap())).collect::<Vec<_>>());
+            println!(
+                "{name}: {:x?} {numbers:x?} {functions:x?}",
+                calls.iter().map(|(p, c)| (*p, *c, Look { pe: &pe }.target(*c).unwrap())).collect::<Vec<_>>()
+            );
         }
         find(&pe).unwrap().place(pe.base, pe.base + 0x3000_0000).unwrap();
     }

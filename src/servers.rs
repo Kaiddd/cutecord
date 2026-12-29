@@ -20,7 +20,8 @@ const FORMAT: u64 = 3;
 const DAYS: u64 = 90;
 /// This can be many megabytes.
 const EVERY: Duration = Duration::from_secs(600);
-const LISTS: [(&str, &str); 4] = [("channels", "deleted_channel_ids"), ("roles", "deleted_role_ids"), ("emojis", "deleted_emoji_ids"), ("stickers", "deleted_sticker_ids")];
+const LISTS: [(&str, &str); 4] =
+    [("channels", "deleted_channel_ids"), ("roles", "deleted_role_ids"), ("emojis", "deleted_emoji_ids"), ("stickers", "deleted_sticker_ids")];
 /// What Discord sends anew with each login.
 const NOW: [&str; 8] = ["threads", "members", "presences", "voice_states", "stage_instances", "activity_instances", "guild_scheduled_events", "last_messages"];
 /// What's only said when it's so: without it, it isn't.
@@ -50,10 +51,19 @@ pub struct Servers {
     saved: Option<Instant>,
 }
 
-fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
-fn num(v: &Value) -> Option<u64> { v.as_u64().or_else(|| v.as_str()?.parse().ok()) }
-fn partial(g: &Value) -> bool { g["data_mode"] == "partial" }
-fn newer(a: &Option<String>, b: &Option<String>) -> bool { let n = |x: &Option<String>| x.as_ref().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0); n(a) > n(b) }
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+fn num(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_str()?.parse().ok())
+}
+fn partial(g: &Value) -> bool {
+    g["data_mode"] == "partial"
+}
+fn newer(a: &Option<String>, b: &Option<String>) -> bool {
+    let n = |x: &Option<String>| x.as_ref().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+    n(a) > n(b)
+}
 
 /// Puts an item with an id in place of the older one.
 fn put(g: &mut Value, list: &str, item: &Value) -> Option<()> {
@@ -62,7 +72,13 @@ fn put(g: &mut Value, list: &str, item: &Value) -> Option<()> {
     match l.iter_mut().find(|x| x.s("id") == Some(id)) {
         Some(x) => {
             let mut new = item.clone();
-            for k in ["last_message_id", "last_pin_timestamp"] { if new.get(k).is_none() { if let Some(v) = x.get(k) { new[k] = v.clone() } } }
+            for k in ["last_message_id", "last_pin_timestamp"] {
+                if new.get(k).is_none() {
+                    if let Some(v) = x.get(k) {
+                        new[k] = v.clone()
+                    }
+                }
+            }
             *x = new;
         }
         None => l.push(item.clone()),
@@ -78,28 +94,63 @@ fn remove(g: &mut Value, list: &str, ids: &[Value]) -> Option<()> {
 /// One event's change to a server. `None` if it isn't understood.
 fn apply(g: &mut Value, t: &str, d: &Value) -> Option<()> {
     match t {
-        "GUILD_UPDATE" => for (k, v) in d.as_object()? {
-            if ["id", "guild_id", "version", "guild_hashes", "data_mode"].contains(&&**k) { continue }
-            if LISTS.iter().any(|(l, _)| l == k) { if v.is_array() { g[k] = v.clone() } continue }
-            if let Some(x) = g.get_mut("properties").and_then(|p| p.get_mut(k)) { *x = v.clone() } else if let Some(x) = g.get_mut(k) { *x = v.clone() } else if !v.is_null() { return None }
-        },
-        "CHANNEL_CREATE" | "CHANNEL_UPDATE" => { let mut c = d.clone(); c.as_object_mut()?.shift_remove("guild_id"); put(g, "channels", &c)? }
+        "GUILD_UPDATE" => {
+            for (k, v) in d.as_object()? {
+                if ["id", "guild_id", "version", "guild_hashes", "data_mode"].contains(&&**k) {
+                    continue;
+                }
+                if LISTS.iter().any(|(l, _)| l == k) {
+                    if v.is_array() {
+                        g[k] = v.clone()
+                    }
+                    continue;
+                }
+                if let Some(x) = g.get_mut("properties").and_then(|p| p.get_mut(k)) {
+                    *x = v.clone()
+                } else if let Some(x) = g.get_mut(k) {
+                    *x = v.clone()
+                } else if !v.is_null() {
+                    return None;
+                }
+            }
+        }
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
+            let mut c = d.clone();
+            c.as_object_mut()?.shift_remove("guild_id");
+            put(g, "channels", &c)?
+        }
         // Discord only compares these with its own.
         "CHANNEL_SYNC" if d["integrity_check"] == true => {}
-        "CHANNEL_SYNC" => for c in d["channels"].as_array()? { let mut c = c.clone(); c.as_object_mut()?.shift_remove("guild_id"); put(g, "channels", &c)? },
+        "CHANNEL_SYNC" => {
+            for c in d["channels"].as_array()? {
+                let mut c = c.clone();
+                c.as_object_mut()?.shift_remove("guild_id");
+                put(g, "channels", &c)?
+            }
+        }
         "CHANNEL_DELETE" => remove(g, "channels", std::slice::from_ref(&d["id"]))?,
         "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => put(g, "roles", &d["role"])?,
         "GUILD_ROLE_DELETE" => remove(g, "roles", std::slice::from_ref(&d["role_id"]))?,
         "GUILD_EMOJIS_UPDATE" => g["emojis"] = d.get("emojis").filter(|x| x.is_array())?.clone(),
         "GUILD_STICKERS_UPDATE" => g["stickers"] = d.get("stickers").filter(|x| x.is_array())?.clone(),
         // Despite its name: what still exists. Everything else is gone, and a list that isn't there says nothing.
-        "DELETED_ENTITY_IDS" => for (l, _) in LISTS { if let Some(ids) = d[l].as_array() {
-            // @everyone always exists.
-            if l == "roles" && ids.is_empty() { return None }
-            let ids: HashSet<&str> = ids.iter().filter_map(Value::as_str).collect();
-            g.get_mut(l)?.as_array_mut()?.retain(|x| x.s("id").is_some_and(|i| ids.contains(i)));
-        } },
-        "VOICE_CHANNEL_STATUS_UPDATE" => if let Some(c) = g.get_mut("channels")?.as_array_mut()?.iter_mut().find(|c| c.s("id").is_some() && c["id"] == d["id"]) { c["status"] = d["status"].clone() },
+        "DELETED_ENTITY_IDS" => {
+            for (l, _) in LISTS {
+                if let Some(ids) = d[l].as_array() {
+                    // @everyone always exists.
+                    if l == "roles" && ids.is_empty() {
+                        return None;
+                    }
+                    let ids: HashSet<&str> = ids.iter().filter_map(Value::as_str).collect();
+                    g.get_mut(l)?.as_array_mut()?.retain(|x| x.s("id").is_some_and(|i| ids.contains(i)));
+                }
+            }
+        }
+        "VOICE_CHANNEL_STATUS_UPDATE" => {
+            if let Some(c) = g.get_mut("channels")?.as_array_mut()?.iter_mut().find(|c| c.s("id").is_some() && c["id"] == d["id"]) {
+                c["status"] = d["status"].clone()
+            }
+        }
         _ => return None,
     }
     Some(())
@@ -115,71 +166,153 @@ fn whole(old: &Value, g: &Value) -> Option<Value> {
     let (o, n) = (old.as_object()?, new.as_object_mut()?);
     let up = g.get("partial_updates").unwrap_or(&Value::Null);
     // Threads that aren't mentioned may be there or not.
-    if o.get("threads").is_some_and(Value::is_array) && !g["threads"].is_array() { return None }
+    if o.get("threads").is_some_and(Value::is_array) && !g["threads"].is_array() {
+        return None;
+    }
     for (k, v) in o {
-        if MARKS.contains(&&**k) || FLAGS.contains(&&**k) || LISTS.iter().any(|(l, _)| l == k) { continue }
-        if n.get(k).is_none_or(Value::is_null) { n.insert(k.clone(), v.clone()); }
+        if MARKS.contains(&&**k) || FLAGS.contains(&&**k) || LISTS.iter().any(|(l, _)| l == k) {
+            continue;
+        }
+        if n.get(k).is_none_or(Value::is_null) {
+            n.insert(k.clone(), v.clone());
+        }
     }
     if let (Some(a), Some(b)) = (o.get("properties").and_then(Value::as_object), n.get_mut("properties").and_then(Value::as_object_mut)) {
-        for (k, v) in a { if !b.contains_key(k) { b.insert(k.clone(), v.clone()); } }
+        for (k, v) in a {
+            if !b.contains_key(k) {
+                b.insert(k.clone(), v.clone());
+            }
+        }
     }
     for (l, del) in LISTS {
         let sent = !g.list(l).is_empty();
-        if sent && !(up.list(l).is_empty() && up.list(del).is_empty()) { return None }
-        if !sent { match o.get(l) { Some(x) => { new[l] = x.clone() } None => continue } }
-        for x in up.list(l) { put(&mut new, l, x)? }
-        if !up.list(del).is_empty() { remove(&mut new, l, up.list(del))? }
+        if sent && !(up.list(l).is_empty() && up.list(del).is_empty()) {
+            return None;
+        }
+        if !sent {
+            match o.get(l) {
+                Some(x) => new[l] = x.clone(),
+                None => continue,
+            }
+        }
+        for x in up.list(l) {
+            put(&mut new, l, x)?
+        }
+        if !up.list(del).is_empty() {
+            remove(&mut new, l, up.list(del))?
+        }
     }
-    if up.as_object().is_some_and(|u| u.iter().any(|(k, v)| !v.is_null() && !LISTS.iter().any(|(a, b)| a == k || b == k))) { return None }
-    let times = match &g["channel_updates"] { Value::Null => &[][..], Value::Array(a) => a, _ => return None };
+    if up.as_object().is_some_and(|u| u.iter().any(|(k, v)| !v.is_null() && !LISTS.iter().any(|(a, b)| a == k || b == k))) {
+        return None;
+    }
+    let times = match &g["channel_updates"] {
+        Value::Null => &[][..],
+        Value::Array(a) => a,
+        _ => return None,
+    };
     if !times.is_empty() {
         let by: HashMap<&str, &Value> = times.iter().filter_map(|t| Some((t.s("id")?, t))).collect();
         for c in new.get_mut("channels")?.as_array_mut()? {
             let Some(t) = c.s("id").and_then(|i| by.get(i)) else { continue };
-            for k in ["last_message_id", "last_pin_timestamp"] { if let Some(v) = t.get(k).filter(|v| !v.is_null()) { c[k] = v.clone() } }
+            for k in ["last_message_id", "last_pin_timestamp"] {
+                if let Some(v) = t.get(k).filter(|v| !v.is_null()) {
+                    c[k] = v.clone()
+                }
+            }
         }
     }
     let n = new.as_object_mut()?;
-    for k in MARKS { match o.get(k) { Some(v) => { n.insert(k.into(), v.clone()); } None => { n.shift_remove(k); } } }
+    for k in MARKS {
+        match o.get(k) {
+            Some(v) => {
+                n.insert(k.into(), v.clone());
+            }
+            None => {
+                n.shift_remove(k);
+            }
+        }
+    }
     good(&new).then_some(new)
 }
 /// Whether this is a server with everything in it.
 fn good(g: &Value) -> bool {
     let Some(id) = g.s("id") else { return false };
-    !partial(g) && g["properties"].is_object() && g["channels"].is_array() && g.list("channels").iter().all(|c| c.s("id").is_some()) && g.list("roles").iter().any(|r| r.s("id") == Some(id))
+    !partial(g)
+        && g["properties"].is_object()
+        && g["channels"].is_array()
+        && g.list("channels").iter().all(|c| c.s("id").is_some())
+        && g.list("roles").iter().any(|r| r.s("id") == Some(id))
 }
 
 impl Servers {
     fn stamp(&self, g: &mut Value) {
         for c in g.get_mut("channels").and_then(Value::as_array_mut).into_iter().flatten() {
             let Some((m, p)) = c.s("id").and_then(|i| self.last.get(i)) else { continue };
-            if m.is_some() && newer(m, &c.s("last_message_id").map(Into::into)) { c["last_message_id"] = json!(m) }
-            if p.is_some() { c["last_pin_timestamp"] = json!(p) }
+            if m.is_some() && newer(m, &c.s("last_message_id").map(Into::into)) {
+                c["last_message_id"] = json!(m)
+            }
+            if p.is_some() {
+                c["last_pin_timestamp"] = json!(p)
+            }
         }
     }
     /// The server as it is now, and whether every event was understood.
     fn copy(&self, k: &Kept) -> Option<(Value, bool)> {
         let mut g: Value = serde_json::from_str(&k.base).ok()?;
         let mut all = true;
-        for (t, d) in &k.later { all &= apply(&mut g, t, d).is_some() }
+        for (t, d) in &k.later {
+            all &= apply(&mut g, t, d).is_some()
+        }
         self.stamp(&mut g);
         Some((g, all))
     }
     fn keep(&mut self, id: &str, g: &Value) {
         self.dirty = true;
         let version = num(&g["version"]).filter(|_| good(g));
-        let Some(version) = version else { self.all.remove(id); return };
-        for c in g.list("channels") { if let Some(i) = c.s("id") { self.last.remove(i); } }
+        let Some(version) = version else {
+            self.all.remove(id);
+            return;
+        };
+        for c in g.list("channels") {
+            if let Some(i) = c.s("id") {
+                self.last.remove(i);
+            }
+        }
         let mut g = g.clone();
-        for k in NOW { if g[k].is_array() { g[k] = json!([]) } else if g[k].is_null() { if let Some(o) = g.as_object_mut() { o.shift_remove(k); } } }
-        self.all.insert(id.into(), Kept { version, parts: g.list("channels").iter().chain(g.list("roles")).filter_map(|x| num(&x["version"])).filter(|v| *v > version).collect(), base: g.to_string().into(), later: vec![] });
+        for k in NOW {
+            if g[k].is_array() {
+                g[k] = json!([])
+            } else if g[k].is_null() {
+                if let Some(o) = g.as_object_mut() {
+                    o.shift_remove(k);
+                }
+            }
+        }
+        self.all.insert(
+            id.into(),
+            Kept {
+                version,
+                parts: g.list("channels").iter().chain(g.list("roles")).filter_map(|x| num(&x["version"])).filter(|v| *v > version).collect(),
+                base: g.to_string().into(),
+                later: vec![],
+            },
+        );
     }
     /// Puts the events into the copies. Gives back what those were, and how many events went in.
     fn fold(&mut self) -> Vec<(String, Arc<str>, usize)> {
         let was: Vec<_> = self.all.iter().filter(|(_, k)| !k.later.is_empty()).map(|(id, k)| (id.clone(), k.base.clone(), k.later.len())).collect();
         for (id, ..) in &was {
-            let Some((g, all)) = self.copy(&self.all[id]).filter(|g| good(&g.0)) else { self.all.remove(id); continue };
-            if let Some(k) = self.all.get_mut(id) { k.base = g.to_string().into(); k.later.clear(); if !all { k.version = 0 } }
+            let Some((g, all)) = self.copy(&self.all[id]).filter(|g| good(&g.0)) else {
+                self.all.remove(id);
+                continue;
+            };
+            if let Some(k) = self.all.get_mut(id) {
+                k.base = g.to_string().into();
+                k.later.clear();
+                if !all {
+                    k.version = 0
+                }
+            }
         }
         was
     }
@@ -188,11 +321,17 @@ impl Servers {
     pub fn login(&mut self, d: &Value, dir: Option<&Path>) {
         let me = d.s("token").and_then(account).unwrap_or_default();
         if me != self.me {
-            if let Some(d) = dir { self.fold(); self.write(d); tidy(d) }
+            if let Some(d) = dir {
+                self.fold();
+                self.write(d);
+                tidy(d)
+            }
             *self = me.is_empty().then(Self::default).or_else(|| Self::load(dir?, &me)).unwrap_or_default();
             self.me = me;
             // From now on this account's cache isn't emptied any more, whatever happens.
-            if let Some(d) = dir.filter(|d| !kept(d, &self.me)) { self.write(d) }
+            if let Some(d) = dir.filter(|d| !kept(d, &self.me)) {
+                self.write(d)
+            }
         }
         self.fold();
         self.said = d["client_state"]["guild_versions"].as_object().into_iter().flatten().filter_map(|(id, v)| Some((id.clone(), num(v)?))).collect();
@@ -202,8 +341,13 @@ impl Servers {
     /// known about the server, for the plugins, comes back.
     pub fn arrived(&mut self, g: &mut Value) -> Option<Value> {
         let id = g.s("id")?.to_string();
-        if g["unavailable"] == true { return None }
-        if !partial(g) { self.keep(&id, g); return None }
+        if g["unavailable"] == true {
+            return None;
+        }
+        if !partial(g) {
+            self.keep(&id, g);
+            return None;
+        }
         let k = self.all.get(&id)?;
         let ((old, all), version) = (self.copy(k)?, k.version);
         // The differences start at the version Discord has.
@@ -211,15 +355,25 @@ impl Servers {
         self.dirty = true;
         let Some(mut new) = whole(&old, g) else {
             eprintln!("a server's changes weren't understood");
-            if let Some(k) = self.all.get_mut(&id) { k.version = 0 }
+            if let Some(k) = self.all.get_mut(&id) {
+                k.version = 0
+            }
             return Some(old);
         };
         // Any number will do where there's none: the copy isn't for the client then.
-        if num(&new["version"]).is_none() { new["version"] = version.max(1).into() }
+        if num(&new["version"]).is_none() {
+            new["version"] = version.max(1).into()
+        }
         self.keep(&id, &new);
         // Something may be in the copy that's gone, which Discord finds out by itself.
-        if !fits || g["unable_to_sync_deletes"] == true { if let Some(k) = self.all.get_mut(&id) { k.version = 0 } }
-        if !fits { return Some(new) }
+        if !fits || g["unable_to_sync_deletes"] == true {
+            if let Some(k) = self.all.get_mut(&id) {
+                k.version = 0
+            }
+        }
+        if !fits {
+            return Some(new);
+        }
         *g = new;
         None
     }
@@ -228,10 +382,37 @@ impl Servers {
     pub fn event(&mut self, t: &str, d: &Value) {
         match t {
             "MESSAGE_CREATE" => self.seen(d.s("channel_id").filter(|_| d.s("guild_id").is_some()), d.s("id"), None),
-            "CHANNEL_PINS_UPDATE" => if d.s("guild_id").is_some() { self.seen(d.s("channel_id"), None, d.s("last_pin_timestamp")) },
-            "CHANNEL_UNREAD_UPDATE" | "PASSIVE_UPDATE_V2" => for k in ["channel_unread_updates", "updated_channels"] { for c in d.list(k) { self.seen(c.s("id"), c.s("last_message_id"), c.s("last_pin_timestamp")) } },
-            "GUILD_DELETE" => if d["unavailable"] != true { if let Some(id) = d.s("id") { self.dirty |= self.all.remove(id).is_some() } },
-            "GUILD_UPDATE" | "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_SYNC" | "CHANNEL_DELETE" | "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" | "GUILD_ROLE_DELETE" | "GUILD_EMOJIS_UPDATE" | "GUILD_STICKERS_UPDATE" | "DELETED_ENTITY_IDS" | "VOICE_CHANNEL_STATUS_UPDATE" => {
+            "CHANNEL_PINS_UPDATE" => {
+                if d.s("guild_id").is_some() {
+                    self.seen(d.s("channel_id"), None, d.s("last_pin_timestamp"))
+                }
+            }
+            "CHANNEL_UNREAD_UPDATE" | "PASSIVE_UPDATE_V2" => {
+                for k in ["channel_unread_updates", "updated_channels"] {
+                    for c in d.list(k) {
+                        self.seen(c.s("id"), c.s("last_message_id"), c.s("last_pin_timestamp"))
+                    }
+                }
+            }
+            "GUILD_DELETE" => {
+                if d["unavailable"] != true {
+                    if let Some(id) = d.s("id") {
+                        self.dirty |= self.all.remove(id).is_some()
+                    }
+                }
+            }
+            "GUILD_UPDATE"
+            | "CHANNEL_CREATE"
+            | "CHANNEL_UPDATE"
+            | "CHANNEL_SYNC"
+            | "CHANNEL_DELETE"
+            | "GUILD_ROLE_CREATE"
+            | "GUILD_ROLE_UPDATE"
+            | "GUILD_ROLE_DELETE"
+            | "GUILD_EMOJIS_UPDATE"
+            | "GUILD_STICKERS_UPDATE"
+            | "DELETED_ENTITY_IDS"
+            | "VOICE_CHANNEL_STATUS_UPDATE" => {
                 let Some(k) = d.s("guild_id").or(d.s("id").filter(|_| t == "GUILD_UPDATE")).and_then(|g| self.all.get_mut(g)) else { return };
                 k.parts.extend(versions(d));
                 k.later.push((t.into(), d.clone()));
@@ -245,24 +426,34 @@ impl Servers {
         self.dirty = true;
         let Some(ch) = ch else { return };
         let e = self.last.entry(ch.into()).or_default();
-        if newer(&m, &e.0) { e.0 = m }
-        if pin.is_some() { e.1 = pin }
+        if newer(&m, &e.0) {
+            e.0 = m
+        }
+        if pin.is_some() {
+            e.1 = pin
+        }
     }
     /// After a login: only the servers this account is in.
     pub fn ready(&mut self, d: &Value) {
         let here: HashSet<&str> = d.list("guilds").iter().filter_map(|g| g.s("id")).collect();
         self.all.retain(|id, _| here.contains(&**id));
         // With every server just renewed, what's left is about threads and servers left behind.
-        if !d.list("guilds").iter().any(|g| g["unavailable"] == true) { self.last.clear() }
+        if !d.list("guilds").iter().any(|g| g["unavailable"] == true) {
+            self.last.clear()
+        }
     }
 
-    pub fn due(&self) -> bool { self.dirty && !self.me.is_empty() && self.saved.is_none_or(|t| t.elapsed() > EVERY) }
+    pub fn due(&self) -> bool {
+        self.dirty && !self.me.is_empty() && self.saved.is_none_or(|t| t.elapsed() > EVERY)
+    }
 
     /// Writes the copies down. Discord's events don't wait for it.
     pub fn save(this: &Mutex<Self>, dir: &Path) {
         let mut copy = {
             let mut s = lock(this);
-            if !s.dirty || s.me.is_empty() { return }
+            if !s.dirty || s.me.is_empty() {
+                return;
+            }
             (s.dirty, s.saved) = (false, Some(Instant::now()));
             s.clone()
         };
@@ -271,80 +462,139 @@ impl Servers {
         let mut s = lock(this);
         for (id, base, n) in was {
             let Some(k) = s.all.get_mut(&id).filter(|k| Arc::ptr_eq(&k.base, &base)) else { continue };
-            match copy.all.remove(&id) { Some(new) => { k.base = new.base; if new.version == 0 { k.version = 0 } k.later.drain(..n); } None => { s.all.remove(&id); } }
+            match copy.all.remove(&id) {
+                Some(new) => {
+                    k.base = new.base;
+                    if new.version == 0 {
+                        k.version = 0
+                    }
+                    k.later.drain(..n);
+                }
+                None => {
+                    s.all.remove(&id);
+                }
+            }
         }
     }
     /// A line about all of them, then two for each server.
     fn write(&self, dir: &Path) {
         static ONE: Mutex<()> = Mutex::new(());
-        if self.me.is_empty() { return }
+        if self.me.is_empty() {
+            return;
+        }
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = json!({ "format": FORMAT, "when": now(), "last": self.last }).to_string();
-        for (id, k) in self.all.iter() { out += &format!("\n{}\n{}", json!({ "id": id, "version": k.version, "parts": k.parts, "size": k.base.len() }), k.base) }
+        for (id, k) in self.all.iter() {
+            out += &format!("\n{}\n{}", json!({ "id": id, "version": k.version, "parts": k.parts, "size": k.base.len() }), k.base)
+        }
         let to = file(dir, &self.me);
-        let r = std::fs::create_dir_all(dir).and_then(|_| { let tmp = to.with_extension("tmp"); std::fs::write(&tmp, out)?; std::fs::rename(tmp, &to) });
-        if let Err(e) = r { eprintln!("couldn't save the servers: {e}") }
+        let r = std::fs::create_dir_all(dir).and_then(|_| {
+            let tmp = to.with_extension("tmp");
+            std::fs::write(&tmp, out)?;
+            std::fs::rename(tmp, &to)
+        });
+        if let Err(e) = r {
+            eprintln!("couldn't save the servers: {e}")
+        }
     }
     fn load(dir: &Path, me: &str) -> Option<Self> {
         let t = std::fs::read_to_string(file(dir, me)).ok()?;
         let mut l = t.split('\n');
         let h: Value = serde_json::from_str(l.next()?).ok()?;
-        if h["format"] != FORMAT { return None }
+        if h["format"] != FORMAT {
+            return None;
+        }
         let mut s = Self::default();
         s.last = serde_json::from_value(h["last"].clone()).ok()?;
         while let (Some(a), Some(b)) = (l.next(), l.next()) {
             let a: Value = serde_json::from_str(a).ok()?;
-            if a["size"] != b.len() { return None }
-            s.all.insert(a.s("id")?.into(), Kept { version: a["version"].as_u64()?, parts: a.list("parts").iter().filter_map(Value::as_u64).collect(), base: b.into(), later: vec![] });
+            if a["size"] != b.len() {
+                return None;
+            }
+            s.all.insert(
+                a.s("id")?.into(),
+                Kept { version: a["version"].as_u64()?, parts: a.list("parts").iter().filter_map(Value::as_u64).collect(), base: b.into(), later: vec![] },
+            );
         }
         Some(s)
     }
 }
 
 /// A panic elsewhere mustn't end Discord's events.
-pub fn lock(s: &Mutex<Servers>) -> MutexGuard<'_, Servers> { s.lock().unwrap_or_else(|e| e.into_inner()) }
+pub fn lock(s: &Mutex<Servers>) -> MutexGuard<'_, Servers> {
+    s.lock().unwrap_or_else(|e| e.into_inner())
+}
 /// Removes the copies nobody can use any more, such as those of an account that was logged out.
 fn tidy(dir: &Path) {
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let old = || f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > DAYS * 86400);
-        if ours(&f.file_name().to_string_lossy()) && old() { let _ = std::fs::remove_file(f.path()); }
+        if ours(&f.file_name().to_string_lossy()) && old() {
+            let _ = std::fs::remove_file(f.path());
+        }
     }
 }
 /// Whether there are copies for an account that this version made, even if of no server yet.
 fn kept(dir: &Path, me: &str) -> bool {
     let mut first = String::new();
-    std::fs::File::open(file(dir, me)).is_ok_and(|f| std::io::BufRead::read_line(&mut std::io::BufReader::new(f), &mut first).is_ok()) && serde_json::from_str::<Value>(&first).is_ok_and(|h| h["format"] == FORMAT)
+    std::fs::File::open(file(dir, me)).is_ok_and(|f| std::io::BufRead::read_line(&mut std::io::BufReader::new(f), &mut first).is_ok())
+        && serde_json::from_str::<Value>(&first).is_ok_and(|h| h["format"] == FORMAT)
 }
 /// Empties the cache Discord has for an account: the servers, channels and messages it stored, not the login. The next login
 /// is then like one on a new PC. Not while Discord runs.
 fn empty(cache: &Path) -> std::io::Result<()> {
-    for n in ["cache.sqlite", "cache.sqlite-wal", "cache.sqlite-shm"] { match std::fs::remove_file(cache.join(n)) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e), _ => {} } }
+    for n in ["cache.sqlite", "cache.sqlite-wal", "cache.sqlite-shm"] {
+        match std::fs::remove_file(cache.join(n)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
     Ok(())
 }
 fn caches(store: &Path) -> Vec<(String, PathBuf)> {
-    std::fs::read_dir(store).into_iter().flatten().flatten().map(|f| (f.file_name().to_string_lossy().into_owned(), f.path())).filter(|(n, p)| n.bytes().all(|b| b.is_ascii_digit()) && p.is_dir()).collect()
+    std::fs::read_dir(store)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|f| (f.file_name().to_string_lossy().into_owned(), f.path()))
+        .filter(|(n, p)| n.bytes().all(|b| b.is_ascii_digit()) && p.is_dir())
+        .collect()
 }
 /// Before Discord starts: empties the cache of every account that cutecord has no copies for. Once for each account, ever.
 pub fn fresh(store: &Path, dir: &Path) {
     for (me, cache) in caches(store).into_iter().filter(|c| !kept(dir, &c.0)) {
         // First the note that it was done. Without one it isn't.
         (Servers { me: me.clone(), ..Default::default() }).write(dir);
-        if !kept(dir, &me) { continue }
-        match empty(&cache) { Ok(()) => eprintln!("Discord's cache starts anew"), Err(e) => eprintln!("Discord's cache stays as it is: {e}") }
+        if !kept(dir, &me) {
+            continue;
+        }
+        match empty(&cache) {
+            Ok(()) => eprintln!("Discord's cache starts anew"),
+            Err(e) => eprintln!("Discord's cache stays as it is: {e}"),
+        }
     }
 }
 /// Discord starts without what keeps hidden channels out of its requests: it shouldn't have them in its cache then.
 pub fn unguarded(store: &Path, dir: &Path) {
-    if std::fs::read_dir(dir).into_iter().flatten().flatten().any(|f| ours(&f.file_name().to_string_lossy())) { eprintln!("cutecord isn't in the connection, so Discord's cache starts anew: {}", forget(store, dir)) }
+    if std::fs::read_dir(dir).into_iter().flatten().flatten().any(|f| ours(&f.file_name().to_string_lossy())) {
+        eprintln!("cutecord isn't in the connection, so Discord's cache starts anew: {}", forget(store, dir))
+    }
 }
 /// When cutecord is removed: Discord's cache has what the plugins made of the servers, so it's emptied and the copies go. Whether that worked for all.
 pub fn forget(store: &Path, dir: &Path) -> bool {
     let all = caches(store).iter().fold(true, |all, c| empty(&c.1).is_ok() && all);
-    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() { if ours(&f.file_name().to_string_lossy()) || f.file_name() == "hidden.txt" { let _ = std::fs::remove_file(f.path()); } }
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if ours(&f.file_name().to_string_lossy()) || f.file_name() == "hidden.txt" {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
     all
 }
-fn ours(name: &str) -> bool { name.strip_prefix("servers-").and_then(|n| n.strip_suffix(".txt").or(n.strip_suffix(".tmp"))).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())) }
-fn file(dir: &Path, me: &str) -> PathBuf { dir.join(format!("servers-{me}.txt")) }
+fn ours(name: &str) -> bool {
+    name.strip_prefix("servers-").and_then(|n| n.strip_suffix(".txt").or(n.strip_suffix(".tmp"))).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+}
+fn file(dir: &Path, me: &str) -> PathBuf {
+    dir.join(format!("servers-{me}.txt"))
+}
 /// The account's id. It's the first part of what Discord logs in with; the rest isn't looked at.
 fn account(t: &str) -> Option<String> {
     use base64::Engine;
@@ -356,7 +606,9 @@ fn account(t: &str) -> Option<String> {
 mod tests {
     use super::*;
     const TOKEN: &str = "MTc1OTI4ODQ3Mjk5MTE3MDYz.a.b";
-    fn chan(id: &str, name: &str, last: &str) -> Value { json!({ "id": id, "name": name, "type": 0, "last_message_id": last, "version": 5 }) }
+    fn chan(id: &str, name: &str, last: &str) -> Value {
+        json!({ "id": id, "name": name, "type": 0, "last_message_id": last, "version": 5 })
+    }
     fn full() -> Value {
         json!({ "id": "3", "version": 100, "data_mode": "full", "partial_updates": null, "member_count": 9, "joined_at": "a", "properties": { "name": "S", "icon": "x", "owner_id": "2" },
             "channels": [chan("10", "general", "50"), chan("11", "old", "51")], "roles": [{ "id": "3", "name": "@everyone" }, { "id": "30", "name": "mod" }],
@@ -367,10 +619,18 @@ mod tests {
             "partial_updates": { "channels": [chan("10", "chat", "50"), chan("12", "new", "60")], "deleted_channel_ids": ["11"], "roles": [], "deleted_role_ids": ["30"], "emojis": [{ "id": "41" }], "deleted_emoji_ids": [], "stickers": [], "deleted_sticker_ids": [] },
             "channel_updates": [{ "id": "10", "last_message_id": "70", "last_pin_timestamp": null }], "unable_to_sync_deletes": false })
     }
-    fn login(s: &mut Servers, versions: Value, dir: Option<&Path>) { s.login(&json!({ "token": TOKEN, "client_state": { "guild_versions": versions, "highest_last_message_id": "999" } }), dir) }
+    fn login(s: &mut Servers, versions: Value, dir: Option<&Path>) {
+        s.login(&json!({ "token": TOKEN, "client_state": { "guild_versions": versions, "highest_last_message_id": "999" } }), dir)
+    }
     /// Whether the client got a whole server, and what the plugins got if that's something else.
-    fn sent(s: &mut Servers, mut g: Value) -> (Option<Value>, Option<Value>) { let was = g.clone(); let old = s.arrived(&mut g); ((g != was).then_some(g), old) }
-    fn ids(g: &Value, l: &str) -> Vec<String> { g.list(l).iter().map(|x| x.s("id").unwrap().into()).collect() }
+    fn sent(s: &mut Servers, mut g: Value) -> (Option<Value>, Option<Value>) {
+        let was = g.clone();
+        let old = s.arrived(&mut g);
+        ((g != was).then_some(g), old)
+    }
+    fn ids(g: &Value, l: &str) -> Vec<String> {
+        g.list(l).iter().map(|x| x.s("id").unwrap().into()).collect()
+    }
     #[test]
     fn differences_become_a_whole_server() {
         let mut s = Servers::default();
@@ -381,10 +641,22 @@ mod tests {
         login(&mut s, json!({ "3": 100, "4": 7 }), None);
         let mut g = some();
         assert!(s.arrived(&mut g).is_none());
-        assert_eq!((ids(&g, "channels"), ids(&g, "roles"), ids(&g, "emojis")), (vec!["10".into(), "12".into()], vec!["3".into()], vec!["40".into(), "41".into()]));
-        assert_eq!((&g["channels"][0]["name"], &g["channels"][0]["last_message_id"], &g["properties"]["name"], &g["member_count"], &g["version"]), (&json!("chat"), &json!("70"), &json!("S"), &json!(10), &json!(120)));
+        assert_eq!(
+            (ids(&g, "channels"), ids(&g, "roles"), ids(&g, "emojis")),
+            (vec!["10".into(), "12".into()], vec!["3".into()], vec!["40".into(), "41".into()])
+        );
+        assert_eq!(
+            (&g["channels"][0]["name"], &g["channels"][0]["last_message_id"], &g["properties"]["name"], &g["member_count"], &g["version"]),
+            (&json!("chat"), &json!("70"), &json!("S"), &json!(10), &json!(120))
+        );
         // Marked the way Discord marks whole ones.
-        assert!(g["data_mode"] == "full" && g.get("partial_updates") == Some(&Value::Null) && g.get("channel_updates").is_none() && g["threads"] == json!([]) && g["presences"] == json!([]));
+        assert!(
+            g["data_mode"] == "full"
+                && g.get("partial_updates") == Some(&Value::Null)
+                && g.get("channel_updates").is_none()
+                && g["threads"] == json!([])
+                && g["presences"] == json!([])
+        );
         assert_eq!(s.all["3"].version, 120);
     }
     #[test]
@@ -414,7 +686,10 @@ mod tests {
         s.event("CHANNEL_CREATE", &json!({ "guild_id": "3", "id": "13", "name": "13", "version": 131 }));
         s.event("CHANNEL_DELETE", &json!({ "guild_id": "3", "id": "11" }));
         s.event("GUILD_ROLE_UPDATE", &json!({ "guild_id": "3", "role": { "id": "30", "name": "admin", "version": 132 } }));
-        s.event("GUILD_UPDATE", &json!({ "id": "3", "name": "T", "icon": null, "emojis": [], "version": 133, "roles": [{ "id": "3" }, { "id": "30", "name": "admin" }] }));
+        s.event(
+            "GUILD_UPDATE",
+            &json!({ "id": "3", "name": "T", "icon": null, "emojis": [], "version": 133, "roles": [{ "id": "3" }, { "id": "30", "name": "admin" }] }),
+        );
         s.event("MESSAGE_CREATE", &json!({ "guild_id": "3", "channel_id": "10", "id": "80" }));
         s.event("MESSAGE_CREATE", &json!({ "guild_id": "3", "channel_id": "10", "id": "79" }));
         s.event("PASSIVE_UPDATE_V2", &json!({ "guild_id": "3", "updated_channels": [{ "id": "13", "last_message_id": "85", "last_pin_timestamp": "p" }] }));
@@ -426,8 +701,16 @@ mod tests {
         login(&mut s, json!({ "3": 133 }), None);
         let mut g = json!({ "id": "3", "version": 133, "data_mode": "partial", "threads": [] });
         assert!(s.arrived(&mut g).is_none());
-        assert_eq!((ids(&g, "channels"), &g["channels"][0]["name"], &g["channels"][0]["last_message_id"], &g["channels"][1]["last_pin_timestamp"]), (vec!["10".into(), "13".into()], &json!("renamed"), &json!("80"), &json!("p")));
-        assert!(g["channels"][0].get("guild_id").is_none() && g["properties"] == json!({ "name": "T", "icon": null, "owner_id": "2" }) && g["roles"][1]["name"] == "admin" && g["emojis"] == json!([]));
+        assert_eq!(
+            (ids(&g, "channels"), &g["channels"][0]["name"], &g["channels"][0]["last_message_id"], &g["channels"][1]["last_pin_timestamp"]),
+            (vec!["10".into(), "13".into()], &json!("renamed"), &json!("80"), &json!("p"))
+        );
+        assert!(
+            g["channels"][0].get("guild_id").is_none()
+                && g["properties"] == json!({ "name": "T", "icon": null, "owner_id": "2" })
+                && g["roles"][1]["name"] == "admin"
+                && g["emojis"] == json!([])
+        );
         s.event("GUILD_DELETE", &json!({ "id": "3", "unavailable": true }));
         assert!(!s.all.is_empty());
         s.event("GUILD_DELETE", &json!({ "id": "3" }));
@@ -444,7 +727,10 @@ mod tests {
         s.event("CHANNEL_SYNC", &json!({ "guild_id": "3", "channels": [{ "id": "10" }], "integrity_check": true }));
         let mut g = json!({ "id": "3", "version": 120, "data_mode": "partial", "threads": [] });
         assert!(s.arrived(&mut g).is_none());
-        assert_eq!((ids(&g, "channels"), ids(&g, "roles"), ids(&g, "emojis"), &g["channels"][0]["name"]), (vec!["10".into()], vec!["3".into(), "30".into()], vec![], &json!("general")));
+        assert_eq!(
+            (ids(&g, "channels"), ids(&g, "roles"), ids(&g, "emojis"), &g["channels"][0]["name"]),
+            (vec!["10".into()], vec!["3".into(), "30".into()], vec![], &json!("general"))
+        );
         s.event("CHANNEL_SYNC", &json!({ "guild_id": "3", "channels": [{ "id": "10", "name": "new" }], "integrity_check": false }));
         assert!(s.copy(&s.all["3"]).is_some_and(|(g, all)| all && g["channels"][0]["name"] == "new"));
         s.event("DELETED_ENTITY_IDS", &json!({ "guild_id": "3", "roles": [] }));
@@ -452,7 +738,12 @@ mod tests {
     }
     #[test]
     fn what_is_not_understood_is_left_alone() {
-        for (k, v) in [("threads", Value::Null), ("channel_updates", json!({ "a": 1 })), ("partial_updates", json!({ "soundboard": [1] })), ("channels", json!([chan("10", "a", "1")]))] {
+        for (k, v) in [
+            ("threads", Value::Null),
+            ("channel_updates", json!({ "a": 1 })),
+            ("partial_updates", json!({ "soundboard": [1] })),
+            ("channels", json!([chan("10", "a", "1")])),
+        ] {
             let mut s = Servers::default();
             login(&mut s, json!({ "3": 100 }), None);
             s.arrived(&mut full());
@@ -492,7 +783,11 @@ mod tests {
         let mut s = Servers::default();
         login(&mut s, json!({ "3": 100 }), None);
         let mut g = full();
-        for k in FLAGS { if k != "unavailable" { g[k] = json!(true) } }
+        for k in FLAGS {
+            if k != "unavailable" {
+                g[k] = json!(true)
+            }
+        }
         s.arrived(&mut g);
         let mut g = some();
         g.as_object_mut().unwrap().shift_remove("unable_to_sync_deletes");
@@ -506,13 +801,23 @@ mod tests {
         std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
         let fill = || std::fs::write(&cache, "x").unwrap();
         // cutecord never ran with it.
-        fill(); unguarded(&store, &dir); assert!(cache.exists());
-        fresh(&store, &dir); assert!(!cache.exists());
-        fill(); unguarded(&store, &dir); assert!(!cache.exists());
+        fill();
+        unguarded(&store, &dir);
+        assert!(cache.exists());
+        fresh(&store, &dir);
+        assert!(!cache.exists());
+        fill();
+        unguarded(&store, &dir);
+        assert!(!cache.exists());
         // Later starts without it leave it alone, and the next with it begins anew, once.
-        fill(); unguarded(&store, &dir); assert!(cache.exists());
-        fresh(&store, &dir); assert!(!cache.exists());
-        fill(); fresh(&store, &dir); assert!(cache.exists());
+        fill();
+        unguarded(&store, &dir);
+        assert!(cache.exists());
+        fresh(&store, &dir);
+        assert!(!cache.exists());
+        fill();
+        fresh(&store, &dir);
+        assert!(cache.exists());
         std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
@@ -522,15 +827,25 @@ mod tests {
         let cache = store.join(me);
         std::fs::create_dir_all(&cache).unwrap();
         std::fs::create_dir_all(store.join("other")).unwrap();
-        let fill = || for f in ["cache.sqlite", "cache.sqlite-wal", "keep"] { std::fs::write(cache.join(f), "x").unwrap() };
-        let there = || { let mut l: Vec<_> = std::fs::read_dir(&cache).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect(); l.sort(); l };
+        let fill = || {
+            for f in ["cache.sqlite", "cache.sqlite-wal", "keep"] {
+                std::fs::write(cache.join(f), "x").unwrap()
+            }
+        };
+        let there = || {
+            let mut l: Vec<_> = std::fs::read_dir(&cache).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+            l.sort();
+            l
+        };
         // Copies from before count as none.
         std::fs::write(file(&dir, me), json!({ "format": 2 }).to_string()).unwrap();
         fill();
         fresh(&store, &dir);
         assert_eq!(there(), ["keep"]);
         fill();
-        for _ in 0..3 { fresh(&store, &dir) }
+        for _ in 0..3 {
+            fresh(&store, &dir)
+        }
         assert_eq!(there().len(), 3);
         // A login alone is enough of a note.
         std::fs::remove_file(file(&dir, me)).unwrap();
@@ -539,7 +854,9 @@ mod tests {
         assert_eq!(there().len(), 3);
         std::fs::write(dir.join("hidden.txt"), "").unwrap();
         std::fs::write(dir.join("settings.toml"), "").unwrap();
-        assert!(forget(&store, &dir) && there() == ["keep"] && !file(&dir, me).exists() && !dir.join("hidden.txt").exists() && dir.join("settings.toml").exists());
+        assert!(
+            forget(&store, &dir) && there() == ["keep"] && !file(&dir, me).exists() && !dir.join("hidden.txt").exists() && dir.join("settings.toml").exists()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
@@ -550,8 +867,15 @@ mod tests {
         s.arrived(&mut full());
         let s = Mutex::new(s);
         std::thread::scope(|t| {
-            t.spawn(|| for i in 0..400 { lock(&s).event("CHANNEL_CREATE", &json!({ "guild_id": "3", "id": format!("5{i}"), "version": 200 + i })); });
-            for _ in 0..40 { lock(&s).dirty = true; Servers::save(&s, &dir) }
+            t.spawn(|| {
+                for i in 0..400 {
+                    lock(&s).event("CHANNEL_CREATE", &json!({ "guild_id": "3", "id": format!("5{i}"), "version": 200 + i }));
+                }
+            });
+            for _ in 0..40 {
+                lock(&s).dirty = true;
+                Servers::save(&s, &dir)
+            }
         });
         let s = s.into_inner().unwrap();
         let l = ids(&s.copy(&s.all["3"]).unwrap().0, "channels");

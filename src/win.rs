@@ -6,18 +6,27 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
 
 pub fn copy(text: &str) {
     let w = wide(text);
     unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 { return }
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return;
+        }
         EmptyClipboard();
         let h = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
         if !h.is_null() {
             let p = GlobalLock(h) as *mut u16;
-            if !p.is_null() { std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len()); GlobalUnlock(h); }
-            if SetClipboardData(CF_UNICODETEXT as u32, h).is_null() { GlobalFree(h); }
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+                GlobalUnlock(h);
+            }
+            if SetClipboardData(CF_UNICODETEXT as u32, h).is_null() {
+                GlobalFree(h);
+            }
         }
         CloseClipboard();
     }
@@ -26,7 +35,9 @@ pub fn copy(text: &str) {
 /// What the clipboard holds, if it's text.
 pub fn paste() -> Option<String> {
     unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 { return None }
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
         let h = GetClipboardData(CF_UNICODETEXT as u32);
         let p = if h.is_null() { std::ptr::null() } else { GlobalLock(h) as *const u16 };
         let t = (!p.is_null()).then(|| {
@@ -43,16 +54,32 @@ pub fn paste() -> Option<String> {
 
 /// Opens a file, folder or web page.
 pub fn open(p: &str) {
-    unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(p).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL); }
+    unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            wide("open").as_ptr(),
+            wide(p).as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
+    }
 }
 
 /// Where the mouse is, and whether Backspace is held. Tests can say so without touching the real ones.
 pub fn cursor() -> (i32, i32, bool) {
     if std::env::var_os("CUTECORD_SANDBOX").is_some() {
-        if let Some((x, y, b)) = std::fs::read_to_string(crate::settings::dir().join("cursor")).ok().and_then(|t| { let v: Vec<i32> = t.trim().split(',').filter_map(|n| n.parse().ok()).collect(); Some((*v.first()?, *v.get(1)?, v.len() > 2)) }) { return (x, y, b) }
+        if let Some((x, y, b)) = std::fs::read_to_string(crate::settings::dir().join("cursor")).ok().and_then(|t| {
+            let v: Vec<i32> = t.trim().split(',').filter_map(|n| n.parse().ok()).collect();
+            Some((*v.first()?, *v.get(1)?, v.len() > 2))
+        }) {
+            return (x, y, b);
+        }
     }
     let mut p = POINT { x: 0, y: 0 };
-    unsafe { GetCursorPos(&mut p); }
+    unsafe {
+        GetCursorPos(&mut p);
+    }
     (p.x, p.y, unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(8) } < 0)
 }
 
@@ -61,32 +88,62 @@ pub fn attach_console() {
     use std::os::windows::io::IntoRawHandle;
     unsafe {
         let h = GetStdHandle(STD_ERROR_HANDLE);
-        if AttachConsole(ATTACH_PARENT_PROCESS) != 0 || !h.is_null() && h != INVALID_HANDLE_VALUE { return }
+        if AttachConsole(ATTACH_PARENT_PROCESS) != 0 || !h.is_null() && h != INVALID_HANDLE_VALUE {
+            return;
+        }
         let d = crate::settings::dir();
         let _ = std::fs::create_dir_all(&d);
         let p = d.join("cutecord.log");
-        if std::fs::metadata(&p).is_ok_and(|m| m.len() > 512 << 10) { let _ = std::fs::remove_file(&p); }
-        if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) { SetStdHandle(STD_ERROR_HANDLE, f.into_raw_handle()); }
+        if std::fs::metadata(&p).is_ok_and(|m| m.len() > 512 << 10) {
+            let _ = std::fs::remove_file(&p);
+        }
+        if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+            SetStdHandle(STD_ERROR_HANDLE, f.into_raw_handle());
+        }
     }
 }
-pub fn error(t: &str) { unsafe { MessageBoxW(std::ptr::null_mut(), wide(t).as_ptr(), wide("cutecord").as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND); } }
+pub fn error(t: &str) {
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), wide(t).as_ptr(), wide("cutecord").as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    }
+}
 
 pub fn kill(pid: u32) {
     unsafe {
         let h = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
-        if !h.is_null() { TerminateProcess(h, 0); WaitForSingleObject(h, 5000); CloseHandle(h); }
+        if !h.is_null() {
+            TerminateProcess(h, 0);
+            WaitForSingleObject(h, 5000);
+            CloseHandle(h);
+        }
     }
 }
 
 /// Marks a Discord process as started by cutecord, so another cutecord leaves it alone. Lasts as long as this process.
-pub fn claim(pid: u32) { unsafe { CreateEventW(std::ptr::null(), 1, 0, wide(&format!("Local\\cutecord-{pid}")).as_ptr()); } }
-pub fn claimed(pid: u32) -> bool { unsafe { let h = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(&format!("Local\\cutecord-{pid}")).as_ptr()); if h.is_null() { false } else { CloseHandle(h); true } } }
+pub fn claim(pid: u32) {
+    unsafe {
+        CreateEventW(std::ptr::null(), 1, 0, wide(&format!("Local\\cutecord-{pid}")).as_ptr());
+    }
+}
+pub fn claimed(pid: u32) -> bool {
+    unsafe {
+        let h = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(&format!("Local\\cutecord-{pid}")).as_ptr());
+        if h.is_null() {
+            false
+        } else {
+            CloseHandle(h);
+            true
+        }
+    }
+}
 
 /// The program a process runs.
 pub fn image(pid: u32) -> Option<std::path::PathBuf> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() { return None }
+        if h.is_null() {
+            return None;
+        }
         let (mut b, mut len) = ([0u16; 1024], 1024);
         let ok = QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut len) != 0;
         CloseHandle(h);
@@ -99,7 +156,9 @@ pub fn processes() -> Vec<(u32, u32, String)> {
     let mut out = vec![];
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE { return out }
+        if snap == INVALID_HANDLE_VALUE {
+            return out;
+        }
         let mut e: PROCESSENTRY32W = std::mem::zeroed();
         e.dwSize = size_of_val(&e) as u32;
         let mut more = Process32FirstW(snap, &mut e) != 0;

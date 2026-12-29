@@ -1,7 +1,20 @@
 //! Drawing in Discord's style: its font and colours, and the few shapes cutecord's page, menus and dialogs are made of.
-use windows::{core::*, Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Imaging::*}, System::Com::*, UI::Input::KeyboardAndMouse::*}};
-use windows_numerics::{Matrix3x2, Vector2};
 use std::cell::RefCell;
+use windows::{
+    core::*,
+    Win32::{
+        Foundation::*,
+        Graphics::{
+            Direct2D::{Common::*, *},
+            DirectWrite::*,
+            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            Imaging::*,
+        },
+        System::Com::*,
+        UI::Input::KeyboardAndMouse::*,
+    },
+};
+use windows_numerics::{Matrix3x2, Vector2};
 
 /// Vencord's picture for hidden channels, in a box of 120 x 90.
 mod lock {
@@ -21,7 +34,19 @@ pub const DONE: &str = "\u{E73E}";
 
 /// Vencord's icons, in a box of 24.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Svg { Cog, Info, Star(bool), Github, Website, Restart, Folder, Log, Raw, History, Next }
+pub enum Svg {
+    Cog,
+    Info,
+    Star(bool),
+    Github,
+    Website,
+    Restart,
+    Folder,
+    Log,
+    Raw,
+    History,
+    Next,
+}
 const COG_PATH: &str = "M10.56 1.1c-.46.05-.7.53-.64.98.18 1.16-.19 2.2-.98 2.53-.8.33-1.79-.15-2.49-1.1-.27-.36-.78-.52-1.14-.24-.77.59-1.45 1.27-2.04 2.04-.28.36-.12.87.24 1.14.96.7 1.43 1.7 1.1 2.49-.33.8-1.37 1.16-2.53.98-.45-.07-.93.18-.99.64a11.1 11.1 0 0 0 0 2.88c.06.46.54.7.99.64 1.16-.18 2.2.19 2.53.98.33.8-.14 1.79-1.1 2.49-.36.27-.52.78-.24 1.14.59.77 1.27 1.45 2.04 2.04.36.28.87.12 1.14-.24.7-.95 1.7-1.43 2.49-1.1.8.33 1.16 1.37.98 2.53-.07.45.18.93.64.99a11.1 11.1 0 0 0 2.88 0c.46-.06.7-.54.64-.99-.18-1.16.19-2.2.98-2.53.8-.33 1.79.14 2.49 1.1.27.36.78.52 1.14.24.77-.59 1.45-1.27 2.04-2.04.28-.36.12-.87-.24-1.14-.96-.7-1.43-1.7-1.1-2.49.33-.8 1.37-1.16 2.53-.98.45.07.93-.18.99-.64a11.1 11.1 0 0 0 0-2.88c-.06-.46-.54-.7-.99-.64-1.16.18-2.2-.19-2.53-.98-.33-.8.14-1.79 1.1-2.49.36-.27.52-.78.24-1.14a11.07 11.07 0 0 0-2.04-2.04c-.36-.28-.87-.12-1.14.24-.7.96-1.7 1.43-2.49 1.1-.8-.33-1.16-1.37-.98-2.53.07-.45-.18-.93-.64-.99a11.1 11.1 0 0 0-2.88 0ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z";
 const NEXT_PATH: &str = "M9.3 5.3a1 1 0 0 0 0 1.4l5.29 5.3-5.3 5.3a1 1 0 1 0 1.42 1.4l6-6a1 1 0 0 0 0-1.4l-6-6a1 1 0 0 0-1.42 0Z";
 const RAW_PATH: &str = "M12.9297 3.25007C12.7343 3.05261 12.4154 3.05226 12.2196 3.24928L11.5746 3.89824C11.3811 4.09297 11.3808 4.40733 11.5739 4.60245L16.5685 9.64824C16.7614 9.84309 16.7614 10.1569 16.5685 10.3517L11.5739 15.3975C11.3808 15.5927 11.3811 15.907 11.5746 16.1017L12.2196 16.7507C12.4154 16.9477 12.7343 16.9474 12.9297 16.7499L19.2604 10.3517C19.4532 10.1568 19.4532 9.84314 19.2604 9.64832L12.9297 3.25007Z M8.42616 4.60245C8.6193 4.40733 8.61898 4.09297 8.42545 3.89824L7.78047 3.24928C7.58466 3.05226 7.26578 3.05261 7.07041 3.25007L0.739669 9.64832C0.5469 9.84314 0.546901 10.1568 0.739669 10.3517L7.07041 16.7499C7.26578 16.9474 7.58465 16.9477 7.78047 16.7507L8.42545 16.1017C8.61898 15.907 8.6193 15.5927 8.42616 15.3975L3.43155 10.3517C3.23869 10.1569 3.23869 9.84309 3.43155 9.64824L8.42616 4.60245Z";
@@ -34,158 +59,394 @@ const RESTART_PATH: &str = "M4 12a8 8 0 0 1 14.93-4H15a1 1 0 1 0 0 2h6a1 1 0 0 0
 const FOLDER_PATH: &str = "M2 5a3 3 0 0 1 3-3h3.93a2 2 0 0 1 1.66.9L12 5h7a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V5Z";
 const LOG_PATH: &str = "M3.11 8H6v10.82c0 .86.37 1.68 1 2.27.46.43 1.02.71 1.63.84A1 1 0 0 0 9 22h10a4 4 0 0 0 4-4v-1a2 2 0 0 0-2-2h-1V5a3 3 0 0 0-3-3H4.67c-.87 0-1.7.32-2.34.9-.63.6-1 1.42-1 2.28 0 .71.3 1.35.52 1.75a5.35 5.35 0 0 0 .48.7l.01.01h.01L3.11 7l-.76.65a1 1 0 0 0 .76.35Zm1.56-4c-.38 0-.72.14-.97.37-.24.23-.37.52-.37.81a1.69 1.69 0 0 0 .3.82H6v-.83c0-.29-.13-.58-.37-.8C5.4 4.14 5.04 4 4.67 4Zm5 13a3.58 3.58 0 0 1 0 3H19a2 2 0 0 0 2-2v-1H9.66ZM3.86 6.35ZM11 8a1 1 0 1 0 0 2h5a1 1 0 1 0 0-2h-5Zm-1 5a1 1 0 0 1 1-1h5a1 1 0 1 1 0 2h-5a1 1 0 0 1-1-1Z";
 impl Svg {
-    fn path(self) -> &'static str { match self { Svg::Cog => COG_PATH, Svg::Info => INFO_PATH, Svg::Star(true) => STAR_PATH, Svg::Star(false) => LINE_STAR_PATH, Svg::Github => GITHUB_PATH, Svg::Website => WEBSITE_PATH, Svg::Restart => RESTART_PATH, Svg::Folder => FOLDER_PATH, Svg::Log => LOG_PATH, Svg::Raw => RAW_PATH, Svg::History => crate::shapes::HISTORY.4, Svg::Next => NEXT_PATH } }
+    fn path(self) -> &'static str {
+        match self {
+            Svg::Cog => COG_PATH,
+            Svg::Info => INFO_PATH,
+            Svg::Star(true) => STAR_PATH,
+            Svg::Star(false) => LINE_STAR_PATH,
+            Svg::Github => GITHUB_PATH,
+            Svg::Website => WEBSITE_PATH,
+            Svg::Restart => RESTART_PATH,
+            Svg::Folder => FOLDER_PATH,
+            Svg::Log => LOG_PATH,
+            Svg::Raw => RAW_PATH,
+            Svg::History => crate::shapes::HISTORY.4,
+            Svg::Next => NEXT_PATH,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Act {
-    Plugin(&'static str), Option(&'static str), Restart, OpenFile, OpenFolder, Source, Export, Import, CopyReport, Retry,
+    Plugin(&'static str),
+    Option(&'static str),
+    Restart,
+    OpenFile,
+    OpenFolder,
+    Source,
+    Export,
+    Import,
+    CopyReport,
+    Retry,
     /// Opens a plugin's dialog; closes it.
-    Details(&'static str), Close,
+    Details(&'static str),
+    Close,
     /// Opens a dropdown; picks entry n of the open one.
-    Choose(&'static str), FilterMenu, Pick(usize),
-    TagMenu, Edit(Key), Website(&'static str), Favorite(&'static str), /// A plugin that can't be turned off.
-    Required(&'static str), Slide(&'static str),
+    Choose(&'static str),
+    FilterMenu,
+    Pick(usize),
+    TagMenu,
+    Edit(Key),
+    Website(&'static str),
+    Favorite(&'static str),
+    /// A plugin that can't be turned off.
+    Required(&'static str),
+    Slide(&'static str),
     /// TextReplace: a new rule, of the kind with regular expressions or not; delete; open or close, or drag.
-    AddRule(bool), DropRule(usize), Rule(usize),
+    AddRule(bool),
+    DropRule(usize),
+    Rule(usize),
     /// In cutecord's menus and dialogs: a menu entry; button n.
-    Tool(crate::tools::Do), Press(usize), /// Shows a spoiler.
-    Reveal(usize), /// Says when a hidden channel was made.
+    Tool(crate::tools::Do),
+    Press(usize),
+    /// Shows a spoiler.
+    Reveal(usize),
+    /// Says when a hidden channel was made.
     When,
     /// Tab n of a dialog; one of its pictures, larger.
-    Tab(usize), View(usize),
+    Tab(usize),
+    View(usize),
     /// Somebody's profile; what else an author of a plugin made, and Vencord's sources.
-    Profile(u64), Author(&'static str), Vencord, /// The site and the GitHub account of the author whose window is open.
-    Site, Github,
+    Profile(u64),
+    Author(&'static str),
+    Vencord,
+    /// The site and the GitHub account of the author whose window is open.
+    Site,
+    Github,
 }
 /// A text field.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Key { /// What a message says, over several lines.
-    Message, Search, Option(&'static str), Rule(usize, u8), /// TextReplace: what to try the rules on, and the search for one.
-    Try, Find(bool) }
+pub enum Key {
+    /// What a message says, over several lines.
+    Message,
+    Search,
+    Option(&'static str),
+    Rule(usize, u8),
+    /// TextReplace: what to try the rules on, and the search for one.
+    Try,
+    Find(bool),
+}
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Ink { Text, Muted, Link, /// Only there while it's pointed at.
-    Hovered, /// Discord's red, for what can't be undone.
-    Danger }
+pub enum Ink {
+    Text,
+    Muted,
+    Link,
+    /// Only there while it's pointed at.
+    Hovered,
+    /// Discord's red, for what can't be undone.
+    Danger,
+}
 #[derive(Clone, Copy, PartialEq)]
-pub enum Shape { Text(Ink), Card, /// A card that's pointed at.
-    Raised, Warning, Chip, Line, Switch(bool), Button(bool), Icon, Field(Key), Code,
+pub enum Shape {
+    Text(Ink),
+    Card,
+    /// A card that's pointed at.
+    Raised,
+    Warning,
+    Chip,
+    Line,
+    Switch(bool),
+    Button(bool),
+    Icon,
+    Field(Key),
+    Code,
     /// A red and a yellow button; a pill with an icon; the badge of new plugins; an icon, and one on a round background.
-    Danger, Idle, Pill(Svg), New, Svg(Svg), Round(Svg),
+    Danger,
+    Idle,
+    Pill(Svg),
+    New,
+    Svg(Svg),
+    Round(Svg),
     /// Something to slide along `n` steps, at step `.1`. / Where a dragged rule goes.
-    Slider(usize, usize), Drop,
+    Slider(usize, usize),
+    Drop,
     /// Picture n, with rounded corners.
-    Image(usize, f32), Select, Entry(bool),
+    Image(usize, f32),
+    Select,
+    Entry(bool),
     /// A server without an icon: what its name starts with.
     Acronym,
     /// The line under an open tab; something to click without a look of its own.
-    Mark, Hit, /// A link's underline while it's pointed at. / A quote's line.
-    Under, Quote, Blank, /// The same, for a row that's lighter when it's pointed at.
-    Lit, /// The lock on a hidden channel's page. / A round picture's stand-in with the first letter of a name. / A tag with fully round ends.
-    Lock, Initial, Tag, /// What's behind an author's name.
+    Mark,
+    Hit,
+    /// A link's underline while it's pointed at. / A quote's line.
+    Under,
+    Quote,
+    Blank,
+    /// The same, for a row that's lighter when it's pointed at.
+    Lit,
+    /// The lock on a hidden channel's page. / A round picture's stand-in with the first letter of a name. / A tag with fully round ends.
+    Lock,
+    Initial,
+    Tag,
+    /// What's behind an author's name.
     Plate,
     /// A dot, and text, each in its colour.
-    Dot([f32; 3]), /// Somebody who's only there on their phone.
-    Phone([f32; 3]), Tint([f32; 3]) }
-pub struct Item { pub shape: Shape, pub act: Option<Act>, pub layout: Option<IDWriteTextLayout>, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub dim: bool, /// How parts of its text look.
-    pub marks: Vec<(usize, usize, Tint)> }
+    Dot([f32; 3]),
+    /// Somebody who's only there on their phone.
+    Phone([f32; 3]),
+    Tint([f32; 3]),
+}
+pub struct Item {
+    pub shape: Shape,
+    pub act: Option<Act>,
+    pub layout: Option<IDWriteTextLayout>,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub dim: bool,
+    /// How parts of its text look.
+    pub marks: Vec<(usize, usize, Tint)>,
+}
 #[derive(Clone, Copy, PartialEq)]
-pub enum Tint { Link, Mention(Option<[f32; 3]>), Code, Time, /// A spoiler that was opened, and one that wasn't.
-    Seen, Unseen, /// The place of a picture.
-    Empty }
-impl Item { pub fn has(&self, x: f32, y: f32) -> bool { x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h } }
+pub enum Tint {
+    Link,
+    Mention(Option<[f32; 3]>),
+    Code,
+    Time,
+    /// A spoiler that was opened, and one that wasn't.
+    Seen,
+    Unseen,
+    /// The place of a picture.
+    Empty,
+}
+impl Item {
+    pub fn has(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
 
 /// Things that scroll together: the page, or the dialog on top of it.
 #[derive(Default)]
-pub struct Layer { pub items: Vec<Item>, pub height: f32, pub scroll: f32, pub x: f32, pub y: f32, pub w: f32, pub view: f32 }
+pub struct Layer {
+    pub items: Vec<Item>,
+    pub height: f32,
+    pub scroll: f32,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub view: f32,
+}
 impl Layer {
-    pub fn end(&self) -> f32 { (self.height - self.view).max(0.) }
-    pub fn thumb(&self) -> Option<(f32, f32)> { (self.height > self.view + 1.).then(|| { let h = (self.view * self.view / self.height).max(40.); (self.y + 4. + self.scroll / self.end() * (self.view - 8. - h), h) }) }
+    pub fn end(&self) -> f32 {
+        (self.height - self.view).max(0.)
+    }
+    pub fn thumb(&self) -> Option<(f32, f32)> {
+        (self.height > self.view + 1.).then(|| {
+            let h = (self.view * self.view / self.height).max(40.);
+            (self.y + 4. + self.scroll / self.end() * (self.view - 8. - h), h)
+        })
+    }
 }
 
 /// The text being edited, in UTF-16 like Windows counts it. `shift`: how far it's scrolled, down if it has lines.
-pub struct Edit { pub key: Key, pub text: Vec<u16>, pub at: usize, pub from: usize, pub shift: f32 }
+pub struct Edit {
+    pub key: Key,
+    pub text: Vec<u16>,
+    pub at: usize,
+    pub from: usize,
+    pub shift: f32,
+}
 impl Edit {
-    pub fn span(&self) -> (usize, usize) { (self.at.min(self.from), self.at.max(self.from)) }
-    pub fn put(&mut self, t: &[u16]) { let (a, b) = self.span(); self.text.splice(a..b, t.iter().copied()); (self.at, self.from) = (a + t.len(), a + t.len()) }
+    pub fn span(&self) -> (usize, usize) {
+        (self.at.min(self.from), self.at.max(self.from))
+    }
+    pub fn put(&mut self, t: &[u16]) {
+        let (a, b) = self.span();
+        self.text.splice(a..b, t.iter().copied());
+        (self.at, self.from) = (a + t.len(), a + t.len())
+    }
     /// The next place to the left or right, never inside an emoji.
     pub fn step(&self, right: bool) -> usize {
         let low = |i: usize| self.text.get(i).is_some_and(|c| (0xdc00..0xe000).contains(c));
-        if right { let n = (self.at + 1).min(self.text.len()); if low(n) { n + 1 } else { n } } else { let n = self.at.saturating_sub(1); if n > 0 && low(n) { n - 1 } else { n } }
+        if right {
+            let n = (self.at + 1).min(self.text.len());
+            if low(n) {
+                n + 1
+            } else {
+                n
+            }
+        } else {
+            let n = self.at.saturating_sub(1);
+            if n > 0 && low(n) {
+                n - 1
+            } else {
+                n
+            }
+        }
     }
-    pub fn go(&mut self, to: usize, shift: bool) { self.at = to; if !shift { self.from = to } }
-    pub fn text(&self) -> String { String::from_utf16_lossy(&self.text) }
+    pub fn go(&mut self, to: usize, shift: bool) {
+        self.at = to;
+        if !shift {
+            self.from = to
+        }
+    }
+    pub fn text(&self) -> String {
+        String::from_utf16_lossy(&self.text)
+    }
     /// A key everybody knows from text fields. Whether the text changed, or None if it's another key.
     pub fn key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> Option<bool> {
         match k {
-            VK_LEFT => { let t = if self.at != self.from && !shift { self.span().0 } else { self.step(false) }; self.go(t, shift) }
-            VK_RIGHT => { let t = if self.at != self.from && !shift { self.span().1 } else { self.step(true) }; self.go(t, shift) }
+            VK_LEFT => {
+                let t = if self.at != self.from && !shift { self.span().0 } else { self.step(false) };
+                self.go(t, shift)
+            }
+            VK_RIGHT => {
+                let t = if self.at != self.from && !shift { self.span().1 } else { self.step(true) };
+                self.go(t, shift)
+            }
             VK_HOME => self.go(0, shift),
             VK_END => self.go(self.text.len(), shift),
-            VK_BACK | VK_DELETE => { if self.at == self.from { self.from = self.step(k == VK_DELETE) } self.put(&[]); return Some(true) }
+            VK_BACK | VK_DELETE => {
+                if self.at == self.from {
+                    self.from = self.step(k == VK_DELETE)
+                }
+                self.put(&[]);
+                return Some(true);
+            }
             VK_A if ctrl => (self.from, self.at) = (0, self.text.len()),
-            VK_C | VK_X if ctrl => { let (a, b) = self.span(); if a != b { crate::win::copy(&String::from_utf16_lossy(&self.text[a..b])); if k == VK_X { self.put(&[]); return Some(true) } } }
-            VK_V if ctrl => if let Some(t) = crate::win::paste() { self.put(&wide(&if self.key == Key::Message { t.replace("\r\n", "\n") } else { t.replace(['\r', '\n'], " ") })); return Some(true) },
+            VK_C | VK_X if ctrl => {
+                let (a, b) = self.span();
+                if a != b {
+                    crate::win::copy(&String::from_utf16_lossy(&self.text[a..b]));
+                    if k == VK_X {
+                        self.put(&[]);
+                        return Some(true);
+                    }
+                }
+            }
+            VK_V if ctrl => {
+                if let Some(t) = crate::win::paste() {
+                    self.put(&wide(&if self.key == Key::Message { t.replace("\r\n", "\n") } else { t.replace(['\r', '\n'], " ") }));
+                    return Some(true);
+                }
+            }
             _ => return None,
         }
         Some(false)
     }
 }
 
-pub fn col(c: [f32; 3], a: f32) -> D2D1_COLOR_F { D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a } }
-pub fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F { D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h } }
-pub fn round(x: f32, y: f32, w: f32, h: f32, r: f32) -> D2D1_ROUNDED_RECT { D2D1_ROUNDED_RECT { rect: rect(x, y, w, h), radiusX: r, radiusY: r } }
-pub fn wide(t: &str) -> Vec<u16> { t.encode_utf16().collect() }
+pub fn col(c: [f32; 3], a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a }
+}
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
+}
+pub fn round(x: f32, y: f32, w: f32, h: f32, r: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT { rect: rect(x, y, w, h), radiusX: r, radiusY: r }
+}
+pub fn wide(t: &str) -> Vec<u16> {
+    t.encode_utf16().collect()
+}
 
 /// Discord's font, straight from the installed client. Without it, Windows' own is used.
 fn fonts(dw: &IDWriteFactory, files: &[Vec<u8>]) -> Result<IDWriteFontCollection> {
     unsafe {
-        if files.is_empty() { return Err(E_FAIL.into()) }
+        if files.is_empty() {
+            return Err(E_FAIL.into());
+        }
         let f: IDWriteFactory5 = dw.cast()?;
         let loader = f.CreateInMemoryFontFileLoader()?;
         f.RegisterFontFileLoader(&loader)?;
         let set = f.CreateFontSetBuilder()?;
         // The factory outlives this page, and the loader copies the data.
-        for b in files { set.AddFontFile(&loader.CreateInMemoryFontFileReference(&f, b.as_ptr() as _, b.len() as u32, None)?)?; }
+        for b in files {
+            set.AddFontFile(&loader.CreateInMemoryFontFileReference(&f, b.as_ptr() as _, b.len() as u32, None)?)?;
+        }
         Ok(f.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()?)
     }
 }
 
 /// On the knob of a switch, in a box of 20.
-const TICK: [&str; 2] = ["M7.89561 14.8538L6.30462 13.2629L14.3099 5.25755L15.9009 6.84854L7.89561 14.8538Z", "M4.08643 11.0903L5.67742 9.49929L9.4485 13.2704L7.85751 14.8614L4.08643 11.0903Z"];
-const CROSS: [&str; 2] = ["M5.13231 6.72963L6.7233 5.13864L14.855 13.2704L13.264 14.8614L5.13231 6.72963Z", "M13.2704 5.13864L14.8614 6.72963L6.72963 14.8614L5.13864 13.2704L13.2704 5.13864Z"];
-
+const TICK: [&str; 2] = [
+    "M7.89561 14.8538L6.30462 13.2629L14.3099 5.25755L15.9009 6.84854L7.89561 14.8538Z",
+    "M4.08643 11.0903L5.67742 9.49929L9.4485 13.2704L7.85751 14.8614L4.08643 11.0903Z",
+];
+const CROSS: [&str; 2] = [
+    "M5.13231 6.72963L6.7233 5.13864L14.855 13.2704L13.264 14.8614L5.13231 6.72963Z",
+    "M13.2704 5.13864L14.8614 6.72963L6.72963 14.8614L5.13864 13.2704L13.2704 5.13864Z",
+];
 
 /// An SVG path's commands, one for every set of numbers they take.
 fn commands(path: &str) -> Vec<(char, Vec<f32>)> {
     let (mut out, mut c, b, mut i) = (vec![], 'M', path.as_bytes(), 0);
     let mut n: Vec<f32> = vec![];
     while i < b.len() {
-        if b[i].is_ascii_alphabetic() { c = b[i] as char; i += 1; n.clear(); if matches!(c, 'Z' | 'z') { out.push((c, vec![])) } continue }
-        if !matches!(b[i], b'0'..=b'9' | b'.' | b'-') { i += 1; continue }
+        if b[i].is_ascii_alphabetic() {
+            c = b[i] as char;
+            i += 1;
+            n.clear();
+            if matches!(c, 'Z' | 'z') {
+                out.push((c, vec![]))
+            }
+            continue;
+        }
+        if !matches!(b[i], b'0'..=b'9' | b'.' | b'-') {
+            i += 1;
+            continue;
+        }
         let from = i;
         // An arc's fourth and fifth number are single digits, often without anything between them.
-        if matches!(c, 'A' | 'a') && matches!(n.len(), 3 | 4) { i += 1 } else {
+        if matches!(c, 'A' | 'a') && matches!(n.len(), 3 | 4) {
+            i += 1
+        } else {
             let mut dot = b[i] == b'.';
             i += 1;
-            while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.' && !dot) { dot |= b[i] == b'.'; i += 1 }
+            while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.' && !dot) {
+                dot |= b[i] == b'.';
+                i += 1
+            }
         }
         n.push(path[from..i].parse().unwrap_or(0.));
-        let takes = match c.to_ascii_uppercase() { 'H' | 'V' => 1, 'C' => 6, 'S' => 4, 'A' => 7, _ => 2 };
-        if n.len() == takes { out.push((c, std::mem::take(&mut n))); c = match c { 'M' => 'L', 'm' => 'l', c => c } }
+        let takes = match c.to_ascii_uppercase() {
+            'H' | 'V' => 1,
+            'C' => 6,
+            'S' => 4,
+            'A' => 7,
+            _ => 2,
+        };
+        if n.len() == takes {
+            out.push((c, std::mem::take(&mut n)));
+            c = match c {
+                'M' => 'L',
+                'm' => 'l',
+                c => c,
+            }
+        }
     }
     out
 }
 
 /// A decoded picture: size, and premultiplied BGRA.
 #[derive(Clone)]
-pub struct Picture { pub w: u32, pub h: u32, pub px: Vec<u8> }
+pub struct Picture {
+    pub w: u32,
+    pub h: u32,
+    pub px: Vec<u8>,
+}
 impl Picture {
     #[cfg(test)]
-    pub fn blank() -> Self { Self { w: 1, h: 1, px: vec![255; 4] } }
+    pub fn blank() -> Self {
+        Self { w: 1, h: 1, px: vec![255; 4] }
+    }
     /// Any format Windows knows, scaled down to at most `max` pixels a side. Of an animation, the first frame.
-    pub fn decode(data: &[u8], max: u32) -> Result<Self> { Self::frame(data, 0, max) }
+    pub fn decode(data: &[u8], max: u32) -> Result<Self> {
+        Self::frame(data, 0, max)
+    }
     pub fn frame(data: &[u8], n: u32, max: u32) -> Result<Self> {
         unsafe {
             let wic = imaging()?;
@@ -194,14 +455,18 @@ impl Picture {
             let f = wic.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(n)?;
             let (mut w, mut h) = (0, 0);
             f.GetSize(&mut w, &mut h)?;
-            if w == 0 || h == 0 { return Err(E_FAIL.into()) }
+            if w == 0 || h == 0 {
+                return Err(E_FAIL.into());
+            }
             let k = (max as f32 / w.max(h) as f32).min(1.);
             Self::sized(&wic, &f, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1))
         }
     }
     /// The same picture in another size.
     pub fn scaled(&self, w: u32, h: u32) -> Result<Self> {
-        if (w, h) == (self.w, self.h) { return Ok(self.clone()) }
+        if (w, h) == (self.w, self.h) {
+            return Ok(self.clone());
+        }
         unsafe {
             let wic = imaging()?;
             let b = wic.CreateBitmapFromMemory(self.w, self.h, &GUID_WICPixelFormat32bppPBGRA, self.w * 4, &self.px)?;
@@ -218,23 +483,48 @@ impl Picture {
         Ok(Self { w, h, px })
     }
 }
-unsafe fn imaging() -> Result<IWICImagingFactory> { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+unsafe fn imaging() -> Result<IWICImagingFactory> {
+    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+}
 
 /// What it takes to draw, for one window.
-pub struct Draw { pub d2: ID2D1Factory, dw: IDWriteFactory, fonts: Option<IDWriteFontCollection>, pub scale: f32, pub bg: [f32; 3], shapes: RefCell<std::collections::HashMap<*const u8, ID2D1PathGeometry>>, pictures: RefCell<Vec<(Picture, Option<ID2D1Bitmap>)>> }
+pub struct Draw {
+    pub d2: ID2D1Factory,
+    dw: IDWriteFactory,
+    fonts: Option<IDWriteFontCollection>,
+    pub scale: f32,
+    pub bg: [f32; 3],
+    shapes: RefCell<std::collections::HashMap<*const u8, ID2D1PathGeometry>>,
+    pictures: RefCell<Vec<(Picture, Option<ID2D1Bitmap>)>>,
+}
 impl Draw {
     pub fn new(files: &[Vec<u8>]) -> Result<Self> {
         unsafe {
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED)?;
-            Ok(Self { fonts: fonts(&dw, files).ok(), dw, d2: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, scale: 1., bg: [0.125, 0.125, 0.141], shapes: Default::default(), pictures: Default::default() })
+            Ok(Self {
+                fonts: fonts(&dw, files).ok(),
+                dw,
+                d2: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+                scale: 1.,
+                bg: [0.125, 0.125, 0.141],
+                shapes: Default::default(),
+                pictures: Default::default(),
+            })
         }
     }
-    pub fn set_pictures(&self, p: Vec<Picture>) { *self.pictures.borrow_mut() = p.into_iter().map(|p| (p, None)).collect() }
+    pub fn set_pictures(&self, p: Vec<Picture>) {
+        *self.pictures.borrow_mut() = p.into_iter().map(|p| (p, None)).collect()
+    }
     fn bitmap(&self, rt: &ID2D1RenderTarget, n: usize) -> Option<ID2D1Bitmap> {
         let mut all = self.pictures.borrow_mut();
         let (p, b) = all.get_mut(n)?;
         if b.is_none() {
-            let props = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96., dpiY: 96. };
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.,
+                dpiY: 96.,
+            };
             *b = unsafe { rt.CreateBitmap(D2D_SIZE_U { width: p.w, height: p.h }, Some(p.px.as_ptr() as _), p.w * 4, &props) }.ok();
         }
         b.clone()
@@ -242,7 +532,15 @@ impl Draw {
     /// Raw text: every character as wide as the next, broken anywhere.
     pub fn code(&self, t: &str, w: f32) -> Result<(IDWriteTextLayout, f32)> {
         unsafe {
-            let f = self.dw.CreateTextFormat(w!("Consolas"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14., w!("en-us"))?;
+            let f = self.dw.CreateTextFormat(
+                w!("Consolas"),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                14.,
+                w!("en-us"),
+            )?;
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
             f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 18., 14.)?;
             let l = self.dw.CreateTextLayout(&wide(t), &f, w, 1e6)?;
@@ -255,11 +553,32 @@ impl Draw {
     /// `lines` 0 wraps freely, 1 never wraps; more than that ends in an ellipsis.
     pub fn text(&self, t: &str, size: f32, weight: i32, w: f32, lines: u32) -> Result<(IDWriteTextLayout, f32, f32)> {
         unsafe {
-            let (family, fonts) = if size < 0. { (w!("Segoe Fluent Icons"), None) } else if self.fonts.is_some() { (w!("gg sans"), self.fonts.as_ref()) } else { (w!("Segoe UI Variable Text"), None) };
-            let f = self.dw.CreateTextFormat(family, fonts, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size.abs(), w!("en-us"))?;
-            if lines == 1 { f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?; }
+            let (family, fonts) = if size < 0. {
+                (w!("Segoe Fluent Icons"), None)
+            } else if self.fonts.is_some() {
+                (w!("gg sans"), self.fonts.as_ref())
+            } else {
+                (w!("Segoe UI Variable Text"), None)
+            };
+            let f = self.dw.CreateTextFormat(
+                family,
+                fonts,
+                DWRITE_FONT_WEIGHT(weight),
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size.abs(),
+                w!("en-us"),
+            )?;
+            if lines == 1 {
+                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            }
             f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, size.abs() * 1.29, size.abs() * 1.01)?;
-            if lines > 0 { f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &self.dw.CreateEllipsisTrimmingSign(&f)?)?; }
+            if lines > 0 {
+                f.SetTrimming(
+                    &DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() },
+                    &self.dw.CreateEllipsisTrimmingSign(&f)?,
+                )?;
+            }
             let l = self.dw.CreateTextLayout(&wide(t), &f, w.max(10.), if lines == 0 { 10_000. } else { size.abs() * 1.3 * lines as f32 })?;
             let mut m = DWRITE_TEXT_METRICS::default();
             l.GetMetrics(&mut m)?;
@@ -276,12 +595,24 @@ impl Draw {
             l.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, line * 0.5 + size * 0.36)?;
             for m in &p.marks {
                 let r = DWRITE_TEXT_RANGE { startPosition: m.from as u32, length: (m.to - m.from) as u32 };
-                if m.style & BOLD != 0 { l.SetFontWeight(DWRITE_FONT_WEIGHT(700), r)? }
-                if m.style & ITALIC != 0 { l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, r)? }
-                if m.style & UNDER != 0 { l.SetUnderline(true, r)? }
-                if m.style & STRIKE != 0 { l.SetStrikethrough(true, r)? }
+                if m.style & BOLD != 0 {
+                    l.SetFontWeight(DWRITE_FONT_WEIGHT(700), r)?
+                }
+                if m.style & ITALIC != 0 {
+                    l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, r)?
+                }
+                if m.style & UNDER != 0 {
+                    l.SetUnderline(true, r)?
+                }
+                if m.style & STRIKE != 0 {
+                    l.SetStrikethrough(true, r)?
+                }
                 match m.paint {
-                    Paint::Code => { l.SetFontCollection(None, r)?; l.SetFontFamilyName(w!("Consolas"), r)?; l.SetFontSize(size * 0.85, r)? }
+                    Paint::Code => {
+                        l.SetFontCollection(None, r)?;
+                        l.SetFontFamilyName(w!("Consolas"), r)?;
+                        l.SetFontSize(size * 0.85, r)?
+                    }
                     Paint::Mention(_) => l.SetFontWeight(DWRITE_FONT_WEIGHT(if m.style & BOLD != 0 { 700 } else { 500 }), r)?,
                     // An em space as wide as Discord's emojis.
                     Paint::Emoji(_) => l.SetFontSize(size * 1.375, r)?,
@@ -321,22 +652,59 @@ impl Draw {
                 let p = |i: usize| if rel { [from[0] + n[i], from[1] + n[i + 1]] } else { [n[i], n[i + 1]] };
                 let v = |p: [f32; 2]| Vector2 { X: p[0], Y: p[1] };
                 let last = bend.take();
-                if !open && !matches!(c, 'M' | 'm' | 'Z' | 'z') { s.BeginFigure(v(at), D2D1_FIGURE_BEGIN_FILLED); open = true }
+                if !open && !matches!(c, 'M' | 'm' | 'Z' | 'z') {
+                    s.BeginFigure(v(at), D2D1_FIGURE_BEGIN_FILLED);
+                    open = true
+                }
                 match c.to_ascii_uppercase() {
-                    'M' => { if open { s.EndFigure(D2D1_FIGURE_END_CLOSED) } at = p(0); start = at; s.BeginFigure(v(at), D2D1_FIGURE_BEGIN_FILLED); open = true }
-                    'L' => { at = p(0); s.AddLine(v(at)) }
-                    'H' => { at[0] = n[0] + if rel { at[0] } else { 0. }; s.AddLine(v(at)) }
-                    'V' => { at[1] = n[0] + if rel { at[1] } else { 0. }; s.AddLine(v(at)) }
+                    'M' => {
+                        if open {
+                            s.EndFigure(D2D1_FIGURE_END_CLOSED)
+                        }
+                        at = p(0);
+                        start = at;
+                        s.BeginFigure(v(at), D2D1_FIGURE_BEGIN_FILLED);
+                        open = true
+                    }
+                    'L' => {
+                        at = p(0);
+                        s.AddLine(v(at))
+                    }
+                    'H' => {
+                        at[0] = n[0] + if rel { at[0] } else { 0. };
+                        s.AddLine(v(at))
+                    }
+                    'V' => {
+                        at[1] = n[0] + if rel { at[1] } else { 0. };
+                        s.AddLine(v(at))
+                    }
                     'C' | 'S' => {
-                        let (a, b, end) = if n.len() == 6 { (p(0), p(2), p(4)) } else { (last.map_or(at, |l: [f32; 2]| [2. * at[0] - l[0], 2. * at[1] - l[1]]), p(0), p(2)) };
+                        let (a, b, end) =
+                            if n.len() == 6 { (p(0), p(2), p(4)) } else { (last.map_or(at, |l: [f32; 2]| [2. * at[0] - l[0], 2. * at[1] - l[1]]), p(0), p(2)) };
                         s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v(a), point2: v(b), point3: v(end) });
                         (at, bend) = (end, Some(b));
                     }
-                    'A' => { at = p(5); s.AddArc(&D2D1_ARC_SEGMENT { point: v(at), size: D2D_SIZE_F { width: n[0], height: n[1] }, rotationAngle: n[2], sweepDirection: if n[4] > 0. { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE }, arcSize: if n[3] > 0. { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL } }) }
-                    _ => { if std::mem::take(&mut open) { s.EndFigure(D2D1_FIGURE_END_CLOSED) } at = start }
+                    'A' => {
+                        at = p(5);
+                        s.AddArc(&D2D1_ARC_SEGMENT {
+                            point: v(at),
+                            size: D2D_SIZE_F { width: n[0], height: n[1] },
+                            rotationAngle: n[2],
+                            sweepDirection: if n[4] > 0. { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
+                            arcSize: if n[3] > 0. { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                        })
+                    }
+                    _ => {
+                        if std::mem::take(&mut open) {
+                            s.EndFigure(D2D1_FIGURE_END_CLOSED)
+                        }
+                        at = start
+                    }
                 }
             }
-            if open { s.EndFigure(if path.ends_with(['Z', 'z']) { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN }) }
+            if open {
+                s.EndFigure(if path.ends_with(['Z', 'z']) { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN })
+            }
             s.Close()?;
             Ok(g)
         }
@@ -344,7 +712,14 @@ impl Draw {
     /// Fills an SVG path that's meant for a box of `of`, starting at `from`, into a box of `w`.
     fn svg(&self, rt: &ID2D1RenderTarget, path: &'static str, (from, of): (f32, f32), x: f32, y: f32, w: f32, b: &ID2D1SolidColorBrush) -> Result<()> {
         let kept = self.shapes.borrow().get(&path.as_ptr()).cloned();
-        let g = match kept { Some(g) => g, None => { let g = self.outline(path)?; self.shapes.borrow_mut().insert(path.as_ptr(), g.clone()); g } };
+        let g = match kept {
+            Some(g) => g,
+            None => {
+                let g = self.outline(path)?;
+                self.shapes.borrow_mut().insert(path.as_ptr(), g.clone());
+                g
+            }
+        };
         let (mut old, k) = (Matrix3x2::default(), w / of);
         unsafe {
             rt.GetTransform(&mut old);
@@ -354,14 +729,39 @@ impl Draw {
         }
         Ok(())
     }
-    fn glyph(&self, rt: &ID2D1RenderTarget, i: Svg, x: f32, y: f32, w: f32, b: &ID2D1SolidColorBrush) -> Result<()> { self.svg(rt, i.path(), match i { Svg::Github => (-3., 30.), Svg::Raw => (0., 20.), _ => (0., 24.) }, x, y, w, b) }
+    fn glyph(&self, rt: &ID2D1RenderTarget, i: Svg, x: f32, y: f32, w: f32, b: &ID2D1SolidColorBrush) -> Result<()> {
+        self.svg(
+            rt,
+            i.path(),
+            match i {
+                Svg::Github => (-3., 30.),
+                Svg::Raw => (0., 20.),
+                _ => (0., 24.),
+            },
+            x,
+            y,
+            w,
+            b,
+        )
+    }
 
     /// The lines of a message being edited.
-    pub fn lines(&self, e: &Edit, w: f32) -> Result<(IDWriteTextLayout, f32)> { let (t, _, h) = self.text(&e.text(), 16., 400, w, 0)?; Ok((t, h)) }
+    pub fn lines(&self, e: &Edit, w: f32) -> Result<(IDWriteTextLayout, f32)> {
+        let (t, _, h) = self.text(&e.text(), 16., 400, w, 0)?;
+        Ok((t, h))
+    }
 
-    pub fn light(&self) -> bool { self.bg.iter().sum::<f32>() > 1.5 }
+    pub fn light(&self) -> bool {
+        self.bg.iter().sum::<f32>() > 1.5
+    }
     /// The background of something that lies on top: a little lighter than the page.
-    pub fn raised(&self, by: f32) -> [f32; 3] { if self.light() { [1.; 3] } else { self.bg.map(|c| c + by) } }
+    pub fn raised(&self, by: f32) -> [f32; 3] {
+        if self.light() {
+            [1.; 3]
+        } else {
+            self.bg.map(|c| c + by)
+        }
+    }
     pub fn panel(&self, rt: &ID2D1RenderTarget, l: &Layer, by: f32) -> Result<()> {
         let ink = if self.light() { [0.; 3] } else { [1.; 3] };
         let r = round(l.x + 0.5, l.y + 0.5, l.w - 1., l.view - 1., 8.);
@@ -380,68 +780,133 @@ impl Draw {
             rt.PushAxisAlignedClip(&rect(l.x, l.y, l.w, l.view), D2D1_ANTIALIAS_MODE_ALIASED);
             for i in &l.items {
                 let (x, y) = (l.x + i.x, l.y + i.y - l.scroll);
-                if y + i.h < l.y || y > l.y + l.view { continue }
+                if y + i.h < l.y || y > l.y + l.view {
+                    continue;
+                }
                 let on = i.act.is_some() && i.act == hover;
                 let fade = if i.dim { 0.6 } else { 1. };
-                let put = |t: &IDWriteTextLayout, x: f32, y: f32, b: &ID2D1SolidColorBrush| rt.DrawTextLayout(Vector2 { X: x, Y: y }, t, b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                let put = |t: &IDWriteTextLayout, x: f32, y: f32, b: &ID2D1SolidColorBrush| {
+                    rt.DrawTextLayout(Vector2 { X: x, Y: y }, t, b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT)
+                };
                 // What's pointed at is a pixel higher and throws Discord's `elevation-high`.
                 let shadow = |x: f32, y: f32, w: f32, h: f32| -> Result<()> {
                     let b = brush([0.; 3], 0.24 / 12.)?;
-                    for n in 0..12 { let by = 11. - 2. * n as f32; rt.FillRoundedRectangle(&round(x - by, y + 12. - by, w + 2. * by, h + 2. * by, (8. + by).max(1.)), &b) }
+                    for n in 0..12 {
+                        let by = 11. - 2. * n as f32;
+                        rt.FillRoundedRectangle(&round(x - by, y + 12. - by, w + 2. * by, h + 2. * by, (8. + by).max(1.)), &b)
+                    }
                     Ok(())
                 };
-                let size = |t: &IDWriteTextLayout| { let mut m = DWRITE_TEXT_METRICS::default(); let _ = t.GetMetrics(&mut m); (m.width, m.height) };
+                let size = |t: &IDWriteTextLayout| {
+                    let mut m = DWRITE_TEXT_METRICS::default();
+                    let _ = t.GetMetrics(&mut m);
+                    (m.width, m.height)
+                };
                 match i.shape {
                     Shape::Line => rt.FillRectangle(&rect(x, y, i.w, 1.), &brush(ink, 0.10)?),
-                    Shape::Text(k) => if let Some(t) = &i.layout {
-                        for &(a, b, m) in &i.marks {
-                            let (back, by, front) = match m {
-                                Tint::Link => (ink, 0., brush(link, fade)?),
-                                Tint::Mention(None) => (blurple, if light { 0.16 } else { 0.24 }, brush(if light { [0.314, 0.361, 0.863] } else { [0.788, 0.804, 0.984] }, 1.)?),
-                                Tint::Mention(Some(c)) => (c, 0.1, brush(c, 1.)?),
-                                Tint::Code => ([0.; 3], if light { 0.06 } else { 0.25 }, brush(ink, 1.)?),
-                                Tint::Time => (ink, 0.08, brush(ink, 1.)?),
-                                Tint::Seen => (ink, 0.1, brush(ink, 1.)?),
-                                Tint::Unseen => (ink, 0., brush(ink, 0.)?),
-                                Tint::Empty => (ink, 0., brush(ink, 0.)?),
-                            };
-                            if by > 0. { for r in ranges(t, a, b) { rt.FillRoundedRectangle(&round(x + r.left, y + r.top + 1., r.width, r.height - 2., 3.), &brush(back, by)?) } }
-                            let _ = t.SetDrawingEffect(&front, DWRITE_TEXT_RANGE { startPosition: a as u32, length: (b - a) as u32 });
+                    Shape::Text(k) => {
+                        if let Some(t) = &i.layout {
+                            for &(a, b, m) in &i.marks {
+                                let (back, by, front) = match m {
+                                    Tint::Link => (ink, 0., brush(link, fade)?),
+                                    Tint::Mention(None) => (
+                                        blurple,
+                                        if light { 0.16 } else { 0.24 },
+                                        brush(if light { [0.314, 0.361, 0.863] } else { [0.788, 0.804, 0.984] }, 1.)?,
+                                    ),
+                                    Tint::Mention(Some(c)) => (c, 0.1, brush(c, 1.)?),
+                                    Tint::Code => ([0.; 3], if light { 0.06 } else { 0.25 }, brush(ink, 1.)?),
+                                    Tint::Time => (ink, 0.08, brush(ink, 1.)?),
+                                    Tint::Seen => (ink, 0.1, brush(ink, 1.)?),
+                                    Tint::Unseen => (ink, 0., brush(ink, 0.)?),
+                                    Tint::Empty => (ink, 0., brush(ink, 0.)?),
+                                };
+                                if by > 0. {
+                                    for r in ranges(t, a, b) {
+                                        rt.FillRoundedRectangle(&round(x + r.left, y + r.top + 1., r.width, r.height - 2., 3.), &brush(back, by)?)
+                                    }
+                                }
+                                let _ = t.SetDrawingEffect(&front, DWRITE_TEXT_RANGE { startPosition: a as u32, length: (b - a) as u32 });
+                            }
+                            // Over the text, since emojis have colours of their own.
+                            let hidden = i.marks.iter().filter(|m| m.2 == Tint::Unseen).flat_map(|m| ranges(t, m.0, m.1));
+                            put(
+                                t,
+                                x,
+                                y,
+                                &match k {
+                                    Ink::Text => brush(ink, fade)?,
+                                    Ink::Muted => brush(ink, 0.7 * fade)?,
+                                    Ink::Hovered => brush(ink, if on { 0.7 } else { 0. })?,
+                                    Ink::Link => brush(link, fade)?,
+                                    Ink::Danger => brush([0.941, 0.278, 0.278], 1.)?,
+                                },
+                            );
+                            for r in hidden {
+                                rt.FillRoundedRectangle(
+                                    &round(x + r.left, y + r.top + 1., r.width, r.height - 2., 3.),
+                                    &brush([0, 1, 2].map(|n| ink[n] * 0.4 + self.bg[n] * 0.6), 1.)?,
+                                )
+                            }
                         }
-                        // Over the text, since emojis have colours of their own.
-                        let hidden = i.marks.iter().filter(|m| m.2 == Tint::Unseen).flat_map(|m| ranges(t, m.0, m.1));
-                        put(t, x, y, &match k { Ink::Text => brush(ink, fade)?, Ink::Muted => brush(ink, 0.7 * fade)?, Ink::Hovered => brush(ink, if on { 0.7 } else { 0. })?, Ink::Link => brush(link, fade)?, Ink::Danger => brush([0.941, 0.278, 0.278], 1.)? });
-                        for r in hidden { rt.FillRoundedRectangle(&round(x + r.left, y + r.top + 1., r.width, r.height - 2., 3.), &brush([0, 1, 2].map(|n| ink[n] * 0.4 + self.bg[n] * 0.6), 1.)?) }
-                    },
+                    }
                     Shape::Card | Shape::Warning | Shape::Raised => {
-                        if i.shape == Shape::Raised { shadow(x, y, i.w, i.h)? }
+                        if i.shape == Shape::Raised {
+                            shadow(x, y, i.w, i.h)?
+                        }
                         let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 8.);
-                        rt.FillRoundedRectangle(&r, &if i.shape == Shape::Warning { brush([0.94, 0.70, 0.2], 0.12)? } else { brush(self.raised(if on && matches!(i.act, Some(Act::Details(_))) { 0.05 } else { 0.022 }), 1.)? });
+                        rt.FillRoundedRectangle(
+                            &r,
+                            &if i.shape == Shape::Warning {
+                                brush([0.94, 0.70, 0.2], 0.12)?
+                            } else {
+                                brush(self.raised(if on && matches!(i.act, Some(Act::Details(_))) { 0.05 } else { 0.022 }), 1.)?
+                            },
+                        );
                         rt.DrawRoundedRectangle(&r, &if i.shape == Shape::Warning { brush([0.94, 0.70, 0.2], 0.55)? } else { brush(ink, 0.08)? }, 1., None);
                     }
                     Shape::Chip => {
                         rt.DrawRoundedRectangle(&round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., i.h / 2.), &brush(ink, 0.16)?, 1., None);
-                        if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, 0.85)?) }
+                        if let Some(t) = &i.layout {
+                            let (tw, th) = size(t);
+                            put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, 0.85)?)
+                        }
                     }
                     Shape::New => {
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush([0.929, 0.259, 0.271], 1.)?);
-                        if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush([1.; 3], 1.)?) }
+                        if let Some(t) = &i.layout {
+                            let (tw, th) = size(t);
+                            put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush([1.; 3], 1.)?)
+                        }
                     }
                     Shape::Danger | Shape::Idle => {
                         let c = if i.shape == Shape::Danger { [0.824, 0.176, 0.224] } else { [0.792, 0.588, 0.329] };
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush(c.map(|c| if on { c * 0.85 } else { c }), 1.)?);
-                        if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush([1.; 3], 1.)?) }
+                        if let Some(t) = &i.layout {
+                            let (tw, th) = size(t);
+                            put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush([1.; 3], 1.)?)
+                        }
                     }
                     Shape::Pill(g) => {
-                        let y = if on { shadow(x, y - 1., i.w, i.h)?; y - 1. } else { y };
+                        let y = if on {
+                            shadow(x, y - 1., i.w, i.h)?;
+                            y - 1.
+                        } else {
+                            y
+                        };
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush(ink, if on { 0.17 } else { 0.10 })?);
                         self.glyph(rt, g, x + 9., y + (i.h - 24.) / 2., 24., &brush(ink, 0.95)?)?;
-                        if let Some(t) = &i.layout { put(t, x + 41., y + (i.h - size(t).1) / 2., &brush(ink, 0.95)?) }
+                        if let Some(t) = &i.layout {
+                            put(t, x + 41., y + (i.h - size(t).1) / 2., &brush(ink, 0.95)?)
+                        }
                     }
                     Shape::Svg(g) => self.glyph(rt, g, x, y, i.w, &brush(ink, fade * if on { 1. } else { 0.6 })?)?,
                     Shape::Round(g) => {
                         let r = i.w / 2.;
-                        rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + r, Y: y + r }, radiusX: r, radiusY: r }, &brush(if light { [0.89; 3] } else { [0.07; 3] }, 1.)?);
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE { point: Vector2 { X: x + r, Y: y + r }, radiusX: r, radiusY: r },
+                            &brush(if light { [0.89; 3] } else { [0.07; 3] }, 1.)?,
+                        );
                         let c = if matches!(g, Svg::Star(true)) || on && matches!(g, Svg::Star(_)) { [0.984, 0.741, 0.137] } else { ink };
                         self.glyph(rt, g, x + 4., y + 4., i.w - 8., &brush(c, 1.)?)?;
                     }
@@ -455,10 +920,25 @@ impl Draw {
                     }
                     Shape::Drop => rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 1.), &brush(blurple, 1.)?),
                     Shape::Button(main) => {
-                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &if main { brush(blurple.map(|c| if on { c * 0.85 } else { c }), if i.dim { 0.5 } else { 1. })? } else { brush(ink, if on { 0.17 } else { 0.10 })? });
-                        if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &if main { brush([1.; 3], 1.)? } else { brush(ink, 1.)? }) }
+                        rt.FillRoundedRectangle(
+                            &round(x, y, i.w, i.h, 8.),
+                            &if main {
+                                brush(blurple.map(|c| if on { c * 0.85 } else { c }), if i.dim { 0.5 } else { 1. })?
+                            } else {
+                                brush(ink, if on { 0.17 } else { 0.10 })?
+                            },
+                        );
+                        if let Some(t) = &i.layout {
+                            let (tw, th) = size(t);
+                            put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &if main { brush([1.; 3], 1.)? } else { brush(ink, 1.)? })
+                        }
                     }
-                    Shape::Icon => if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, if on { 1. } else { 0.6 })?) },
+                    Shape::Icon => {
+                        if let Some(t) = &i.layout {
+                            let (tw, th) = size(t);
+                            put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, if on { 1. } else { 0.6 })?)
+                        }
+                    }
                     Shape::Switch(v) => {
                         // Vencord's: a tick or a cross on the knob, in the colour around it.
                         let (r, fade) = (i.h / 2., if i.dim { 0.3 } else { 1. });
@@ -466,15 +946,28 @@ impl Draw {
                         let left = x + if v { 20. } else { 5. };
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, r), &brush(back, fade)?);
                         rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: left + 10., Y: y + r }, radiusX: 10., radiusY: 10. }, &brush([1.; 3], fade)?);
-                        for p in if v { TICK } else { CROSS } { self.svg(rt, p, (0., 20.), left, y + 4., 20., &brush(back, fade)?)? }
+                        for p in if v { TICK } else { CROSS } {
+                            self.svg(rt, p, (0., 20.), left, y + 4., 20., &brush(back, fade)?)?
+                        }
                     }
                     Shape::Acronym => {
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 16.), &brush(ink, 0.1)?);
-                        if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, 0.9)?) }
+                        if let Some(t) = &i.layout {
+                            let (tw, th) = size(t);
+                            put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, 0.9)?)
+                        }
                     }
                     Shape::Mark => rt.FillRectangle(&rect(x, y, i.w, i.h), &brush(ink, 1.)?),
-                    Shape::Lit => if on { rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush(ink, 0.06)?) },
-                    Shape::Under => if on { rt.FillRectangle(&rect(x, y + i.h - 3., i.w, 1.), &brush(link, 1.)?) },
+                    Shape::Lit => {
+                        if on {
+                            rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush(ink, 0.06)?)
+                        }
+                    }
+                    Shape::Under => {
+                        if on {
+                            rt.FillRectangle(&rect(x, y + i.h - 3., i.w, 1.), &brush(link, 1.)?)
+                        }
+                    }
                     Shape::Blank => {}
                     Shape::Phone(c) => {
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 2.), &brush(c, 1.)?);
@@ -482,19 +975,34 @@ impl Draw {
                         rt.FillRectangle(&rect(x + i.w / 2. - 1., y + i.h - 3., 2., 1.5), &brush(self.bg, 1.)?);
                     }
                     Shape::Quote => rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.w / 2.), &brush(ink, 0.2)?),
-                    Shape::Hit => if on { rt.FillRectangle(&rect(x + 12., y + i.h - 2., i.w - 24., 2.), &brush(ink, 0.6)?) },
-                    Shape::Dot(c) => rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + i.w / 2., Y: y + i.h / 2. }, radiusX: i.w / 3., radiusY: i.h / 3. }, &brush(c, 1.)?),
+                    Shape::Hit => {
+                        if on {
+                            rt.FillRectangle(&rect(x + 12., y + i.h - 2., i.w - 24., 2.), &brush(ink, 0.6)?)
+                        }
+                    }
+                    Shape::Dot(c) => rt.FillEllipse(
+                        &D2D1_ELLIPSE { point: Vector2 { X: x + i.w / 2., Y: y + i.h / 2. }, radiusX: i.w / 3., radiusY: i.h / 3. },
+                        &brush(c, 1.)?,
+                    ),
                     Shape::Lock => {
                         let mut old = Matrix3x2::default();
                         rt.GetTransform(&mut old);
                         let k = i.w / 120.;
                         // Bézier curves and lines straight from the picture.
-                        rt.SetTransform(&Matrix3x2 { M11: k * old.M11, M12: 0., M21: 0., M22: k * old.M22, M31: x * old.M11 + old.M31, M32: y * old.M22 + old.M32 });
+                        rt.SetTransform(&Matrix3x2 {
+                            M11: k * old.M11,
+                            M12: 0.,
+                            M21: 0.,
+                            M22: k * old.M22,
+                            M31: x * old.M11 + old.M31,
+                            M32: y * old.M22 + old.M32,
+                        });
                         let hex = |c: u32| [c >> 16 & 255, c >> 8 & 255, c & 255].map(|c| c as f32 / 255.);
                         let flat = |c: u32| brush(hex(c), 1.);
                         let blend = |from: (f32, f32, u32), to: (f32, f32, u32)| {
                             let stops = [(0., from.2), (1., to.2)].map(|(position, c)| D2D1_GRADIENT_STOP { position, color: col(hex(c), 1.) });
-                            let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: from.0, Y: from.1 }, endPoint: Vector2 { X: to.0, Y: to.1 } };
+                            let p =
+                                D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: from.0, Y: from.1 }, endPoint: Vector2 { X: to.0, Y: to.1 } };
                             rt.CreateLinearGradientBrush(&p, None, &rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?)
                         };
                         rt.FillGeometry(&self.outline(lock::BOW)?, &blend((35.37, 10.71, 0x4788ff), (52.77, 31.55, 0x365dec))?, None);
@@ -504,10 +1012,27 @@ impl Draw {
                         rt.FillRoundedRectangle(&round(17.43, 33.33, 85.13, 56.67, 3.23), &blend((48.13, 55.69, 0xffd01a), (106.86, 85.26, 0xffa600))?);
                         rt.FillRoundedRectangle(&round(17.43, 33.33, 66.95, 56.67, 3.23), &flat(0xffd01a)?);
                         let lines = flat(0xffa600)?;
-                        for (at, long, high) in [(17.43, 85.14, 81.75), (17.43, 66.95, 41.58), (84.38, 18.19, 75.05), (84.38, 18.19, 68.36), (84.38, 18.19, 61.66), (84.38, 18.19, 54.97), (84.38, 18.19, 48.28), (84.38, 18.19, 41.58)] {
+                        for (at, long, high) in [
+                            (17.43, 85.14, 81.75),
+                            (17.43, 66.95, 41.58),
+                            (84.38, 18.19, 75.05),
+                            (84.38, 18.19, 68.36),
+                            (84.38, 18.19, 61.66),
+                            (84.38, 18.19, 54.97),
+                            (84.38, 18.19, 48.28),
+                            (84.38, 18.19, 41.58),
+                        ] {
                             rt.DrawLine(Vector2 { X: at, Y: high }, Vector2 { X: at + long, Y: high }, &lines, 2.262054, None);
                         }
-                        let ends = self.d2.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, miterLimit: 10., ..Default::default() }, None)?;
+                        let ends = self.d2.CreateStrokeStyle(
+                            &D2D1_STROKE_STYLE_PROPERTIES {
+                                startCap: D2D1_CAP_STYLE_ROUND,
+                                endCap: D2D1_CAP_STYLE_ROUND,
+                                miterLimit: 10.,
+                                ..Default::default()
+                            },
+                            None,
+                        )?;
                         rt.DrawGeometry(&self.outline(lock::SHINE)?, &flat(0x9ecdff)?, 4.095565, &ends);
                         rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: 50.91, Y: 55.98 }, radiusX: 5.96, radiusY: 5.96 }, &flat(0x270813)?);
                         rt.FillGeometry(&self.outline(lock::HOLE)?, &flat(0x270813)?, None);
@@ -516,19 +1041,49 @@ impl Draw {
                     Shape::Plate => rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.h / 2.), &brush(if light { [0.89; 3] } else { [0.07; 3] }, 1.)?),
                     Shape::Initial | Shape::Tag => {
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, i.h / 2.), &brush(ink, 0.12)?);
-                        if let Some(t) = &i.layout { let (tw, th) = size(t); put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, 0.7)?) }
+                        if let Some(t) = &i.layout {
+                            let (tw, th) = size(t);
+                            put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, 0.7)?)
+                        }
                     }
-                    Shape::Tint(c) => if let Some(t) = &i.layout { put(t, x, y, &brush(c, 1.)?) },
+                    Shape::Tint(c) => {
+                        if let Some(t) = &i.layout {
+                            put(t, x, y, &brush(c, 1.)?)
+                        }
+                    }
                     Shape::Code => rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 6.), &brush([0.; 3], if light { 0.05 } else { 0.22 })?),
-                    Shape::Image(n, r) => if let Some(b) = self.bitmap(rt, n) {
-                        let s = b.GetSize();
-                        // Filled like CSS `cover`, so avatars stay round.
-                        let k = (i.w / s.width).max(i.h / s.height);
-                        let brush = rt.CreateBitmapBrush(&b, Some(&D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR }), None)?;
-                        brush.SetTransform(&Matrix3x2 { M11: k, M12: 0., M21: 0., M22: k, M31: x + (i.w - s.width * k) / 2., M32: y + (i.h - s.height * k) / 2. });
-                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, r), &brush);
-                    } else { rt.FillRoundedRectangle(&round(x, y, i.w, i.h, r), &brush(ink, 0.1)?) },
-                    Shape::Entry(now) => if now || on { rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 4.), &brush(ink, if now { 0.12 } else { 0.07 })?) },
+                    Shape::Image(n, r) => {
+                        if let Some(b) = self.bitmap(rt, n) {
+                            let s = b.GetSize();
+                            // Filled like CSS `cover`, so avatars stay round.
+                            let k = (i.w / s.width).max(i.h / s.height);
+                            let brush = rt.CreateBitmapBrush(
+                                &b,
+                                Some(&D2D1_BITMAP_BRUSH_PROPERTIES {
+                                    extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                                    extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                                    interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                                }),
+                                None,
+                            )?;
+                            brush.SetTransform(&Matrix3x2 {
+                                M11: k,
+                                M12: 0.,
+                                M21: 0.,
+                                M22: k,
+                                M31: x + (i.w - s.width * k) / 2.,
+                                M32: y + (i.h - s.height * k) / 2.,
+                            });
+                            rt.FillRoundedRectangle(&round(x, y, i.w, i.h, r), &brush);
+                        } else {
+                            rt.FillRoundedRectangle(&round(x, y, i.w, i.h, r), &brush(ink, 0.1)?)
+                        }
+                    }
+                    Shape::Entry(now) => {
+                        if now || on {
+                            rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 4.), &brush(ink, if now { 0.12 } else { 0.07 })?)
+                        }
+                    }
                     Shape::Field(k) if i.h > 44. => {
                         let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 8.);
                         rt.FillRoundedRectangle(&r, &brush([0.; 3], if light { 0.03 } else { 0.16 })?);
@@ -539,7 +1094,11 @@ impl Draw {
                             let (tx, ty) = (x + 12., y + 10. - e.shift);
                             rt.PushAxisAlignedClip(&rect(x + 10., y + 10., i.w - 20., i.h - 20.), D2D1_ANTIALIAS_MODE_ALIASED);
                             let (a, b) = e.span();
-                            if a != b { for m in ranges(&t, a, b) { rt.FillRectangle(&rect(tx + m.left, ty + m.top, m.width.max(4.), m.height), &brush(blurple, 0.6)?) } }
+                            if a != b {
+                                for m in ranges(&t, a, b) {
+                                    rt.FillRectangle(&rect(tx + m.left, ty + m.top, m.width.max(4.), m.height), &brush(blurple, 0.6)?)
+                                }
+                            }
                             put(&t, tx, ty, &brush(ink, 1.)?);
                             let (cx, cy, ch) = caret(&t, e.at);
                             rt.FillRectangle(&rect(tx + cx, ty + cy + 1., 1.2, ch - 2.), &brush(ink, 1.)?);
@@ -557,19 +1116,29 @@ impl Draw {
                         rt.DrawRoundedRectangle(&r, &if edit.is_some() { brush(link, 1.)? } else { brush(ink, if on { 0.22 } else { 0.13 })? }, 1., None);
                         if let Some(e) = edit {
                             let (t, _, th) = self.text(&String::from_utf16_lossy(&e.text), 16., 400, 1e5, 1)?;
-                            let at = |n: usize| { let (mut px, mut py, mut m) = (0., 0., DWRITE_HIT_TEST_METRICS::default()); let _ = t.HitTestTextPosition(n as u32, false, &mut px, &mut py, &mut m); px };
+                            let at = |n: usize| {
+                                let (mut px, mut py, mut m) = (0., 0., DWRITE_HIT_TEST_METRICS::default());
+                                let _ = t.HitTestTextPosition(n as u32, false, &mut px, &mut py, &mut m);
+                                px
+                            };
                             let (tx, ty) = (x + 12. - e.shift, y + (i.h - th) / 2.);
                             rt.PushAxisAlignedClip(&rect(x + 10., y, i.w - 20., i.h), D2D1_ANTIALIAS_MODE_ALIASED);
                             let (a, b) = e.span();
-                            if a != b { rt.FillRectangle(&rect(tx + at(a), ty, at(b) - at(a), th), &brush(blurple, 0.6)?) }
+                            if a != b {
+                                rt.FillRectangle(&rect(tx + at(a), ty, at(b) - at(a), th), &brush(blurple, 0.6)?)
+                            }
                             put(&t, tx, ty, &brush(ink, 1.)?);
                             rt.FillRectangle(&rect(tx + at(e.at), ty + 1., 1.2, th - 2.), &brush(ink, 1.)?);
                             rt.PopAxisAlignedClip();
-                        } else if let Some(t) = &i.layout { put(t, x + 12., y + (i.h - size(t).1) / 2., &brush(ink, if i.dim { 0.5 } else { 1. })?) }
+                        } else if let Some(t) = &i.layout {
+                            put(t, x + 12., y + (i.h - size(t).1) / 2., &brush(ink, if i.dim { 0.5 } else { 1. })?)
+                        }
                     }
                 }
             }
-            if let Some((y, h)) = l.thumb() { rt.FillRoundedRectangle(&round(l.x + l.w - 12., y, 8., h, 4.), &brush(ink, 0.25)?) }
+            if let Some((y, h)) = l.thumb() {
+                rt.FillRoundedRectangle(&round(l.x + l.w - 12., y, 8., h, 4.), &brush(ink, 0.25)?)
+            }
             rt.PopAxisAlignedClip();
             Ok(())
         }
@@ -579,13 +1148,17 @@ impl Draw {
 /// Where character n of a text is: left, top, and how high its line is.
 pub fn caret(t: &IDWriteTextLayout, n: usize) -> (f32, f32, f32) {
     let (mut x, mut y, mut m) = (0., 0., DWRITE_HIT_TEST_METRICS::default());
-    unsafe { let _ = t.HitTestTextPosition(n as u32, false, &mut x, &mut y, &mut m); }
+    unsafe {
+        let _ = t.HitTestTextPosition(n as u32, false, &mut x, &mut y, &mut m);
+    }
     (x, m.top, m.height)
 }
 /// The character at a point.
 pub fn nearest(t: &IDWriteTextLayout, x: f32, y: f32) -> usize {
     let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
-    unsafe { let _ = t.HitTestPoint(x, y, &mut trail, &mut inside, &mut m); }
+    unsafe {
+        let _ = t.HitTestPoint(x, y, &mut trail, &mut inside, &mut m);
+    }
     m.textPosition as usize + if trail.as_bool() { m.length as usize } else { 0 }
 }
 /// What a selection covers, line by line.
@@ -594,7 +1167,9 @@ pub fn ranges(t: &IDWriteTextLayout, a: usize, b: usize) -> Vec<DWRITE_HIT_TEST_
         let mut n = 0;
         let _ = t.HitTestTextRange(a as u32, (b - a) as u32, 0., 0., None, &mut n);
         let mut v = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
-        if t.HitTestTextRange(a as u32, (b - a) as u32, 0., 0., Some(&mut v), &mut n).is_err() { v.clear() }
+        if t.HitTestTextRange(a as u32, (b - a) as u32, 0., 0., Some(&mut v), &mut n).is_err() {
+            v.clear()
+        }
         v
     }
 }

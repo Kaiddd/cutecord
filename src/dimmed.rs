@@ -7,7 +7,10 @@
 //! "(edited)" behind an old version is underlined and struck through in what Discord gets (see `EDITED`). Such a piece of one
 //! of our lines loses both when it's drawn, and gets the colour and size of Discord's own "(edited)". It's
 //! also a link, only for the tooltip that says when: it doesn't look like one, and there's nothing to click.
-use crate::{scan::{Patch, Pe}, sidebar::Extension};
+use crate::{
+    scan::{Patch, Pe},
+    sidebar::Extension,
+};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 
@@ -27,7 +30,8 @@ pub const RED: usize = 0x20;
 // have their own copies of all this: where the normal style is in what's asked for, where a piece is in the frame, and what makes a piece's text.
 // And where a piece says that it's code.
 // Discord's functions get everything the way they would have without us.
-core::arch::global_asm!(r#"
+core::arch::global_asm!(
+    r#"
 .globl cc_dimmed_small
 .globl cc_dimmed_piece
 .globl cc_dimmed_size
@@ -289,24 +293,44 @@ cc_dimmed_edited: .float 0.625
 .p2align 3
 cc_dimmed_slots: .fill 19, 8, 0
 cc_dimmed_end:
-"#);
-extern "C" { fn cc_dimmed_small(); fn cc_dimmed_piece(); fn cc_dimmed_size(); fn cc_dimmed_click(); fn cc_dimmed_chat(); fn cc_dimmed_made(); static cc_dimmed_slots: u8; static cc_dimmed_end: u8; }
+"#
+);
+extern "C" {
+    fn cc_dimmed_small();
+    fn cc_dimmed_piece();
+    fn cc_dimmed_size();
+    fn cc_dimmed_click();
+    fn cc_dimmed_chat();
+    fn cc_dimmed_made();
+    static cc_dimmed_slots: u8;
+    static cc_dimmed_end: u8;
+}
 
 /// The instructions, where the other parts start and where the slots are.
 fn code() -> (Vec<u8>, [usize; 5], usize) {
     unsafe {
         let a = cc_dimmed_small as *const () as *const u8;
         let at = |p: *const u8| p as usize - a as usize;
-        (std::slice::from_raw_parts(a, at(&raw const cc_dimmed_end)).to_vec(), [cc_dimmed_piece as *const (), cc_dimmed_size as *const (), cc_dimmed_click as *const (), cc_dimmed_chat as *const (), cc_dimmed_made as *const ()].map(|p| at(p as _)), at(&raw const cc_dimmed_slots))
+        (
+            std::slice::from_raw_parts(a, at(&raw const cc_dimmed_end)).to_vec(),
+            [cc_dimmed_piece as *const (), cc_dimmed_size as *const (), cc_dimmed_click as *const (), cc_dimmed_chat as *const (), cc_dimmed_made as *const ()]
+                .map(|p| at(p as _)),
+            at(&raw const cc_dimmed_slots),
+        )
     }
 }
 
 /// Where "(edited)" gets its size and stops being a link.
 #[derive(Default)]
-struct Mark { /// The function that comes after a piece's style, and the one that frees where a link leads.
-    next: usize, free: usize, /// The calls of the first one.
-    calls: Vec<usize>, /// Where it's checked whether a link does something, where that is in the function's own variables, and where what's drawn for the link is.
-    checks: Vec<(usize, i32, i32)> }
+struct Mark {
+    /// The function that comes after a piece's style, and the one that frees where a link leads.
+    next: usize,
+    free: usize,
+    /// The calls of the first one.
+    calls: Vec<usize>,
+    /// Where it's checked whether a link does something, where that is in the function's own variables, and where what's drawn for the link is.
+    checks: Vec<(usize, i32, i32)>,
+}
 
 /// `style`: the function that makes a piece's style.
 fn mark(pe: &Pe, style: usize) -> Result<Mark> {
@@ -314,9 +338,14 @@ fn mark(pe: &Pe, style: usize) -> Result<Mark> {
     let i32_of = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap());
     let to = |at: usize, b: &[u8]| (at + 4).wrapping_add(i32_of(b) as isize as usize);
     // Discord does the same for code in a line: movss xmm0, [style + size]; mulss xmm0, 0.85; lea rdx, [text]; mov [rdx + 0x38], 1; movss [rdx + 0x3c], xmm0
-    if pe.code_matches(&Regex::new(r"(?s-u)\xf3\x0f\x10\x47\x10\xf3\x0f\x59\x05....\x48\x8d\x55.\xc7\x42\x38\x01\x00\x00\x00\xf3\x0f\x11\x42\x3c")?)?.is_empty() { bail!("{WHAT}: no text with a size of its own") }
+    if pe.code_matches(&Regex::new(r"(?s-u)\xf3\x0f\x10\x47\x10\xf3\x0f\x59\x05....\x48\x8d\x55.\xc7\x42\x38\x01\x00\x00\x00\xf3\x0f\x11\x42\x3c")?)?.is_empty()
+    {
+        bail!("{WHAT}: no text with a size of its own")
+    }
     // A link gets where it leads and a tooltip, then: mov r8d, 0xa8; lea [reg], [text]; mov rcx, [reg]; mov rdx, ..; call memcpy; cmp byte [does something], 0; je
-    let link = Regex::new(r"(?s-u)\xe8(....)\x90?\x48\x8b\x85....\x48\x89\x85....\x0f\x10\x85....\x0f\x29\x85....\xc6\x85....\x00.{9}\xe8....\x90?\x41\xb8\xa8\x00\x00\x00(?:\x4c\x8d\xb5|\x48\x8d\x9d)(....).{6}\xe8....\x90?(\x80\xbd(....)\x00\x0f\x84(....))")?;
+    let link = Regex::new(
+        r"(?s-u)\xe8(....)\x90?\x48\x8b\x85....\x48\x89\x85....\x0f\x10\x85....\x0f\x29\x85....\xc6\x85....\x00.{9}\xe8....\x90?\x41\xb8\xa8\x00\x00\x00(?:\x4c\x8d\xb5|\x48\x8d\x9d)(....).{6}\xe8....\x90?(\x80\xbd(....)\x00\x0f\x84(....))",
+    )?;
     // Where it leads isn't kept if it's no address: mov rcx, [rax + 0x98]; test rcx, rcx; je; add rcx, 0x48; mov [..], rcx; call free; mov rax, [..]; mov byte [rax], 0xff
     let no = Regex::new(r"(?s-u)\x48\x8b\x88\x98\x00\x00\x00\x48\x85\xc9\x74.\x48\x83\xc1\x48\x48\x89\x4d.\xe8(....)\x90?\x48\x8b\x45.\xc6\x00\xff")?;
     let (mut m, mut all) = (Mark::default(), vec![]);
@@ -325,7 +354,12 @@ fn mark(pe: &Pe, style: usize) -> Result<Mark> {
         let f = pe.bytes(from, end - from).context("code")?;
         // lea rdx, [piece]; ..; call style; ..; lea r8, [piece]; call
         let Some(p) = f[..call - from].windows(7).rev().find(|w| w[..3] == [0x48, 0x8d, 0x95]) else { bail!("{WHAT}: no piece") };
-        let after: Vec<_> = f.windows(12).enumerate().filter(|(_, w)| w[..3] == [0x4c, 0x8d, 0x85] && w[3..7] == p[3..7] && w[7] == 0xe8).map(|(i, w)| (from + i + 7, to(from + i + 8, &w[8..]))).collect();
+        let after: Vec<_> = f
+            .windows(12)
+            .enumerate()
+            .filter(|(_, w)| w[..3] == [0x4c, 0x8d, 0x85] && w[3..7] == p[3..7] && w[7] == 0xe8)
+            .map(|(i, w)| (from + i + 7, to(from + i + 8, &w[8..])))
+            .collect();
         let Some(next) = after.first().map(|a| a.1).filter(|n| after.iter().all(|a| a.1 == *n)) else { bail!("{WHAT}: a different way to draw a piece") };
         all.push((from, f, next, after));
     }
@@ -339,22 +373,35 @@ fn mark(pe: &Pe, style: usize) -> Result<Mark> {
         let (from2, end2) = pe.function_range(leads)?;
         let free = no.captures(pe.bytes(from2, end2 - from2).context("code")?).with_context(|| format!("{WHAT}: a different end of a link"))?;
         let free = to(from2 + free.get(1).unwrap().start(), &free[1]);
-        if m.free != 0 && m.free != free { bail!("{WHAT}: links end in different ways") }
+        if m.free != 0 && m.free != free {
+            bail!("{WHAT}: links end in different ways")
+        }
         m.free = free;
         // Without the first thing it does there's a second one, checked for in the same way.
         let (first, text) = (c.get(3).unwrap(), i32_of(&c[2]));
         let second = to(from + c.get(5).unwrap().start(), &c[5]);
         let b = pe.bytes(second, 9).context("code")?;
-        if b[..2] != [0x80, 0xbd] || b[6..] != [0, 0x0f, 0x84] { bail!("{WHAT}: a link does something else") }
+        if b[..2] != [0x80, 0xbd] || b[6..] != [0, 0x0f, 0x84] {
+            bail!("{WHAT}: a link does something else")
+        }
         m.checks.extend([(from + first.start(), i32_of(&c[4]), text), (second, i32_of(&b[2..6]), text)]);
     }
-    if m.checks.len() > 24 { bail!("{WHAT}: {} links", m.checks.len()) }
+    if m.checks.len() > 24 {
+        bail!("{WHAT}: {} links", m.checks.len())
+    }
     Ok(m)
 }
 
 /// The chat's own copies: where small text gets its colour, and the normal style in what's asked for; where pieces are in the frame, what makes
 /// their text, and where that's called.
-struct Chat { small: usize, color: usize, style: usize, piece: i32, make: usize, makes: Vec<usize> }
+struct Chat {
+    small: usize,
+    color: usize,
+    style: usize,
+    piece: i32,
+    make: usize,
+    makes: Vec<usize>,
+}
 
 /// `from`: what gives a piece its colour.
 fn chat(pe: &Pe, from: usize) -> Result<Chat> {
@@ -362,7 +409,9 @@ fn chat(pe: &Pe, from: usize) -> Result<Chat> {
     let i32_of = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap());
     let to = |at: usize| -> Result<usize> { Ok((at + 4).wrapping_add(i32_of(pe.bytes(at, 4).context("code")?) as isize as usize)) };
     // mov rax, [theme]; mov edx, [rax + colour]; mov [..], r13b; lea rcx, ..; call; nop; movss xmm7, 1.375; mulss xmm7, xmm6; then size, height and small size
-    let small = Regex::new(r"(?s-u)\x48\x8b\x85....\x8b\x90....(?:\x44\x88\xad....)?\x48\x8d\x8d....(\xe8)....\x90?\xf3\x0f\x10\x3d....\xf3\x0f\x59\xfe\xf3\x0f\x11\xb5....\xf3\x0f\x11\xbd....\xf3\x0f\x11\xb5....\x0f\x10\x85")?;
+    let small = Regex::new(
+        r"(?s-u)\x48\x8b\x85....\x8b\x90....(?:\x44\x88\xad....)?\x48\x8d\x8d....(\xe8)....\x90?\xf3\x0f\x10\x3d....\xf3\x0f\x59\xfe\xf3\x0f\x11\xb5....\xf3\x0f\x11\xbd....\xf3\x0f\x11\xb5....\x0f\x10\x85",
+    )?;
     let [at] = pe.code_matches(&small)?[..] else { bail!("{WHAT}: no small text") };
     let small = at + small.captures(pe.bytes(at, 0x60).context("code")?).context("code")?.get(1).unwrap().start();
     // mov r15, rdx; mov r14, rcx; mov rsi, [rdx]; mov r12, [rdx + theme]; lea r10, [rdx + style]
@@ -375,32 +424,50 @@ fn chat(pe: &Pe, from: usize) -> Result<Chat> {
     let mut v = vec![];
     for at in pe.code_matches(&looks)? {
         let c = looks.captures(pe.bytes(at, 40).context("code")?).context("code")?;
-        if users.contains(&to(at + c.get(3).unwrap().end())?) { v.push((at, i32_of(&c[1]), i32_of(&c[2]))) }
+        if users.contains(&to(at + c.get(3).unwrap().end())?) {
+            v.push((at, i32_of(&c[1]), i32_of(&c[2])))
+        }
     }
     let [(at, look, piece)] = v[..] else { bail!("{WHAT}: found {} looks of pieces", v.len()) };
     // lea rcx, [made]; lea rdx, [letters]; lea r8, [style]; call; the ones for formulas have other places for it.
     let (f, end) = pe.function_range(at)?;
     let d = pe.bytes(f, end - f).context("code")?;
     let look: String = look.to_le_bytes().iter().map(|b| format!(r"\x{b:02x}")).collect();
-    let calls: Vec<usize> = Regex::new(&format!(r"(?s-u)\x48\x8d\x8d....\x48\x8d\x95....\x4c\x8d\x85{look}(\xe8)"))?.captures_iter(d).map(|c| f + c.get(1).unwrap().start()).collect();
+    let calls: Vec<usize> = Regex::new(&format!(r"(?s-u)\x48\x8d\x8d....\x48\x8d\x95....\x4c\x8d\x85{look}(\xe8)"))?
+        .captures_iter(d)
+        .map(|c| f + c.get(1).unwrap().start())
+        .collect();
     let make = to(calls.first().with_context(|| format!("{WHAT}: no text"))? + 1)?;
-    if calls.len() > 8 { bail!("{WHAT}: {} texts", calls.len()) }
-    for c in &calls { if to(c + 1)? != make { bail!("{WHAT}: texts are made in different ways") } }
+    if calls.len() > 8 {
+        bail!("{WHAT}: {} texts", calls.len())
+    }
+    for c in &calls {
+        if to(c + 1)? != make {
+            bail!("{WHAT}: texts are made in different ways")
+        }
+    }
     Ok(Chat { small, color: to(small + 1)?, style, piece, make, makes: calls })
 }
 
-pub fn find(pe: &Pe) -> Result<Extension> { look(pe, false) }
+pub fn find(pe: &Pe) -> Result<Extension> {
+    look(pe, false)
+}
 /// The same, but it has to find also what makes "(edited)" small.
-pub fn find_all(pe: &Pe) -> Result<Extension> { look(pe, true) }
+pub fn find_all(pe: &Pe) -> Result<Extension> {
+    look(pe, true)
+}
 
 fn look(pe: &Pe, all: bool) -> Result<Extension> {
     const WHAT: &str = "look of old versions";
     let to = |at: usize| -> Result<usize> { Ok((at + 4).wrapping_add(i32::from_le_bytes(pe.bytes(at, 4).context("code")?.try_into()?) as isize as usize)) };
-    let patch = |call: usize| -> Result<Patch> { Ok(Patch { what: WHAT.into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("code")?.into(), new: vec![] }) };
+    let patch =
+        |call: usize| -> Result<Patch> { Ok(Patch { what: WHAT.into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("code")?.into(), new: vec![] }) };
 
     // Small text: movss xmm6, [small size]; movss xmm7, 1.375; mulss xmm7, xmm6; mov rax, [theme]; mov edx, [rax + colour]; lea rdi, ..; mov rcx, rdi; call.
     // Then size, height and small size go into the new style: right after the colour.
-    let small = Regex::new(r"(?s-u)\xf3\x0f\x10\xb5(....)\xf3\x0f\x10\x3d....\xf3\x0f\x59\xfe\x48\x8b\x85....\x8b\x90....\x48\x8d\xbd....\x48\x89\xf9\xe8....\xf3\x0f\x11\x75.\xf3\x0f\x11\x7d.\xf3\x0f\x11\x75.\x0f\x10\x07")?;
+    let small = Regex::new(
+        r"(?s-u)\xf3\x0f\x10\xb5(....)\xf3\x0f\x10\x3d....\xf3\x0f\x59\xfe\x48\x8b\x85....\x8b\x90....\x48\x8d\xbd....\x48\x89\xf9\xe8....\xf3\x0f\x11\x75.\xf3\x0f\x11\x7d.\xf3\x0f\x11\x75.\x0f\x10\x07",
+    )?;
     // Its function has the text in rsi and the style in rbx: mov rsi, rcx; movups xmm0, [rdx + style]; movaps [copy], xmm0; lea rbx, [rdx + style]; cmp [rsi + 0x18], 0
     let start = Regex::new(r"(?s-u)\x48\x89\xce.{1,60}\x0f\x10\x42(.)\x0f\x29\x85(....).{1,60}\x48\x8d\x5a(.).{1,120}\x48\x83\x7e\x18\x00")?;
     let mut calls = vec![];
@@ -409,21 +476,29 @@ fn look(pe: &Pe, all: bool) -> Result<Extension> {
         let f = pe.function_start(at)?;
         let copy = pe.bytes(f, at - f).and_then(|b| start.captures(b)).filter(|c| c[1] == c[3]).map(|c| i32::from_le_bytes(c[2].try_into().unwrap()));
         let size = i32::from_le_bytes(pe.bytes(at + 4, 4).context("code")?.try_into()?);
-        if copy != Some(size - 0x18) { bail!("{WHAT}: a different style of text") }
+        if copy != Some(size - 0x18) {
+            bail!("{WHAT}: a different style of text")
+        }
         let call = at + 43;
         let c = to(call + 1)?;
-        if *color.get_or_insert(c) != c { bail!("{WHAT}: more than one way to a colour") }
+        if *color.get_or_insert(c) != c {
+            bail!("{WHAT}: more than one way to a colour")
+        }
         calls.push((patch(call)?, 0));
     }
     let color = color.with_context(|| format!("{WHAT}: no small text"))?;
 
     // The colour of a piece: those with one of their own, mentions, then: cmp byte [r15 + link], 0; je; mov edx, [rdi + colour]; jmp; the same for normal text. Then code that isn't in something else.
-    let re = Regex::new(r"(?s-u)\x41\x80\x7f(.)\x00\x74.\x8b\x97....\xe9....\x41\x80\x7f(.)\x00\x74.\x8b\x97....\xe9....\x8b\x97....\xe9....\x41\x80\x7f(.)\x01\x75.\x41\x80\x7f.\x00\x75")?;
+    let re = Regex::new(
+        r"(?s-u)\x41\x80\x7f(.)\x00\x74.\x8b\x97....\xe9....\x41\x80\x7f(.)\x00\x74.\x8b\x97....\xe9....\x8b\x97....\xe9....\x41\x80\x7f(.)\x01\x75.\x41\x80\x7f.\x00\x75",
+    )?;
     let [at] = pe.code_matches(&re)?[..] else { bail!("{WHAT}: no colour of links") };
     let (from, end) = pe.function_range(at)?;
     let pieces = pe.callers(from)?;
     let f = pe.bytes(from, end - from).context("code")?;
-    let first = Regex::new(r"(?s-u)\x4c\x8b\xbc\x24\xa0\x00\x00\x00\x41\x80\x7f(.)\x00\x74.\x8b\x97....\x48\x89\xf1\xe8....\xeb.\xb8....\x41\x80\x7f(.)\x00\x75.\x41\x80\x7f(.)\x00\x75.\xb8....\x41\x80\x7f(.)\x00\x75.\x41\x80\x7f(.)\x00\xb8....\x74.")?;
+    let first = Regex::new(
+        r"(?s-u)\x4c\x8b\xbc\x24\xa0\x00\x00\x00\x41\x80\x7f(.)\x00\x74.\x8b\x97....\x48\x89\xf1\xe8....\xeb.\xb8....\x41\x80\x7f(.)\x00\x75.\x41\x80\x7f(.)\x00\x75.\xb8....\x41\x80\x7f(.)\x00\x75.\x41\x80\x7f(.)\x00\xb8....\x74.",
+    )?;
     let own = first.captures(f).with_context(|| format!("{WHAT}: other kinds of pieces"))?;
     let mention = Regex::new(r"(?s-u)\x4c\x89\xcb\x41\x8b\x47(.)\x83\xf8\xff\x74")?.captures(f).with_context(|| format!("{WHAT}: no mentions"))?[1][0];
     // How a piece is drawn comes after its colour, for the same copy of it: cmp byte [r14 + underlined], 0; jne; cmp byte [r14 + link], 1; jne; mov r13b, [underline links];
@@ -431,24 +506,38 @@ fn look(pe: &Pe, all: bool) -> Result<Extension> {
     let looks: Vec<(usize, u8, u8, u8)> = pe.code_matches(&Regex::new(r"(?s-u)\x41\x80\x7e.\x00\x75.\x41\x80\x7e.\x01\x75.\x45\x8a\xaf....\xeb.\x45\x31\xed\x41\x8a\x46.\x88\x44\x24.\x41\x8a\x46.\x88\x44\x24.\x41\x8a\x46.\x88\x44\x24")?)?.into_iter()
         .filter(|at| pe.function_range(*at).is_ok_and(|(a, z)| pieces.iter().any(|c| (a..z).contains(c)))).filter_map(|at| { let b = pe.bytes(at, 50)?; Some((at, b[3], b[10], b[37])) }).collect();
     let [(drawn, under, link, struck)] = looks[..] else { bail!("{WHAT}: {} ways to draw a piece", looks.len()) };
-    if link != own[5][0] { bail!("{WHAT}: a different way to draw a piece") }
+    if link != own[5][0] {
+        bail!("{WHAT}: a different way to draw a piece")
+    }
     let kinds = re.captures(pe.bytes(at, 64).context("code")?).context("code")?;
     let numbers = [kinds[1][0], kinds[2][0], mention, own[1][0], own[2][0], own[3][0], own[4][0], own[5][0], under, struck];
 
     let (mut code, [piece, size, click, chat_at, made], slots) = code();
-    for (i, n) in numbers.into_iter().enumerate() { code[slots + 24 + i * 8] = n }
+    for (i, n) in numbers.into_iter().enumerate() {
+        code[slots + 24 + i * 8] = n
+    }
     code[slots + 144] = kinds[3][0];
-    if pieces.is_empty() || pieces.len() > 12 { bail!("{WHAT}: {} uses of a colour", pieces.len()) }
-    for c in pieces { calls.push((patch(c)?, piece)) }
+    if pieces.is_empty() || pieces.len() > 12 {
+        bail!("{WHAT}: {} uses of a colour", pieces.len())
+    }
+    for c in pieces {
+        calls.push((patch(c)?, piece))
+    }
     let mut functions = vec![(slots + 8, color), (slots + 16, from)];
-    let m = match mark(pe, pe.function_start(drawn)?) { Ok(m) => m, Err(e) if all => return Err(e), Err(_) => Mark::default() };
+    let m = match mark(pe, pe.function_start(drawn)?) {
+        Ok(m) => m,
+        Err(e) if all => return Err(e),
+        Err(_) => Mark::default(),
+    };
     match chat(pe, from).and_then(|c| if c.color == color { Ok(c) } else { bail!("small text gets its colour in another way") }) {
         Ok(c) => {
             code[slots + 120..][..8].copy_from_slice(&(c.style as u64).to_le_bytes());
             code[slots + 128..][..8].copy_from_slice(&(c.piece as i64).to_le_bytes());
             functions.push((slots + 136, c.make));
             calls.push((patch(c.small)?, chat_at));
-            for x in c.makes { calls.push((patch(x)?, made)) }
+            for x in c.makes {
+                calls.push((patch(x)?, made))
+            }
         }
         Err(e) if all => return Err(e),
         Err(e) => eprintln!("{e:#}"),
@@ -456,7 +545,9 @@ fn look(pe: &Pe, all: bool) -> Result<Extension> {
     let mut checks = vec![];
     if !m.calls.is_empty() {
         functions.extend([(slots + 104, m.next), (slots + 112, m.free)]);
-        for c in m.calls { calls.push((patch(c)?, size)) }
+        for c in m.calls {
+            calls.push((patch(c)?, size))
+        }
         // Each check has its own: lea rax, [rbp + text]; lea rdx, [rbp + does something]; jmp click
         for (at, does, text) in m.checks {
             let own = code.len();
@@ -466,7 +557,9 @@ fn look(pe: &Pe, all: bool) -> Result<Extension> {
         }
     }
     let mut x = Extension::hooks(code, slots, functions, calls);
-    for (at, own) in checks { x.instead_of(pe, at, 7, own)? }
+    for (at, own) in checks {
+        x.instead_of(pe, at, 7, own)?
+    }
     Ok(x)
 }
 
@@ -476,7 +569,8 @@ mod tests {
     use std::arch::asm;
 
     // A stand-in for Discord's functions: writes a grey, and changes everything a function may change.
-    core::arch::global_asm!(r#"
+    core::arch::global_asm!(
+        r#"
     cc_dimmed_test:
         mov dword ptr [rcx], 0x3f800000
         mov dword ptr [rcx+4], edx
@@ -490,9 +584,11 @@ mod tests {
         xorps xmm0, xmm0
         xorps xmm1, xmm1
         ret
-    "#);
+    "#
+    );
     // Frees where a link leads: says that it did, and that the stack is right.
-    core::arch::global_asm!(r#"
+    core::arch::global_asm!(
+        r#"
     cc_dimmed_test_free:
         test rsp, 7
         jnz 1f
@@ -507,8 +603,12 @@ mod tests {
         mov r10, -1
         mov r11, -1
         ret
-    "#);
-    extern "C" { fn cc_dimmed_test(); fn cc_dimmed_test_free(); }
+    "#
+    );
+    extern "C" {
+        fn cc_dimmed_test();
+        fn cc_dimmed_test_free();
+    }
 
     const RED: [f32; 4] = [0., 0.849_246_2, 0.609_803_9, 1.];
     const WHITE: [f32; 4] = [0.66, 0.05, 0.87, 1.];
@@ -524,7 +624,12 @@ mod tests {
         let mut shared = [0u64; 8];
         (shared[4], shared[5]) = (&theirs as *const u32 as u64, theirs as u64);
         shared[6..].copy_from_slice(&unsafe { std::mem::transmute::<[f32; 4], [u64; 2]>(RED) });
-        for (i, v) in [shared.as_ptr() as u64, test, test, 0x4e, 0x4c, 0x28, 0x57, 0x54, 0x55, 0x53, 0x4a, 0x47, 0x48, test, free, 0x1c, 0x40, test, 0x49].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes()) }
+        for (i, v) in [shared.as_ptr() as u64, test, test, 0x4e, 0x4c, 0x28, 0x57, 0x54, 0x55, 0x53, 0x4a, 0x47, 0x48, test, free, 0x1c, 0x40, test, 0x49]
+            .into_iter()
+            .enumerate()
+        {
+            c[slots + i * 8..][..8].copy_from_slice(&v.to_le_bytes())
+        }
         unsafe {
             let at = VirtualAlloc(std::ptr::null(), c.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
             std::ptr::copy_nonoverlapping(c.as_ptr(), at, c.len());
@@ -544,7 +649,9 @@ mod tests {
             let grey = [1., f32::from_bits(7), 9., 9.];
             let old = format!("old{MARK}");
             assert_eq!(small("normal small text", WHITE), (grey, 12., 16.5));
-            for t in ["", "x\u{200b}", "\u{200c}x", "\u{180c}"] { assert_eq!(small(t, WHITE).0, grey) }
+            for t in ["", "x\u{200b}", "\u{200c}x", "\u{180c}"] {
+                assert_eq!(small(t, WHITE).0, grey)
+            }
             let ours = |a: f32| f32::from_bits(a.to_bits() & !0xfff | 0xced);
             assert!((ours(0.8) - 0.8).abs() < 0.0005 && (ours(0.5) - 0.5).abs() < 0.0005);
             assert_eq!(small(&old, WHITE), ([0.66, 0.05, 0.87, ours(0.8)], 16., 22.));
@@ -556,7 +663,9 @@ mod tests {
             let colored = |flags: &[usize], mention: i32, color: [f32; 4]| -> [f32; 4] {
                 let mut p = [0u8; 0x60];
                 p[0x28..0x2c].copy_from_slice(&mention.to_le_bytes());
-                for f in flags { p[*f] = 1 }
+                for f in flags {
+                    p[*f] = 1
+                }
                 let mut out = [9f32; 4];
                 let f: extern "win64" fn(*mut f32, usize, usize, *const f32, *const u8) -> *mut f32 = std::mem::transmute(at.add(piece));
                 assert_eq!(f(out.as_mut_ptr(), 7, 8, color.as_ptr(), p.as_ptr()), out.as_mut_ptr());
@@ -565,12 +674,29 @@ mod tests {
             let link = [0., 0.5638, 0.4765, 1.];
             let faint = [RED[0], RED[1], RED[2], 0.8];
             for red in [RED, faint] {
-                for f in [&[0x4e][..], &[0x4a], &[0x54], &[0x55], &[0x4a, 0x47, 0x4c], &[0x54, 0x53]] { assert_eq!(colored(f, -1, red), link, "{f:x?}") }
+                for f in [&[0x4e][..], &[0x4a], &[0x54], &[0x55], &[0x4a, 0x47, 0x4c], &[0x54, 0x53]] {
+                    assert_eq!(colored(f, -1, red), link, "{f:x?}")
+                }
                 assert_eq!((colored(&[0x4c], -1, red), colored(&[0x49], -1, red)), (red, red));
             }
             // Code is as faint as the line it's in.
-            assert_eq!((colored(&[0x49], -1, [0.66, 0.05, 0.87, ours(0.8)]), colored(&[], -1, [0.66, 0.05, 0.87, ours(0.8)])), ([0.66, 0.05, 0.87, ours(0.8)], grey));
-            for (flags, mention, color) in [(&[0x49][..], -1, WHITE), (&[0x4e], -1, WHITE), (&[0x4c], -1, WHITE), (&[], -1, RED), (&[0x4e], 3, RED), (&[0x4e, 0x57], -1, RED), (&[0x4a, 0x57], -1, RED), (&[0x4a, 0x53], -1, RED), (&[0x4c, 0x53], -1, RED), (&[0x4a], -1, WHITE), (&[0x46, 0x47, 0x48], -1, RED)] {
+            assert_eq!(
+                (colored(&[0x49], -1, [0.66, 0.05, 0.87, ours(0.8)]), colored(&[], -1, [0.66, 0.05, 0.87, ours(0.8)])),
+                ([0.66, 0.05, 0.87, ours(0.8)], grey)
+            );
+            for (flags, mention, color) in [
+                (&[0x49][..], -1, WHITE),
+                (&[0x4e], -1, WHITE),
+                (&[0x4c], -1, WHITE),
+                (&[], -1, RED),
+                (&[0x4e], 3, RED),
+                (&[0x4e, 0x57], -1, RED),
+                (&[0x4a, 0x57], -1, RED),
+                (&[0x4a, 0x53], -1, RED),
+                (&[0x4c, 0x53], -1, RED),
+                (&[0x4a], -1, WHITE),
+                (&[0x46, 0x47, 0x48], -1, RED),
+            ] {
                 assert_eq!(colored(flags, mention, color), grey, "{flags:x?}");
             }
             // "(edited)" in one of our lines: Discord's colour for muted text, or red in a deleted message, neither underlined nor struck through, and no link. The rest of the line stays.
@@ -585,8 +711,15 @@ mod tests {
                 (std::ptr::read_volatile(&out), std::ptr::read_volatile(p.as_ptr().add(0x46) as *const [u8; 8]))
             };
             let red = [RED[0], RED[1], RED[2], ours(0.8)];
-            for link in [0, 1] { assert_eq!((edited([0, 1, 1, 0, link, 0, 0, 0], line), edited([1, 1, 1, 0, link, 0, 0, 0], red)), ((grey, [0, 0, 0, 0, 0, 0, 1, 0]), (red, [1, 0, 0, 0, 0, 0, 0, 0]))) }
-            for (flags, color) in [([0, 1, 0, 0, 1, 0, 0, 0], line), ([1, 0, 1, 0, 0, 0, 0, 0], line), ([0, 1, 1, 0, 1, 0, 0, 0], WHITE)] { assert_eq!(edited(flags, color), (grey, flags)) }
+            for link in [0, 1] {
+                assert_eq!(
+                    (edited([0, 1, 1, 0, link, 0, 0, 0], line), edited([1, 1, 1, 0, link, 0, 0, 0], red)),
+                    ((grey, [0, 0, 0, 0, 0, 0, 1, 0]), (red, [1, 0, 0, 0, 0, 0, 0, 0]))
+                )
+            }
+            for (flags, color) in [([0, 1, 0, 0, 1, 0, 0, 0], line), ([1, 0, 1, 0, 0, 0, 0, 0], line), ([0, 1, 1, 0, 1, 0, 0, 0], WHITE)] {
+                assert_eq!(edited(flags, color), (grey, flags))
+            }
             // What's drawn for it has a size of its own, unlike what's drawn for anything else, and as a link it does nothing.
             let next: extern "win64" fn(*mut f32, *mut u32, *const u8) -> *mut f32 = std::mem::transmute(at.add(size));
             let sized = |p: *const u8| -> [u32; 2] {
@@ -600,7 +733,9 @@ mod tests {
                 let mut more = [0u8; 0x270];
                 more[0x48] = 7;
                 let mut text = [0u64; 21];
-                if link { text[19] = more.as_mut_ptr() as u64 }
+                if link {
+                    text[19] = more.as_mut_ptr() as u64
+                }
                 let (yes, same): (u8, u64);
                 asm!("push rbx", "mov rbx, 77", "mov r15, rsp", "and rsp, -16", "call r14", "setne r12b", "mov rsp, r15", "mov r15, rbx", "pop rbx",
                     in("r14") at.add(click), inout("rax") text.as_ptr() => _, inout("rdx") &does as *const u8 => _, inout("r12b") 0u8 => yes, out("r15") same, out("rcx") _, out("r8") _, out("r9") _, out("r10") _, out("r11") _);
@@ -647,7 +782,9 @@ mod tests {
                 let mut frame = [0u64; 24];
                 let p = (frame.as_mut_ptr() as *mut u8).add(0x40);
                 let mut b = other;
-                if !edited { b[0x48] = 0 }
+                if !edited {
+                    b[0x48] = 0
+                }
                 std::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
                 color([9f32; 4].as_mut_ptr(), 7, 8, style.as_ptr(), p);
                 let mut out = [0u32; 42];
@@ -674,7 +811,11 @@ mod tests {
         let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
         let pe = Pe::open(std::path::Path::new(&p)).unwrap();
         let (b, p) = find_all(&pe).unwrap().place(pe.base, pe.base + 0x3000_0000).unwrap();
-        println!("{:x?} {:x?}", b[code().2..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(), p.iter().map(|p| p.rva).collect::<Vec<_>>());
+        println!(
+            "{:x?} {:x?}",
+            b[code().2..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>(),
+            p.iter().map(|p| p.rva).collect::<Vec<_>>()
+        );
         // Seven kinds of lines and four uses of a piece's colour; ten functions draw pieces, with two calls each, and in each are two checks of a link, changed in four parts.
         // Then what the chat has of its own: one place for lines and three for pieces.
         assert_eq!(p.len(), 7 + 4 + 10 * 2 + 10 * 2 * 4 + 1 + 3);

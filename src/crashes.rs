@@ -8,7 +8,15 @@ use std::path::Path;
 const SWITCHES: [&str; 2] = ["DISCORD_DESKTOP_CRASH_REPORTS", "DISCORD_CLIPS_CRASH_REPORTS"];
 
 /// For every program that's started from here on.
-pub fn block(on: bool) { for s in SWITCHES { if on { std::env::set_var(s, "0") } else { std::env::remove_var(s) } } }
+pub fn block(on: bool) {
+    for s in SWITCHES {
+        if on {
+            std::env::set_var(s, "0")
+        } else {
+            std::env::remove_var(s)
+        }
+    }
+}
 
 /// Removes the reports that wait to be sent: a start without cutecord would send them. Discord mustn't be running.
 /// How many there were.
@@ -35,7 +43,9 @@ mod tests {
         let q = root.join("phoenix").join("crashes").join("sentry-queue");
         assert_eq!(drop_unsent(&root), 0);
         std::fs::create_dir_all(&q).unwrap();
-        for f in [q.join("1-dump.envelope"), q.join("2-dump.envelope"), q.join("other.txt"), q.parent().unwrap().join("sentry-user")] { std::fs::write(f, "x").unwrap() }
+        for f in [q.join("1-dump.envelope"), q.join("2-dump.envelope"), q.join("other.txt"), q.parent().unwrap().join("sentry-user")] {
+            std::fs::write(f, "x").unwrap()
+        }
         assert_eq!(drop_unsent(&root), 2);
         assert!(q.join("other.txt").exists() && q.parent().unwrap().join("sentry-user").exists() && !q.join("1-dump.envelope").exists());
         std::fs::remove_dir_all(root).unwrap();

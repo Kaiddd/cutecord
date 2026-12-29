@@ -15,7 +15,9 @@ fn hash(name: &str) -> u32 {
     let mut h = 0u32;
     let chunks = name.as_bytes().chunks_exact(4);
     let tail = chunks.remainder().iter().rev().fold(0u32, |a, b| a << 8 | *b as u32);
-    for c in chunks { h = (h ^ mix(u32::from_le_bytes(c.try_into().unwrap()))).rotate_left(13).wrapping_mul(5).wrapping_add(0xe654_6b64) }
+    for c in chunks {
+        h = (h ^ mix(u32::from_le_bytes(c.try_into().unwrap()))).rotate_left(13).wrapping_mul(5).wrapping_add(0xe654_6b64)
+    }
     h ^= mix(tail);
     h ^= name.len() as u32;
     h = (h ^ h >> 16).wrapping_mul(0x85eb_ca6b);
@@ -29,14 +31,22 @@ pub fn grant(ready: &mut Value, me: &str, names: &[String]) -> bool {
     let ours = |r: &Value| r[0].as_u64().is_some_and(|h| ids.contains(&h));
     let Some(d) = ready.as_object_mut() else { return false };
     let apex = d.entry("apex_experiments").or_insert(Value::Null);
-    if apex.is_null() { *apex = json!({ "assignments": {} }) }
+    if apex.is_null() {
+        *apex = json!({ "assignments": {} })
+    }
     // Anything that doesn't look as expected is left exactly as Discord sent it.
     let Some(users) = apex.get_mut("assignments").and_then(Value::as_object_mut).map(|a| a.entry("1").or_insert_with(|| json!({}))) else { return false };
-    if !users.is_object() { return false }
+    if !users.is_object() {
+        return false;
+    }
     let unit = &mut users[me];
-    if unit.is_null() { *unit = json!({ "evaluation_id": "", "assignments": [] }) }
+    if unit.is_null() {
+        *unit = json!({ "evaluation_id": "", "assignments": [] })
+    }
     let Some(rows) = unit.get_mut("assignments").and_then(Value::as_array_mut) else { return false };
-    if me.is_empty() || rows.iter().any(|r| ours(r) && r[1].as_i64().unwrap_or(0) > 0) { return false }
+    if me.is_empty() || rows.iter().any(|r| ours(r) && r[1].as_i64().unwrap_or(0) > 0) {
+        return false;
+    }
     rows.retain(|r| !ours(r));
     rows.extend(ids.iter().map(|h| json!([h, 1, 0, 1, 1, null])));
     true
@@ -45,7 +55,9 @@ pub fn grant(ready: &mut Value, me: &str, names: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn names() -> Vec<String> { KNOWN.iter().map(|n| n.to_string()).collect() }
+    fn names() -> Vec<String> {
+        KNOWN.iter().map(|n| n.to_string()).collect()
+    }
     #[test]
     fn hashes_match_the_client() {
         assert_eq!(KNOWN.iter().map(|n| hash(n)).collect::<Vec<_>>(), [0x6494_4111, 0x1a0f_14d5, 0x3397_9dda, 0xdf53_fb00]);

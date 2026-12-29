@@ -4,9 +4,19 @@
 //! actions with a mark of ours; clicks.rs tells cutecord about it, which copies the file and then has the button show
 //! a check mark for two seconds. The text is the one in the preview, kept in shared memory when the button is made:
 //! like in Vencord, nothing is downloaded for it.
-use crate::{clicks, launch, app::App, scan::{Patch, Pe}, sidebar::Extension, state::*, tools};
+use crate::{
+    app::App,
+    clicks, launch,
+    scan::{Patch, Pe},
+    sidebar::Extension,
+    state::*,
+    tools,
+};
 use anyhow::{bail, Context, Result};
-use std::{sync::{atomic::Ordering, Arc}, time::Duration};
+use std::{
+    sync::{atomic::Ordering, Arc},
+    time::Duration,
+};
 
 /// Shared memory, after 8 bytes: the message and file that were just copied, and how many texts were kept. From 40h on
 /// the last `KEPT` of those: message, file, length and text.
@@ -181,25 +191,43 @@ cc_copy:
 cc_copy_slots: .fill 17, 8, 0
 cc_copy_end:
 "#, kept = const KEPT, each = const EACH, longest = const LONGEST);
-extern "C" { fn cc_copy(); static cc_copy_slots: u8; static cc_copy_end: u8; }
+extern "C" {
+    fn cc_copy();
+    static cc_copy_slots: u8;
+    static cc_copy_end: u8;
+}
 
 /// What the instructions read, in this order: functions (box, size, set size, id, flex, invisible, button, action,
 /// finish, add, "whole file" button), the shared memory, and numbers (where the caller keeps what's in the preview, where the colour is, the icons, the action, whether that has the text where it was).
-struct Slots { functions: [usize; 11], numbers: [usize; 5] }
+struct Slots {
+    functions: [usize; 11],
+    numbers: [usize; 5],
+}
 
-fn at(p: *const u8) -> usize { p as usize - cc_copy as *const () as usize }
+fn at(p: *const u8) -> usize {
+    p as usize - cc_copy as *const () as usize
+}
 impl Slots {
     fn fill(&self, calls: Vec<(Patch, usize)>) -> Extension {
         let (n, slots) = (at(&raw const cc_copy_end), at(&raw const cc_copy_slots));
         let mut code = unsafe { std::slice::from_raw_parts(cc_copy as *const () as *const u8, n) }.to_vec();
-        for (i, n) in self.numbers.iter().enumerate() { code[slots + 96 + i * 8..][..8].copy_from_slice(&n.to_le_bytes()) }
+        for (i, n) in self.numbers.iter().enumerate() {
+            code[slots + 96 + i * 8..][..8].copy_from_slice(&n.to_le_bytes())
+        }
         Extension::hooks(code, slots + 88, self.functions.iter().enumerate().map(|(i, f)| (slots + i * 8, *f)).collect(), calls)
     }
 }
 
-fn int(b: &[u8]) -> usize { i32::from_le_bytes(b.try_into().unwrap()) as isize as usize }
-fn regex(s: &str) -> Result<regex::bytes::Regex> { Ok(regex::bytes::RegexBuilder::new(&format!("(?s-u){s}")).size_limit(1 << 24).build()?) }
-fn code(pe: &Pe, f: usize) -> Result<(usize, &[u8])> { let (a, z) = pe.function_range(f)?; Ok((a, pe.bytes(a, z - a).context("file previews: no code")?)) }
+fn int(b: &[u8]) -> usize {
+    i32::from_le_bytes(b.try_into().unwrap()) as isize as usize
+}
+fn regex(s: &str) -> Result<regex::bytes::Regex> {
+    Ok(regex::bytes::RegexBuilder::new(&format!("(?s-u){s}")).size_limit(1 << 24).build()?)
+}
+fn code(pe: &Pe, f: usize) -> Result<(usize, &[u8])> {
+    let (a, z) = pe.function_range(f)?;
+    Ok((a, pe.bytes(a, z - a).context("file previews: no code")?))
+}
 
 /// Discord's "whole file" button: its function, and what that does.
 fn like(pe: &Pe) -> Result<(usize, regex::bytes::Captures<'_>)> {
@@ -215,7 +243,10 @@ fn like(pe: &Pe) -> Result<(usize, regex::bytes::Captures<'_>)> {
         r".{7}\x48\x89\xf1\xe8(....)\x90.{14}\x48\x89\xc2\xe8(....)\x90.{14}\x48\x89\xc2\xe8(....)\x90"))?.captures(d).context("file previews: another button")?;
     Ok((whole, c))
 }
-fn to(a: usize, c: &regex::bytes::Captures, i: usize) -> usize { let m = c.get(i).unwrap(); (a + m.end()).wrapping_add(int(m.as_bytes())) }
+fn to(a: usize, c: &regex::bytes::Captures, i: usize) -> usize {
+    let m = c.get(i).unwrap();
+    (a + m.end()).wrapping_add(int(m.as_bytes()))
+}
 /// The function that makes a button with an icon, and the icons for a copy button: to copy, copied, and too large.
 pub fn icons(pe: &Pe) -> Result<(usize, usize)> {
     let (whole, c) = like(pe)?;
@@ -230,13 +261,24 @@ pub fn icons(pe: &Pe) -> Result<(usize, usize)> {
 pub fn find(pe: &Pe) -> Result<Extension> {
     let ((whole, c), (button, icons)) = (like(pe)?, icons(pe)?);
     let to = |i| to(whole, &c, i);
-    if to(12) != to(13) { bail!("file previews: another button") }
+    if to(12) != to(13) {
+        bail!("file previews: another button")
+    }
 
     // Its caller: mov rcx, [rbp+n]; cmp qword [rcx], -1; setne cl; and r14b, cl; ..; mov rcx, rax; call
     let [call] = pe.callers(whole)?[..] else { bail!("file previews: several places") };
     let (from, d) = code(pe, call)?;
-    let shown = regex(r"\x48\x8b\x8d(....)\x48\x83\x39\xff\x0f\x95\xc1\x41\x20\xce\x44\x88\xb5.{20,80}\x48\x89\xc1\xe8$")?.captures(&d[..call + 1 - from]).context("file previews: another place")?;
-    let patch = |call: usize| Ok::<_, anyhow::Error>(Patch { what: "file previews".into(), rva: call + 1, old: pe.bytes(call + 1, 4).context("file previews: no call")?.into(), new: vec![] });
+    let shown = regex(r"\x48\x8b\x8d(....)\x48\x83\x39\xff\x0f\x95\xc1\x41\x20\xce\x44\x88\xb5.{20,80}\x48\x89\xc1\xe8$")?
+        .captures(&d[..call + 1 - from])
+        .context("file previews: another place")?;
+    let patch = |call: usize| {
+        Ok::<_, anyhow::Error>(Patch {
+            what: "file previews".into(),
+            rva: call + 1,
+            old: pe.bytes(call + 1, 4).context("file previews: no call")?.into(),
+            new: vec![],
+        })
+    };
 
     // The preview's text is compared with one from before: mov rax, [rbp+n]; mov rdx, [rax+18h]; mov r8, [rax+20h]
     let n = &shown[1];
@@ -248,14 +290,23 @@ pub fn find(pe: &Pe) -> Result<Extension> {
 
 /// Where the shared memory is (0: there's no button), and what was copied last.
 #[derive(Default)]
-pub struct Copied { pub at: usize, last: [u64; 2] }
-impl Copied { pub fn new(at: usize) -> Self { Self { at, last: [0; 2] } } }
+pub struct Copied {
+    pub at: usize,
+    last: [u64; 2],
+}
+impl Copied {
+    pub fn new(at: usize) -> Self {
+        Self { at, last: [0; 2] }
+    }
+}
 /// The text of the preview with this button, if it was kept. `read`: some of the shared memory.
 fn kept(what: [u64; 2], read: impl Fn(usize, usize) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     let head = |at| Some(read(at, 24)?.chunks(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect::<Vec<_>>());
     (0..KEPT).map(|i| 0x40 + i * EACH).find_map(|at| {
         let h = head(at)?;
-        if h[..2] != what || h[2] == 0 || h[2] > LONGEST as u64 { return None }
+        if h[..2] != what || h[2] == 0 || h[2] > LONGEST as u64 {
+            return None;
+        }
         let t = read(at + 24, h[2] as usize)?;
         // Another one may have taken its place by now.
         (head(at)? == h).then_some(t)
@@ -271,27 +322,40 @@ fn file(m: &serde_json::Value, a: u64) -> Option<&serde_json::Value> {
 
 /// The button was pressed, on the thread of the page.
 pub fn pressed(app: &Arc<App>, [message, a]: [u64; 2]) {
-    if app.copied.lock().unwrap().last == [message, a] { return }
+    if app.copied.lock().unwrap().last == [message, a] {
+        return;
+    }
     let app = app.clone();
     app.rt.clone().spawn(async move {
         let m = app.st().messages.get(&message.to_string()).map(|c| c.msg.clone());
         let (pid, at) = (app.pid.load(Ordering::Relaxed), app.copied.lock().unwrap().at);
         let r = match m.as_ref().and_then(|m| file(m, a)) {
-            Some(f) => match kept([message, a], |o, n| launch::peek(pid, at + o, n)).filter(|t| f["size"].as_u64() == Some(t.len() as u64)).and_then(|t| String::from_utf8(t).ok()) {
-                Some(t) => { crate::win::copy(&t); Ok("Copied to clipboard!".into()) }
+            Some(f) => match kept([message, a], |o, n| launch::peek(pid, at + o, n))
+                .filter(|t| f["size"].as_u64() == Some(t.len() as u64))
+                .and_then(|t| String::from_utf8(t).ok())
+            {
+                Some(t) => {
+                    crate::win::copy(&t);
+                    Ok("Copied to clipboard!".into())
+                }
                 None => tools::copy_attachment(&app, f).await,
             },
             None => Err("This message isn't loaded anymore".into()),
         };
         let done = r.is_ok();
         crate::pop::send(&app, tools::told(r));
-        if !done { return }
+        if !done {
+            return;
+        }
         let channel = m.as_ref().and_then(|m| m.s("channel_id")).unwrap_or_default();
         show(&app, [message, a], channel);
         tokio::time::sleep(Duration::from_secs(2)).await;
         // Something else may have been copied since.
-        if app.copied.lock().unwrap().last == [message, a] { show(&app, [0; 2], channel) }
-        else { app.redraw(channel, &message.to_string()) }
+        if app.copied.lock().unwrap().last == [message, a] {
+            show(&app, [0; 2], channel)
+        } else {
+            app.redraw(channel, &message.to_string())
+        }
     });
 
     fn show(app: &App, what: [u64; 2], channel: &str) {
@@ -310,7 +374,8 @@ mod tests {
     use std::sync::Mutex;
     use windows_sys::Win32::System::Memory::*;
     // Like in reacted.rs: the stand-ins destroy every register they may.
-    core::arch::global_asm!(r#"
+    core::arch::global_asm!(
+        r#"
     .macro cc_copy_as name
     .globl cc_copy_\name
     cc_copy_\name:
@@ -327,47 +392,107 @@ mod tests {
     cc_copy_as finish
     cc_copy_as add
     cc_copy_as whole
-    "#);
+    "#
+    );
     extern "C" {
         fn cc_reacted_test(f: usize, regs: *const u64, out: *mut u64);
-        fn cc_copy_div(); fn cc_copy_set_size(); fn cc_copy_id(); fn cc_copy_flex(); fn cc_copy_hide(); fn cc_copy_button(); fn cc_copy_action(); fn cc_copy_finish(); fn cc_copy_add(); fn cc_copy_whole();
+        fn cc_copy_div();
+        fn cc_copy_set_size();
+        fn cc_copy_id();
+        fn cc_copy_flex();
+        fn cc_copy_hide();
+        fn cc_copy_button();
+        fn cc_copy_action();
+        fn cc_copy_finish();
+        fn cc_copy_add();
+        fn cc_copy_whole();
     }
     static DID: Mutex<Vec<String>> = Mutex::new(vec![]);
     static ACTION: Mutex<[u64; 17]> = Mutex::new([0; 17]);
-    fn did(s: String) { DID.lock().unwrap().push(s) }
-    fn read<T: Copy>(p: usize) -> T { unsafe { (p as *const T).read_unaligned() } }
-    fn text(p: usize, n: usize) -> String { unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, n)).into() } }
-    #[no_mangle] extern "C" fn cc_copy_do_div() -> usize { 100 }
+    fn did(s: String) {
+        DID.lock().unwrap().push(s)
+    }
+    fn read<T: Copy>(p: usize) -> T {
+        unsafe { (p as *const T).read_unaligned() }
+    }
+    fn text(p: usize, n: usize) -> String {
+        unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, n)).into() }
+    }
+    #[no_mangle]
+    extern "C" fn cc_copy_do_div() -> usize {
+        100
+    }
     // The size is whatever the function before left in xmm0.
-    #[no_mangle] extern "C" fn cc_copy_do_set_size(e: usize, n: f32) -> usize { assert_eq!((e, n.to_bits()), (100, 0xdeaddead)); e }
-    #[no_mangle] extern "C" fn cc_copy_do_id(e: usize, p: usize, n: usize) -> usize { did(text(p, n)); e }
-    #[no_mangle] extern "C" fn cc_copy_do_flex(e: usize) -> usize { e }
-    #[no_mangle] extern "C" fn cc_copy_do_hide(e: usize) -> usize { did("hide".into()); e }
-    #[no_mangle] extern "C" fn cc_copy_do_button(out: *mut u8, p: usize, n: usize, icon: u16, label: usize) -> usize {
+    #[no_mangle]
+    extern "C" fn cc_copy_do_set_size(e: usize, n: f32) -> usize {
+        assert_eq!((e, n.to_bits()), (100, 0xdeaddead));
+        e
+    }
+    #[no_mangle]
+    extern "C" fn cc_copy_do_id(e: usize, p: usize, n: usize) -> usize {
+        did(text(p, n));
+        e
+    }
+    #[no_mangle]
+    extern "C" fn cc_copy_do_flex(e: usize) -> usize {
+        e
+    }
+    #[no_mangle]
+    extern "C" fn cc_copy_do_hide(e: usize) -> usize {
+        did("hide".into());
+        e
+    }
+    #[no_mangle]
+    extern "C" fn cc_copy_do_button(out: *mut u8, p: usize, n: usize, icon: u16, label: usize) -> usize {
         assert_eq!(read::<u8>(label), 0x18);
         did(format!("{} {icon} {}", text(p, n), text(read(label + 8), read(label + 16))));
         unsafe { out.write_bytes(0xaa, 0x108) }
         out as usize
     }
-    #[no_mangle] extern "C" fn cc_copy_do_action(out: *mut u8, b: *const u8, a: usize) -> usize {
+    #[no_mangle]
+    extern "C" fn cc_copy_do_action(out: *mut u8, b: *const u8, a: usize) -> usize {
         *ACTION.lock().unwrap() = read(a);
-        unsafe { out.copy_from_nonoverlapping(b, 0x108); (out.add(0xc8) as *mut u64).write_unaligned(1) }
+        unsafe {
+            out.copy_from_nonoverlapping(b, 0x108);
+            (out.add(0xc8) as *mut u64).write_unaligned(1)
+        }
         out as usize
     }
-    #[no_mangle] extern "C" fn cc_copy_do_finish(b: usize) -> usize {
+    #[no_mangle]
+    extern "C" fn cc_copy_do_finish(b: usize) -> usize {
         assert_eq!((read::<f32>(b + 0xf8), read::<u32>(b + 0xe8), read::<u64>(b + 0xec), read::<u32>(b + 0x104)), (20., 1, 0xc0102, 0xaaaaaa00));
         did(format!("button, click {}", read::<u64>(b + 0xc8) == 1));
         7
     }
-    #[no_mangle] extern "C" fn cc_copy_do_add(p: usize, c: usize) -> usize { did(format!("add {c} to {p}")); p }
-    #[no_mangle] extern "C" fn cc_copy_do_whole(p: usize, a: usize) -> usize { did(format!("whole {a:x}")); p }
+    #[no_mangle]
+    extern "C" fn cc_copy_do_add(p: usize, c: usize) -> usize {
+        did(format!("add {c} to {p}"));
+        p
+    }
+    #[no_mangle]
+    extern "C" fn cc_copy_do_whole(p: usize, a: usize) -> usize {
+        did(format!("whole {a:x}"));
+        p
+    }
 
     #[test]
     fn the_button_is_added() {
         let mut mem = vec![0u64; ROOM / 8];
         let shared = mem.as_mut_ptr();
         let words = "fn main() {}\n\u{fc}";
-        let functions = [cc_copy_div as *const () as usize, cc_copy_flex as *const () as usize, cc_copy_set_size as *const () as usize, cc_copy_id as *const () as usize, cc_copy_flex as *const () as usize, cc_copy_hide as *const () as usize, cc_copy_button as *const () as usize, cc_copy_action as *const () as usize, cc_copy_finish as *const () as usize, cc_copy_add as *const () as usize, cc_copy_whole as *const () as usize];
+        let functions = [
+            cc_copy_div as *const () as usize,
+            cc_copy_flex as *const () as usize,
+            cc_copy_set_size as *const () as usize,
+            cc_copy_id as *const () as usize,
+            cc_copy_flex as *const () as usize,
+            cc_copy_hide as *const () as usize,
+            cc_copy_button as *const () as usize,
+            cc_copy_action as *const () as usize,
+            cc_copy_finish as *const () as usize,
+            cc_copy_add as *const () as usize,
+            cc_copy_whole as *const () as usize,
+        ];
         let mut x = Slots { functions, numbers: [8, 16, 1 | 2 << 16 | 3 << 32, 0x93, 1] }.fill(vec![]);
         x.share(shared as usize);
         let theme = [0u64, 0, 0xc0102];
@@ -382,7 +507,9 @@ mod tests {
             // Every register but the volatile ones is afterwards what it was.
             let call = |f: usize, set: &[(usize, u64)]| {
                 let mut regs: [u64; 17] = std::array::from_fn(|i| 0x1111 * (i as u64 + 1));
-                for (i, v) in set { regs[*i] = *v }
+                for (i, v) in set {
+                    regs[*i] = *v
+                }
                 let mut out = regs;
                 cc_reacted_test(p as usize + f, regs.as_ptr(), out.as_mut_ptr());
                 assert_eq!(out[1..], regs[1..]);
@@ -412,7 +539,11 @@ mod tests {
             assert_eq!((kept([message, a], read).unwrap(), shared.add(3).read_volatile()), (words.as_bytes().to_vec(), 1));
             assert!(kept([message, 1], read).is_none());
             // Later ones take the place of the first.
-            for i in 0..KEPT as u64 { *(made[3] as *mut u64) = i; draw(1, 0, 0); assert!(kept([message, i], read).is_some()) }
+            for i in 0..KEPT as u64 {
+                *(made[3] as *mut u64) = i;
+                draw(1, 0, 0);
+                assert!(kept([message, i], read).is_some())
+            }
             assert!(kept([message, 5678], read).is_none());
             *(made[3] as *mut u64) = 5678;
             // Another file, then this one was copied.
@@ -435,7 +566,9 @@ mod tests {
     #[test]
     fn the_right_file_is_found() {
         let m = serde_json::json!({ "attachments": [{ "id": "7", "n": 0 }, { "id": "8", "n": 1 }], "message_snapshots": [{ "message": { "attachments": [{ "id": "9", "n": 2 }] } }] });
-        for (a, n) in [(7, 0), (8, 1), (9, 2), (0, 0), (1, 1)] { assert_eq!(file(&m, a).unwrap()["n"], n) }
+        for (a, n) in [(7, 0), (8, 1), (9, 2), (0, 0), (1, 1)] {
+            assert_eq!(file(&m, a).unwrap()["n"], n)
+        }
         assert!(file(&m, 1234).is_none());
     }
 }

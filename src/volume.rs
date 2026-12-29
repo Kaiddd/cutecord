@@ -17,7 +17,14 @@ pub type Boosts = BTreeMap<String, f32>;
 
 fn varint(b: &[u8], at: &mut usize) -> Option<u64> {
     let mut v = 0;
-    for s in (0..64).step_by(7) { let x = *b.get(*at)?; *at += 1; v |= ((x & 127) as u64) << s; if x < 128 { return Some(v) } }
+    for s in (0..64).step_by(7) {
+        let x = *b.get(*at)?;
+        *at += 1;
+        v |= ((x & 127) as u64) << s;
+        if x < 128 {
+            return Some(v);
+        }
+    }
     None
 }
 /// (field number, wire type, value range) of each field in `b[from..to]`.
@@ -25,8 +32,22 @@ pub fn fields(b: &[u8], from: usize, to: usize) -> Option<Vec<(u64, u64, usize, 
     let (mut at, mut out) = (from, vec![]);
     while at < to {
         let k = varint(b, &mut at)?;
-        let n = match k & 7 { 0 => { let s = at; varint(b, &mut at)?; let n = at - s; at = s; n } 1 => 8, 5 => 4, 2 => varint(b, &mut at)? as usize, _ => return None };
-        if at.checked_add(n)? > to { return None }
+        let n = match k & 7 {
+            0 => {
+                let s = at;
+                varint(b, &mut at)?;
+                let n = at - s;
+                at = s;
+                n
+            }
+            1 => 8,
+            5 => 4,
+            2 => varint(b, &mut at)? as usize,
+            _ => return None,
+        };
+        if at.checked_add(n)? > to {
+            return None;
+        }
         out.push((k >> 3, k & 7, at, at + n));
         at += n;
     }
@@ -40,7 +61,9 @@ fn volumes(b: &[u8]) -> Option<Vec<(String, usize)>> {
             let e = fields(b, a, z)?;
             let id = e.iter().find(|f| f.0 == 1 && f.1 == 1).map(|f| u64::from_le_bytes(b[f.2..f.3].try_into().unwrap()));
             let (Some(id), Some(v)) = (id, e.iter().find(|f| f.0 == 2 && f.1 == 2)) else { continue };
-            if let Some(f) = fields(b, v.2, v.3)?.iter().find(|f| f.0 == 2 && f.1 == 5) { out.push((format!("{}/{id}", if ctx == 1 { "user" } else { "stream" }), f.2)) }
+            if let Some(f) = fields(b, v.2, v.3)?.iter().find(|f| f.0 == 2 && f.1 == 5) {
+                out.push((format!("{}/{id}", if ctx == 1 { "user" } else { "stream" }), f.2))
+            }
         }
     }
     Some(out)
@@ -51,23 +74,49 @@ fn edit(proto: &mut Value, mut f: impl FnMut(&str, f32) -> f32) -> bool {
     for (k, at) in volumes(&b).unwrap_or_default() {
         let old = f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         let new = f(&k, old);
-        if new != old { b[at..at + 4].copy_from_slice(&new.to_le_bytes()); changed = true }
+        if new != old {
+            b[at..at + 4].copy_from_slice(&new.to_le_bytes());
+            changed = true
+        }
     }
-    if changed { *proto = STANDARD.encode(b).into() }
+    if changed {
+        *proto = STANDARD.encode(b).into()
+    }
     changed
 }
 
 /// Settings on their way to Discord. Returns whether they were changed; `boosts` is updated. The slider is what limits them.
 pub fn outgoing(proto: &mut Value, boosts: &mut Boosts) -> bool {
-    edit(proto, |k, v| if v > NORMAL_MAX { boosts.insert(k.into(), v); NORMAL_MAX } else { boosts.remove(k); v })
+    edit(proto, |k, v| {
+        if v > NORMAL_MAX {
+            boosts.insert(k.into(), v);
+            NORMAL_MAX
+        } else {
+            boosts.remove(k);
+            v
+        }
+    })
 }
 /// Settings coming from Discord. A volume set lower on another device wins over the boost.
-pub fn incoming(proto: &mut Value, boosts: &Boosts) { edit(proto, |k, v| if v == NORMAL_MAX { boosts.get(k).copied().unwrap_or(v) } else { v }); }
+pub fn incoming(proto: &mut Value, boosts: &Boosts) {
+    edit(proto, |k, v| if v == NORMAL_MAX { boosts.get(k).copied().unwrap_or(v) } else { v });
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn len(f: u64, b: &[u8]) -> Vec<u8> { let mut o = vec![]; let mut v = f << 3 | 2; while v > 127 { o.push(v as u8 | 128); v >>= 7 } o.push(v as u8); o.push(b.len() as u8); o.extend(b); o }
+    fn len(f: u64, b: &[u8]) -> Vec<u8> {
+        let mut o = vec![];
+        let mut v = f << 3 | 2;
+        while v > 127 {
+            o.push(v as u8 | 128);
+            v >>= 7
+        }
+        o.push(v as u8);
+        o.push(b.len() as u8);
+        o.extend(b);
+        o
+    }
     fn proto(v: f32) -> Value {
         let setting = [&[8u8, 1, 0x15][..], &v.to_le_bytes(), &[0x19, 1, 2, 3, 4, 5, 6, 7, 8]].concat();
         let entry = [&[9u8][..], &77u64.to_le_bytes(), &len(2, &setting)].concat();
@@ -87,6 +136,10 @@ mod tests {
     }
     #[test]
     fn anything_else_is_untouched() {
-        for s in ["", "AAAA", "//////8=", "not base64!"] { let mut v = Value::from(s); assert!(!outgoing(&mut v, &mut Boosts::new())); assert_eq!(v, s) }
+        for s in ["", "AAAA", "//////8=", "not base64!"] {
+            let mut v = Value::from(s);
+            assert!(!outgoing(&mut v, &mut Boosts::new()));
+            assert_eq!(v, s)
+        }
     }
 }

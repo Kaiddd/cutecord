@@ -3,7 +3,11 @@
 //! Vencord gives a deleted message its own values for some of the names Discord's colours have, and everything in it picks
 //! those up. The client has one list of colours for all of its window, and makes what's below a message's text in one call.
 //! For a deleted one, our code has the same names mean Vencord's colours for as long as that call takes.
-use crate::{logged, scan::{Patch, Pe}, sidebar::Extension};
+use crate::{
+    logged,
+    scan::{Patch, Pe},
+    sidebar::Extension,
+};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 
@@ -18,7 +22,8 @@ const BEFORE: usize = 0x278;
 
 // The slots: the shared memory, Discord's function, where the id is in a message, and where the theme is in the second thing the
 // function gets. Then where the colours are in the theme, four bytes each.
-core::arch::global_asm!(r#"
+core::arch::global_asm!(
+    r#"
 .globl cc_embeds_below
 .globl cc_embeds_slots
 .globl cc_embeds_names
@@ -90,8 +95,14 @@ cc_embeds_below:
 cc_embeds_slots: .fill 4, 8, 0
 cc_embeds_names: .fill 5, 4, 0
 cc_embeds_end:
-"#);
-extern "C" { fn cc_embeds_below(); static cc_embeds_slots: u8; static cc_embeds_names: u8; static cc_embeds_end: u8; }
+"#
+);
+extern "C" {
+    fn cc_embeds_below();
+    static cc_embeds_slots: u8;
+    static cc_embeds_names: u8;
+    static cc_embeds_end: u8;
+}
 
 /// The instructions, and where the slots and the places of the colours are.
 fn code() -> (Vec<u8>, usize, usize) {
@@ -109,10 +120,14 @@ pub fn places(pe: &Pe, names: &[&str]) -> Result<Vec<usize>> {
     let mut lists = vec![];
     for at in pe.find_rdata(b"\"colors\": {")? {
         let Some(d) = (12..=17).rev().find_map(|n| pe.bytes(at, 1 << n)) else { continue };
-        if let Some(c) = all.captures(d).filter(|c| c.get(0).unwrap().start() == 0) { lists.push(one.captures_iter(c.get(1).unwrap().as_bytes()).map(|c| c.get(1).unwrap().as_bytes()).collect::<Vec<_>>()) }
+        if let Some(c) = all.captures(d).filter(|c| c.get(0).unwrap().start() == 0) {
+            lists.push(one.captures_iter(c.get(1).unwrap().as_bytes()).map(|c| c.get(1).unwrap().as_bytes()).collect::<Vec<_>>())
+        }
     }
     let Some(l) = lists.first() else { bail!("no themes") };
-    if lists.iter().any(|x| x != l) || !l.windows(2).all(|w| w[0] < w[1]) { bail!("themes with different colours") }
+    if lists.iter().any(|x| x != l) || !l.windows(2).all(|w| w[0] < w[1]) {
+        bail!("themes with different colours")
+    }
     names.iter().map(|n| l.iter().position(|x| *x == n.as_bytes()).with_context(|| format!("no colour {n}"))).collect()
 }
 
@@ -133,26 +148,42 @@ pub fn find(pe: &Pe) -> Result<Extension> {
         let (a, z) = pe.function_range(f)?;
         let d = pe.bytes(a, z - a).context("code")?;
         let (Some(s), Some(e)) = (start.captures(&d[..d.len().min(0x400)]), embeds.captures(d)) else { continue };
-        if number(&e[3]) + 8 != number(&e[1]) || number(&s[2]) != BEFORE { continue }
-        if note.captures_iter(d).any(|c| c[1] == e[2] && notes.contains(&to(a + c.get(2).unwrap().start(), &c[2]))) { found.push((a, number(&e[2]), number(&s[1]))) }
+        if number(&e[3]) + 8 != number(&e[1]) || number(&s[2]) != BEFORE {
+            continue;
+        }
+        if note.captures_iter(d).any(|c| c[1] == e[2] && notes.contains(&to(a + c.get(2).unwrap().start(), &c[2]))) {
+            found.push((a, number(&e[2]), number(&s[1])))
+        }
     }
     found.dedup();
     let [(below, id, theme)] = found[..] else { bail!("{WHAT}: found {} places below a message", found.len()) };
     // It calls itself for what's in a forwarded message, which belongs to the one it's in.
     let calls: Vec<_> = pe.callers(below)?.into_iter().filter(|c| pe.function_start(*c).is_ok_and(|f| f != below)).collect();
-    if calls.is_empty() || calls.len() > 3 { bail!("{WHAT}: {} uses", calls.len()) }
+    if calls.is_empty() || calls.len() > 3 {
+        bail!("{WHAT}: {} uses", calls.len())
+    }
 
     let at = places(pe, &NAMES).with_context(|| WHAT.to_string())?;
     // Where text gets its colour, strong and muted text are at the places those names have: mov edx, [rdi + colour] for each.
-    let strong = Regex::new(r"(?s-u)\x41\x80\x7f.\x00\x74.\x8b\x97(....)\xe9....\x41\x80\x7f.\x00\x74.\x8b\x97(....)\xe9....\x8b\x97....\xe9....\x41\x80\x7f.\x01")?;
+    let strong =
+        Regex::new(r"(?s-u)\x41\x80\x7f.\x00\x74.\x8b\x97(....)\xe9....\x41\x80\x7f.\x00\x74.\x8b\x97(....)\xe9....\x8b\x97....\xe9....\x41\x80\x7f.\x01")?;
     let (_, d) = pe.section(".text")?;
     let c = strong.captures(d).with_context(|| format!("{WHAT}: no colours to compare with"))?;
-    if (number(&c[1]), number(&c[2])) != (at[4] * 4, at[1] * 4) { bail!("{WHAT}: the colours are somewhere else") }
+    if (number(&c[1]), number(&c[2])) != (at[4] * 4, at[1] * 4) {
+        bail!("{WHAT}: the colours are somewhere else")
+    }
 
     let (mut code, slots, names) = code();
-    for (i, n) in [id, theme].into_iter().enumerate() { code[slots + 16 + i * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes()) }
-    for (i, n) in at.into_iter().enumerate() { code[names + i * 4..][..4].copy_from_slice(&((BEFORE + n * 4) as u32).to_le_bytes()) }
-    let calls = calls.into_iter().map(|c| Ok((Patch { what: WHAT.into(), rva: c + 1, old: pe.bytes(c + 1, 4).context("code")?.into(), new: vec![] }, 0))).collect::<Result<_>>()?;
+    for (i, n) in [id, theme].into_iter().enumerate() {
+        code[slots + 16 + i * 8..][..8].copy_from_slice(&(n as u64).to_le_bytes())
+    }
+    for (i, n) in at.into_iter().enumerate() {
+        code[names + i * 4..][..4].copy_from_slice(&((BEFORE + n * 4) as u32).to_le_bytes())
+    }
+    let calls = calls
+        .into_iter()
+        .map(|c| Ok((Patch { what: WHAT.into(), rva: c + 1, old: pe.bytes(c + 1, 4).context("code")?.into(), new: vec![] }, 0)))
+        .collect::<Result<_>>()?;
     Ok(Extension::hooks(code, slots, vec![(slots + 8, below)], calls))
 }
 
@@ -169,7 +200,10 @@ mod tests {
             let c = *with.add(1);
             SEEN.lock().unwrap().push(std::array::from_fn(|i| c.add(i).read_volatile()));
             let again = std::mem::take(&mut *AGAIN.lock().unwrap());
-            if again != 0 { let f: extern "win64" fn(*const u64, *const *mut u32, u8) -> u64 = std::mem::transmute(again); assert_eq!(f(message, with, small), 7100) }
+            if again != 0 {
+                let f: extern "win64" fn(*const u64, *const *mut u32, u8) -> u64 = std::mem::transmute(again);
+                assert_eq!(f(message, with, small), 7100)
+            }
             *message.add(1) + small as u64 * 1000
         }
     }
@@ -180,9 +214,13 @@ mod tests {
         let (mut c, slots, names) = code();
         let mut room = logged::tests::filled(&[100, 101]);
         let at = room.as_mut_ptr();
-        for (i, v) in [at as usize, below as *const () as usize, 8, 8].into_iter().enumerate() { c[slots + i * 8..][..8].copy_from_slice(&(v as u64).to_le_bytes()) }
+        for (i, v) in [at as usize, below as *const () as usize, 8, 8].into_iter().enumerate() {
+            c[slots + i * 8..][..8].copy_from_slice(&(v as u64).to_le_bytes())
+        }
         // The first of the six stays as it is.
-        for i in 0..5u32 { c[names + i as usize * 4..][..4].copy_from_slice(&(4 + i * 4).to_le_bytes()) }
+        for i in 0..5u32 {
+            c[names + i as usize * 4..][..4].copy_from_slice(&(4 + i * 4).to_le_bytes())
+        }
         const PLAIN: [u32; 6] = [1, 2, 3, 4, 5, 6];
         const RED: [u32; 6] = [1, 0xf04747ff, 0xf04747ff, 0xf04747ff, 0xbe3535ff, 0xbe3535ff];
         unsafe {
@@ -199,8 +237,12 @@ mod tests {
             // Only with a look for deleted messages that colours the text.
             assert_eq!(run(100), [PLAIN]);
             at.write_volatile(0xf04747ff);
-            for id in [100, 101] { assert_eq!(run(id), [RED]) }
-            for id in [0, 102, u64::MAX - 8000] { assert_eq!(run(id), [PLAIN]) }
+            for id in [100, 101] {
+                assert_eq!(run(id), [RED])
+            }
+            for id in [0, 102, u64::MAX - 8000] {
+                assert_eq!(run(id), [PLAIN])
+            }
             *AGAIN.lock().unwrap() = code as usize;
             assert_eq!(run(100), [RED, RED]);
             // Everything the caller counts on is kept.
@@ -221,7 +263,11 @@ mod tests {
         assert_eq!(places(&pe, &["activity-timebar-progress-background", "white"]).unwrap(), [0, 751]);
         assert!(places(&pe, &["no-such-colour"]).is_err());
         let (b, p) = find(&pe).unwrap().place(pe.base, pe.base + 0x3000_0000).unwrap();
-        println!("{:x?} {:x?}", b[code().1..].chunks(8).map(|c| c.iter().rev().fold(0u64, |n, b| n << 8 | *b as u64)).collect::<Vec<_>>(), p.iter().map(|p| p.rva).collect::<Vec<_>>());
+        println!(
+            "{:x?} {:x?}",
+            b[code().1..].chunks(8).map(|c| c.iter().rev().fold(0u64, |n, b| n << 8 | *b as u64)).collect::<Vec<_>>(),
+            p.iter().map(|p| p.rva).collect::<Vec<_>>()
+        );
         assert_eq!(p.len(), 1);
     }
 }
