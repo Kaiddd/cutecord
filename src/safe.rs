@@ -12,8 +12,8 @@ fn name(exe: &Path) -> String {
     let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
     format!("{exe:?} {:?} {:?}", stamp(exe), std::env::current_exe().ok().and_then(|p| stamp(&p)))
 }
-/// Exit codes of exceptions, like 0xc0000005. Ending it in the task manager isn't one.
-fn crash(code: u32) -> bool { code >= 0xc000_0000 }
+/// Exit codes of exceptions, like 0xc0000005. Ending it from outside isn't one: the task manager says 1, others -1, and closing a console or logging off 0xc000013a.
+fn crash(code: u32) -> bool { code >= 0xc000_0000 && ![u32::MAX, 0xc000_013a].contains(&code) }
 
 /// Whether code that hasn't proven itself yet may be put into Discord. Looked up when it starts.
 pub fn allowed() -> bool { !OFF.load(Ordering::Relaxed) }
@@ -31,7 +31,7 @@ mod tests {
     #[test]
     fn crashes_are_told_apart() {
         for c in [0xc000_0005, 0xc000_0409, 0xe06d_7363] { assert!(crash(c)) }
-        for c in [0, 1, 101, 0x4001_0004] { assert!(!crash(c)) }
+        for c in [0, 1, 101, 0x4001_0004, 0xc000_013a, u32::MAX] { assert!(!crash(c)) }
         let me = std::env::current_exe().unwrap();
         assert!(name(&me) == name(&me) && name(&me) != name(Path::new("other.exe")));
     }
