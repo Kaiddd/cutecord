@@ -1,7 +1,7 @@
-//! Translate's button next to the message box, before Discord's own.
+//! Buttons next to the message box, before Discord's own.
 //!
-//! Discord goes through a short list of kinds of buttons there and makes each one that this chat has. It gets a list with one
-//! more kind, whose button is made like Discord's own ones. Their icons are drawings that move, in files packed into the
+//! Discord goes through a short list of kinds of buttons there and makes each one that this chat has. It gets a list with
+//! our kinds first, whose buttons are made like Discord's own ones. Their icons are drawings that move, in files packed into the
 //! program, so ours is added to those.
 use crate::{
     launch,
@@ -13,18 +13,23 @@ use crate::{
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-/// Shared memory: the thread to tell, at 8 whether the button is there and at 9 whether it's green, then what Discord counts
-/// the users of a click with.
+/// Shared memory: the thread to tell, the visibility and state of each button from byte 8, then the click counts.
 pub const ROOM: usize = 0x1000;
 const LOOK: usize = 8;
-/// The thread message for the button, with whether it was the right mouse button.
+/// Translate left and right clicks have values 0 and 1.
 pub const CLICK: u32 = 0x8000 + 55;
 /// The button's id in Discord's window, and what it's called.
 pub const ID: &str = "cutecord-translate";
 pub const LABEL: &str = "Open Translate Modal";
-/// Our kind. Discord's own go up to 5.
+pub const SILENT_CLICK: usize = 2;
+const SILENT_ID: &str = "cutecord-silent-message";
+const ENABLE: &str = "Enable Silent Message";
+const DISABLE: &str = "Disable Silent Message";
+const BELL: u8 = 0x11;
+/// Discord's own kinds go up to 5.
 const KIND: u8 = 0x10;
 const FILE: &str = "lottie/icons/CutecordTranslate.json";
+const FILES: [&str; 3] = [FILE, "lottie/icons/CutecordBellOff.json", "lottie/icons/CutecordBellOn.json"];
 /// The most of Discord's colours that is copied, and the size of a button that there's room for.
 const THEME: usize = 0x780;
 const BUTTON: usize = 0x700;
@@ -33,6 +38,7 @@ core::arch::global_asm!(
     r#"
 .globl cc_chat
 .globl cc_chat_left
+.globl cc_chat_silent
 .globl cc_chat_right
 .globl cc_chat_drop
 .globl cc_chat_slots
@@ -42,26 +48,38 @@ core::arch::global_asm!(
 cc_chat:
     cmp byte ptr [rdx], {kind}
     je 1f
-    jmp [rip+cc_chat_slots+8]
+    cmp byte ptr [rdx], {bell}
+    jne 10f
+    lea rax, [rip+cc_chat_make_bell]
+    mov dl, {bell}
+    ret
+10: jmp [rip+cc_chat_slots+8]
 1:  lea rax, [rip+cc_chat_make]
     mov dl, {kind}
     ret
 .p2align 4
 // Makes the button in rcx, or says there's none. r8: the colours, then what this chat has.
+cc_chat_make_bell:
+    mov eax, 1
+    jmp 11f
 cc_chat_make:
-    push rbx
+    xor eax, eax
+11: push rbx
     push rsi
     push rdi
     sub rsp, 0xee0
+    mov edi, eax
     mov rbx, rcx
     mov rsi, [rip+cc_chat_slots]
-    cmp byte ptr [rsi+8], 0
+    cmp byte ptr [rsi+rdi*2+8], 0
     je 8f
     // Where there are no emojis, nothing can be written.
     mov rax, [rip+cc_chat_slots+40]
     cmp byte ptr [r8+rax], 0
     je 8f
     mov r10, [r8]
+    test edi, edi
+    jnz 12f
     cmp byte ptr [rsi+9], 0
     je 3f
     // The same colours, but green for icons.
@@ -75,18 +93,30 @@ cc_chat_make:
     mov dword ptr [rsp+rax+0x60], 0x2d7d46ff
     mov dword ptr [rsp+rax+0x64], 0x2d7d46ff
     lea r10, [rsp+0x60]
-3:  mov byte ptr [rsp+0x40], 0x18
+3:  lea rdx, [rip+16f]
+    mov r8d, {id_len}
+    lea r9, [rip+cc_chat_slots+88]
     lea rax, [rip+15f]
+    mov r11d, {label_len}
+    jmp 13f
+12: lea rdx, [rip+17f]
+    mov r8d, {silent_len}
+    lea r9, [rip+cc_chat_slots+216]
+    lea rax, [rip+18f]
+    mov r11d, {enable_len}
+    cmp byte ptr [rsi+11], 0
+    je 13f
+    add r9, 32
+    lea rax, [rip+19f]
+    mov r11d, {disable_len}
+13: mov byte ptr [rsp+0x40], 0x18
     mov [rsp+0x48], rax
-    mov qword ptr [rsp+0x50], 20
+    mov [rsp+0x50], r11
     lea rax, [rsp+0x40]
     mov [rsp+0x20], rax
     mov byte ptr [rsp+0x28], 0
     mov [rsp+0x30], r10
     lea rcx, [rsp+0x7e0]
-    lea rdx, [rip+16f]
-    mov r8d, 18
-    lea r9, [rip+cc_chat_slots+88]
     call [rip+cc_chat_slots+16]
     // What a click does. Discord counts who uses it, and it must never reach none.
     mov rax, 0x10000000000
@@ -102,13 +132,18 @@ cc_chat_make:
     inc qword ptr [r8]
     mov [rcx], r8
     lea rax, [rip+cc_chat_slots+120]
+    test edi, edi
+    jz 14f
+    lea rax, [rip+cc_chat_slots+280]
     mov [rcx+8], rax
+    jmp 20f
+14: mov [rcx+8], rax
     lea r8, [rsi+0x60]
     inc qword ptr [r8]
     mov [rcx+0x20], r8
     lea rax, [rip+cc_chat_slots+168]
     mov [rcx+0x28], rax
-    mov rcx, rbx
+20: mov rcx, rbx
     lea rdx, [rsp+0x7e0]
     call [rip+cc_chat_slots+24]
     jmp 9f
@@ -120,6 +155,9 @@ cc_chat_make:
     pop rbx
     ret
 .p2align 4
+cc_chat_silent:
+    mov r8d, {silent_click}
+    jmp 5f
 cc_chat_left:
     xor r8d, r8d
     jmp 5f
@@ -144,16 +182,27 @@ cc_chat_drop:
     ret
 15: .ascii "Open Translate Modal"
 16: .ascii "cutecord-translate"
+17: .ascii "cutecord-silent-message"
+18: .ascii "Enable Silent Message"
+19: .ascii "Disable Silent Message"
 .p2align 3
-cc_chat_slots: .fill 27, 8, 0
+cc_chat_slots: .fill 41, 8, 0
 cc_chat_end:
 "#,
     kind = const KIND,
+    bell = const BELL,
+    id_len = const ID.len(),
+    label_len = const LABEL.len(),
+    silent_len = const SILENT_ID.len(),
+    enable_len = const ENABLE.len(),
+    disable_len = const DISABLE.len(),
+    silent_click = const SILENT_CLICK,
     click = const CLICK,
 );
 extern "C" {
     fn cc_chat();
     fn cc_chat_left();
+    fn cc_chat_silent();
     fn cc_chat_right();
     fn cc_chat_drop();
     static cc_chat_slots: u8;
@@ -169,8 +218,8 @@ struct Slots {
     numbers: [u64; 5],
     parts: usize,
 }
-const ICON: usize = 88;
-const CLICKS: [usize; 2] = [120, 168];
+const ICONS: [usize; 3] = [88, 216, 248];
+const CLICKS: [usize; 3] = [120, 168, 280];
 
 fn at(p: *const u8) -> usize {
     p as usize - cc_chat as *const () as usize
@@ -185,12 +234,14 @@ impl Slots {
         for (i, n) in self.numbers.iter().enumerate() {
             put(40 + i * 8, *n)
         }
-        put(ICON + 8, FILE.len() as u64);
-        put(ICON + 24, 2);
         let mut functions: Vec<_> = self.functions.iter().enumerate().map(|(i, f)| (slots + 8 + i * 8, *f)).collect();
-        functions.push((slots + ICON + 16, self.parts));
+        for (o, name) in ICONS.into_iter().zip(FILES) {
+            put(o + 8, name.len() as u64);
+            put(o + 24, 2);
+            functions.push((slots + o + 16, self.parts));
+        }
         let mut own = vec![];
-        for (o, f) in CLICKS.into_iter().zip([cc_chat_left as *const (), cc_chat_right as *const ()]) {
+        for (o, f) in CLICKS.into_iter().zip([cc_chat_left as *const (), cc_chat_right as *const (), cc_chat_silent as *const ()]) {
             put(o + 8, 8);
             put(o + 16, 8);
             own.push((slots + o, at(cc_chat_drop as *const () as _)));
@@ -202,8 +253,44 @@ impl Slots {
 
 /// The icon in the format of Discord's: Vencord's shape, in the middle and as large as theirs.
 fn icon() -> Value {
-    let mut words = shapes::TRANSLATE.4.char_indices().peekable();
-    let path = shapes::TRANSLATE.4;
+    drawing("Translate", shapes::TRANSLATE.4)
+}
+
+// Vencord's bell in absolute coordinates. The two sides of its 5.99068-wide mask meet the curves at x+y = 24 +/- 4.23605.
+pub const BELL_PATH: &str = concat!(
+    "M18 10.7101C15.1085 9.84957 13 7.17102 13 4C13 3.69264 13.0198 3.3899 13.0582 3.093C12.7147 3.03189 12.3611 3 12 3",
+    "C8.686 3 6 5.686 6 9L6 14C6 15.657 4.656 17 3 17L3 18L21 18L21 17C19.344 17 18 15.657 18 14Z",
+    "M8.55493 19C9.24793 20.19 10.5239 21 11.9999 21C13.4759 21 14.7519 20.19 15.4449 19Z",
+    "M18.2624 5.50209L21 2.5L21 1L16.0349 1L16.0349 2.49791L18.476 2.49791L16 5.61088L16 7L21 7L21 5.50209Z"
+);
+fn bell(enabled: bool) -> Value {
+    if enabled {
+        return drawing("SilentMessageToggle", BELL_PATH);
+    }
+    let mut icon = drawing(
+        "SilentMessageToggle",
+        concat!(
+            "M13.4068 6.3572C13.1434 5.6206 13 4.8271 13 4C13 3.69264 13.0198 3.3899 13.0582 3.093C12.7147 3.03189 12.3611 3 12 3",
+            "C8.686 3 6 5.686 6 9L6 13.764Z",
+            "M17.6428 10.5932C17.7605 10.6353 17.8796 10.6743 18 10.7101L18 14C18 15.657 19.344 17 21 17L21 18L10.2361 18Z",
+            "M8.8272 19.4089C9.5552 20.3717 10.7 21 11.9999 21C13.4759 21 14.7519 20.19 15.4449 19L9.2361 19Z",
+            "M18.764 1L16.0349 1L16.0349 2.49791L17.266 2.49791Z"
+        ),
+    );
+    let mut slash = drawing("Slash", "M21.178 1.70703L22.592 3.12103L4.12103 21.593L2.70703 20.178Z")["layers"][0]["shapes"][0].take();
+    slash["it"][1]["c"]["k"] = json!([0.949, 0.247, 0.263, 1]);
+    slash["nm"] = "Slash".into();
+    slash["ix"] = 2.into();
+    icon["layers"][0]["shapes"].as_array_mut().unwrap().push(slash);
+    icon
+}
+
+fn drawings() -> [Value; 3] {
+    [icon(), bell(false), bell(true)]
+}
+
+fn drawing(name: &str, path: &str) -> Value {
+    let mut words = path.char_indices().peekable();
     let mut next = || -> Option<(char, Vec<f64>)> {
         let (_, c) = words.next()?;
         let from = words.peek().map_or(path.len(), |w| w.0);
@@ -218,6 +305,12 @@ fn icon() -> Value {
     while let Some((c, n)) = next() {
         match (c, &n[..]) {
             ('M' | 'L', &[x, y]) => line.push([[x, y], [0.; 2], [0.; 2]]),
+            ('C', &[ax, ay, bx, by, x, y]) => {
+                if let Some([p, _, out]) = line.last_mut() {
+                    *out = [ax - p[0], ay - p[1]]
+                }
+                line.push([[x, y], [bx - x, by - y], [0.; 2]])
+            }
             // A curve with one point beside it, as one with two.
             ('Q', &[cx, cy, x, y]) => {
                 if let Some([p, _, out]) = line.last_mut() {
@@ -248,8 +341,8 @@ fn icon() -> Value {
         "mn": "ADBE Vector Graphic - Fill", "hd": false}));
     parts.push(json!({"ty": "tr", "p": still(json!([0, 0]), 2), "a": still(json!([0, 0]), 1), "s": still(json!([100, 100]), 3),
         "r": still(json!(0), 6), "o": still(json!(100), 7), "sk": still(json!(0), 4), "sa": still(json!(0), 5), "nm": "Transform"}));
-    json!({"v": "5.12.1", "fr": 60, "ip": 0, "op": 150, "w": 24, "h": 24, "nm": "Translate", "ddd": 0, "assets": [],
-        "layers": [{"ddd": 0, "ind": 1, "ty": 4, "nm": "Translate", "sr": 1,
+    json!({"v": "5.12.1", "fr": 60, "ip": 0, "op": 150, "w": 24, "h": 24, "nm": name, "ddd": 0, "assets": [],
+        "layers": [{"ddd": 0, "ind": 1, "ty": 4, "nm": name, "sr": 1,
             "ks": {"o": still(json!(100), 11), "r": still(json!(0), 10), "p": still(json!([12, 12, 0]), 2), "a": still(json!([12, 12, 0]), 1),
                 "s": still(json!([108.5, 108.5, 100]), 6)},
             "ao": 0,
@@ -304,7 +397,7 @@ fn hex(n: usize) -> String {
 }
 
 /// The files packed into Discord with its moving icons, and ours with them.
-fn pack(pe: &Pe, x: &mut Extension) -> Result<usize> {
+fn pack(pe: &Pe, x: &mut Extension, memory: usize) -> Result<()> {
     const WHAT: &str = "chat bar's icon";
     // A file's name (address, length) and its number, sorted by name; and by number: from, to and unpacked size in the data,
     // whether it's packed, and with what dictionary.
@@ -337,7 +430,7 @@ fn pack(pe: &Pe, x: &mut Extension) -> Result<usize> {
     }
     let [(files_at, n)] = tables[..] else { bail!("{WHAT}: found {} tables of files", tables.len()) };
     let files: Vec<_> = (0..n).filter_map(|i| file(files_at + i * NAMED)).collect();
-    if !files.is_sorted() || files.iter().any(|f| f.0 == FILE.as_bytes()) {
+    if !files.is_sorted() || files.iter().any(|f| FILES.iter().any(|name| f.0 == name.as_bytes())) {
         bail!("{WHAT}: the files look different")
     }
     // Files, entries, dictionaries and data, each an address and how many.
@@ -358,36 +451,35 @@ fn pack(pe: &Pe, x: &mut Extension) -> Result<usize> {
         bail!("{WHAT}: the files are used differently")
     }
 
-    let name = x.append(1, FILE.as_bytes());
-    let text = icon().to_string();
-    let drawing = x.append(1, text.as_bytes());
-    let before = files.partition_point(|f| f.0 < FILE.as_bytes());
-    let table = x.append(8, &[]);
-    let mut add = |own: bool, p: usize, len: usize, number: usize| {
-        let o = x.append(8, &[0, len as u64, number as u64].map(u64::to_le_bytes).concat());
-        x.address(o, p, own)
-    };
-    for (i, f) in files.iter().enumerate() {
-        if i == before {
-            add(true, name, FILE.len(), count)
-        }
-        add(false, f.2, f.0.len(), f.1)
+    let mut names: Vec<_> = files.iter().map(|&(name, i, p)| (name, i, p, false)).collect();
+    let mut extra = vec![];
+    for (i, ((file, slot), drawing)) in FILES.into_iter().zip(ICONS).zip(drawings()).enumerate() {
+        let name = x.append(1, file.as_bytes());
+        x.address(memory + slot, name, true);
+        names.push((file.as_bytes(), count + i, name, true));
+        let text = drawing.to_string();
+        extra.push((x.append(1, text.as_bytes()), text.len()));
     }
-    if before == files.len() {
-        add(true, name, FILE.len(), count)
+    names.sort_unstable_by_key(|f| f.0);
+    let table = x.append(8, &[]);
+    for (name, index, p, own) in names {
+        let o = x.append(8, &[0, name.len() as u64, index as u64].map(u64::to_le_bytes).concat());
+        x.address(o, p, own)
     }
     // The data stays where it is, and ours is far behind it.
     let list = x.append(8, entries);
-    let ours = x.append(8, &[0, 0, text.len() as u32, 0].map(u32::to_le_bytes).concat());
-    x.distance(ours, drawing, place(6)?);
-    x.distance(ours + 4, drawing + text.len(), place(6)?);
+    for (drawing, len) in extra {
+        let ours = x.append(8, &[0, 0, len as u32, 0].map(u32::to_le_bytes).concat());
+        x.distance(ours, drawing, place(6)?);
+        x.distance(ours + 4, drawing + len, place(6)?);
+    }
     x.pointer(pack_at, files_at, table);
     x.pointer(pack_at + 16, place(2)?, list);
     // How long the data is only serves to refuse what's beyond it.
-    for (o, old, new) in [(8, n, n + 1), (24, count, count + 1), (56, pack[7], u32::MAX as usize)] {
+    for (o, old, new) in [(8, n, n + FILES.len()), (24, count, count + FILES.len()), (56, pack[7], u32::MAX as usize)] {
         x.change(Patch { what: WHAT.into(), rva: pack_at + o, old: old.to_le_bytes().into(), new: new.to_le_bytes().into() })
     }
-    Ok(name)
+    Ok(())
 }
 
 pub fn find(pe: &Pe) -> Result<Extension> {
@@ -460,26 +552,30 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let patch = |rva: usize, old: &[u8], new: &[u8]| Patch { what: "chat bar".into(), rva, old: old.into(), new: new.into() };
     let call = from + who.get(1).unwrap().start();
     let mut x = Extension::program(&b, memory, &own, functions, &[], vec![(patch(call, &who[1], &[]), 0)]);
-    let ours = x.append(1, &[&[KIND], old].concat());
+    let ours = x.append(1, &[&[BELL, KIND], old].concat());
     x.lead(patch(from + 3, &c_bytes(pe, from + 3)?, &[]), ours);
-    x.change(patch(end, &[6], &[7]));
-    x.change(patch(from + last.get(1).unwrap().start(), &[5], &[6]));
-    let name = pack(pe, &mut x)?;
-    x.address(memory + ICON, name, true);
+    x.change(patch(end, &[6], &[8]));
+    x.change(patch(from + last.get(1).unwrap().start(), &[5], &[7]));
+    pack(pe, &mut x, memory)?;
     Ok(x)
 }
 fn c_bytes(pe: &Pe, at: usize) -> Result<Vec<u8>> {
     Ok(pe.bytes(at, 4).context("chat bar: no code")?.into())
 }
 
-/// Shows, hides or colours the button.
-pub fn tell(pid: u32, at: usize, s: &Settings) {
+/// Shows, hides or colours the buttons.
+pub fn tell(pid: u32, at: usize, s: &Settings, silent: bool) {
     if at != 0 {
-        launch::poke(pid, at + LOOK, &look(s))
+        launch::poke(pid, at + LOOK, &look(s, silent))
     }
 }
-fn look(s: &Settings) -> [u8; 2] {
-    [(s.plugins.translate && s.translate_chat_button) as u8, s.auto_translate as u8]
+fn look(s: &Settings, silent: bool) -> [u8; 4] {
+    [
+        (s.plugins.translate && s.translate_chat_button) as u8,
+        s.auto_translate as u8,
+        (s.plugins.silent_message_toggle && s.silent_message_button) as u8,
+        silent as u8,
+    ]
 }
 
 #[cfg(test)]
@@ -543,7 +639,9 @@ mod tests {
         };
         let mut room = vec![0u64; ROOM / 8];
         let (mut b, memory, functions, own) = slots.code();
-        let name = FILE.as_ptr() as usize;
+        extern "C" {
+            fn cc_reacted_test(f: usize, regs: *const u64, out: *mut u64);
+        }
         unsafe {
             use windows_sys::Win32::System::Memory::*;
             let p = VirtualAlloc(std::ptr::null(), b.len(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
@@ -551,7 +649,9 @@ mod tests {
             put(memory, room.as_mut_ptr() as usize);
             functions.iter().for_each(|(o, f)| put(*o, *f));
             own.iter().for_each(|(o, f)| put(*o, p as usize + f));
-            put(memory + ICON, name);
+            for (offset, file) in ICONS.into_iter().zip(FILES) {
+                put(memory + offset, file.as_ptr() as usize);
+            }
             p.copy_from(b.as_ptr(), b.len());
 
             // Discord's own kinds are left to it.
@@ -598,6 +698,34 @@ mod tests {
             assert_eq!(draw(&has), out);
             assert_eq!([*(out[0] as *const u64), *(out[2] as *const u64)], [(1 << 40) + 2; 2]);
             assert_eq!(SEEN.lock().unwrap().as_ref().unwrap().colors, [0x698 / 4, 0x2d7d46ff, 0x2d7d46ff]);
+            let silent = who(0, &BELL);
+            let mut button = [0usize; 4];
+            let mut regs = std::array::from_fn::<u64, 17, _>(|i| 222 + i as u64);
+            regs[2] = button.as_mut_ptr() as u64;
+            regs[7] = has.as_ptr() as u64;
+            for enabled in [false, true] {
+                poke(LOOK, &[1, 1, 1, enabled as u8]);
+                let mut saved = [0u64; 17];
+                cc_reacted_test(silent, regs.as_ptr(), saved.as_mut_ptr());
+                assert_eq!(saved[0], regs[2]);
+                for i in [1, 4, 5, 6, 11, 12, 13, 14, 15, 16] {
+                    assert_eq!(regs[i], saved[i])
+                }
+                assert_eq!(button[3], 0);
+                let click: extern "C" fn(usize, usize, usize, usize) = std::mem::transmute(table(button[1])[5]);
+                click(button[0] + 16, 0, 0, app.as_mut_ptr() as _);
+                let seen = SEEN.lock().unwrap().take().unwrap();
+                assert_eq!(seen.told, [[77, CLICK as usize, SILENT_CLICK, 0]]);
+                assert_eq!(seen.id, SILENT_ID);
+                assert_eq!(seen.label, if enabled { DISABLE } else { ENABLE });
+                assert_eq!(seen.file, FILES[1 + enabled as usize]);
+                assert_eq!(seen.colors, plain.colors);
+            }
+            poke(LOOK, &[1, 1, 0, 0]);
+            let hidden: Make = std::mem::transmute(silent);
+            hidden(button.as_mut_ptr(), 0, has.as_ptr(), 0, 0);
+            assert_eq!(button[0], 0);
+            assert!(SEEN.lock().unwrap().is_none());
             // Discord's own colours stay.
             assert!(theme.iter().enumerate().all(|(i, c)| *c == i as u32));
         }
@@ -605,17 +733,24 @@ mod tests {
     #[test]
     fn the_button_follows_the_settings() {
         let mut s = Settings::default();
-        assert_eq!(look(&s), [0, 0]);
+        assert_eq!(look(&s, false), [0, 0, 0, 0]);
         s.plugins.translate = true;
-        assert_eq!(look(&s), [1, 0]);
+        assert_eq!(look(&s, false), [1, 0, 0, 0]);
         s.auto_translate = true;
-        assert_eq!(look(&s), [1, 1]);
+        assert_eq!(look(&s, false), [1, 1, 0, 0]);
         s.translate_chat_button = false;
-        assert_eq!(look(&s)[0], 0);
+        assert_eq!(look(&s, false)[0], 0);
+        s.plugins.silent_message_toggle = true;
+        assert_eq!(look(&s, true), [0, 1, 1, 1]);
+        s.silent_message_button = false;
+        assert_eq!(look(&s, false), [0, 1, 0, 0]);
     }
     /// The icon covers what Vencord's does, with every line closed.
     #[test]
     fn icon_is_vencords() {
+        assert_eq!(bell(true)["layers"][0]["shapes"].as_array().unwrap().len(), 1);
+        assert_eq!(bell(false)["layers"][0]["shapes"][1]["nm"], "Slash");
+        assert!(crate::draw::Draw::new(&[]).unwrap().outline(BELL_PATH).is_ok());
         let i = icon();
         let parts = i["layers"][0]["shapes"][0]["it"].as_array().unwrap();
         let lines: Vec<_> = parts.iter().filter(|p| p["ty"] == "sh").map(|p| &p["ks"]["k"]).collect();
@@ -663,7 +798,7 @@ mod tests {
         let [files, n, entries, count, len] = [0, 8, 16, 24, 56].map(|o| number(&patches.iter().find(|p| p.rva == start + o).unwrap().new));
         assert_eq!((new(start), len), (files, u32::MAX as usize));
         let old = |o: usize| pe.u64_at(start + o).unwrap();
-        assert_eq!((n, count), (old(8) + 1, old(24) + 1));
+        assert_eq!((n, count), (old(8) + FILES.len(), old(24) + FILES.len()));
         let data = old(48) - pe.base + base;
         let mut names = vec![];
         for i in 0..n {
@@ -672,19 +807,19 @@ mod tests {
             let e = read(entries + number(&f[16..]) * 16, 16);
             let part = |i: usize| u32::from_le_bytes(e[i..i + 4].try_into().unwrap()) as usize;
             let (from, to) = (data + part(0), data + part(4));
-            if name == FILE.as_bytes() {
+            if let Some(j) = FILES.iter().position(|f| f.as_bytes() == name) {
                 assert_eq!((e[12], part(8)), (0, to - from));
-                assert_eq!(serde_json::from_slice::<Value>(read(from, to - from)).unwrap(), icon());
+                assert_eq!(serde_json::from_slice::<Value>(read(from, to - from)).unwrap(), drawings()[j]);
             } else {
                 assert!(to < at)
             }
             names.push(name);
         }
-        assert!(names.is_sorted() && names.contains(&FILE.as_bytes()) && names.contains(&&b"lottie/icons/Sticker.json"[..]));
+        assert!(names.is_sorted() && FILES.iter().all(|f| names.contains(&f.as_bytes())) && names.contains(&&b"lottie/icons/Sticker.json"[..]));
         // The list of buttons starts with ours.
         let lead = patches.iter().find(|p| p.old.len() == 4 && pe.bytes(p.rva - 3, 3) == Some(b"\x4c\x8d\x35")).unwrap();
         let list = (base + lead.rva + 4).wrapping_add(int(&lead.new));
-        assert!(read(list, 1) == [KIND] && read(list + 1, 6).iter().all(|k| *k < 6));
+        assert!(read(list, 2) == [BELL, KIND] && read(list + 2, 6).iter().all(|k| *k < 6));
         assert_eq!(patches.len(), 9);
     }
 }

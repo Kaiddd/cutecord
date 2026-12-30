@@ -234,6 +234,8 @@ pub struct State {
     pub since: HashMap<String, u64>,
     /// The channel on screen, as far as known.
     pub open: Option<String>,
+    /// SilentMessageToggle only lasts for this session.
+    pub silent_message: bool,
     /// Whether it's open in the favorites.
     pub favorite: bool,
     /// The server whose member list the client asked for last.

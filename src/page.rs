@@ -1737,6 +1737,9 @@ impl Build<'_> {
             raw.push(("MessageLogger", Svg::History, "history_button"))
         }
         let mut bar = vec![];
+        if self.s.plugins.silent_message_toggle {
+            bar.push(("SilentMessageToggle", Svg::SilentMessage, "silent_message_button"))
+        }
         if self.s.plugins.translate {
             raw.push(("Translate", Svg::Translate, "translate_button"));
             bar.push(("Translate", Svg::Translate, "translate_chat_button"))
@@ -2100,10 +2103,18 @@ mod tests {
                     p.act(Act::Details("no_track"), 0., 0.);
                     p.act(Act::Author("Cynosphere"), 0., 0.);
                 }),
+                ("silent_message", 1, |p| {
+                    p.leave();
+                    p.leave();
+                    p.act(Act::Details("silent_message_toggle"), 0., 0.);
+                    assert!(!p.app.s().silent_message_persist && p.app.s().silent_message_auto_disable);
+                }),
                 ("elements", 1, |p| {
                     p.leave();
-                    p.leave();
                     p.act(Act::Details(ELEMENTS), 0., 0.);
+                    assert!(p.app.s().silent_message_button);
+                    p.act(Act::Option("silent_message_button"), 0., 0.);
+                    assert!(!p.app.s().silent_message_button);
                     p.act(Act::Option("raw_button"), 0., 0.);
                     assert!(!p.app.s().raw_button);
                     p.act(Act::Option("translate_button"), 0., 0.);

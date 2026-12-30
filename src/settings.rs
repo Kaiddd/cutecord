@@ -61,6 +61,7 @@ plugins! {
     show_hidden_channels "ShowHiddenChannels" ["Servers", "Utility"] "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings.";
     show_hidden_things "ShowHiddenThings" ["Servers", "Utility"] restart "Displays various hidden & moderator-only things regardless of permissions.";
     show_me_your_name "ShowMeYourName" ["Appearance", "Customisation"] restart "Display usernames next to nicks, or no nicks at all";
+    silent_message_toggle "SilentMessageToggle" ["Chat", "Utility"] restart "Adds a button to the chat bar to toggle sending a silent message.";
     silent_typing "SilentTyping" ["Chat", "Privacy"] "Hide that you are typing";
     sort_friend_requests "SortFriendRequests" ["Friends", "Organisation"] "Sorts friend requests by date of receipt";
     spotify_crack "SpotifyCrack" ["Media", "Utility", "Activity"] restart "Free listen along, no auto-pausing in voice chat, and allows activity to continue playing when idling";
@@ -138,6 +139,8 @@ pub const OPTIONS: &[Opt] = &[
     opt("anonymise_method", "anonymise_file_names", "Method", Kind::Choice(&[("random", "Random Characters"), ("consistent", "Consistent"), ("timestamp", "Timestamp")]), "Anonymising method"),
     opt("anonymise_length", "anonymise_file_names", "Randomised Length", Kind::Text, "Random characters length"),
     opt("anonymise_name", "anonymise_file_names", "Consistent", Kind::Text, "Consistent filename"),
+    opt("silent_message_persist", "silent_message_toggle", "Persist State", Kind::Switch, "Whether to persist the state of the silent message toggle when changing channels"),
+    opt("silent_message_auto_disable", "silent_message_toggle", "Auto Disable", Kind::Switch, "Automatically disable the silent message toggle again after sending one"),
     opt("silent_typing_except", "silent_typing", "Show Typing In", Kind::Ids, "Comma-separated list of channel IDs to always show typing in"),
     opt("timer_format", "call_timer", "Format", Kind::Choice(&[("stopwatch", "30d 23:00:42"), ("human", "30d 23h 00m 42s")]), "The timer format. This can be any valid moment.js format"),
     opt("timer_in_card", "call_timer", "Show In Hover Card", Kind::Switch, "Show how long a user has been connected when hovering over them in a voice channel"),
@@ -301,6 +304,9 @@ pub struct Settings {
     pub anonymise_method: String,
     pub anonymise_length: u32,
     pub anonymise_name: String,
+    pub silent_message_persist: bool,
+    pub silent_message_auto_disable: bool,
+    pub silent_message_button: bool,
     pub silent_typing_except: Vec<String>,
     pub count_in_tooltip: bool,
     pub count_in_list: bool,
@@ -418,6 +424,9 @@ impl Default for Settings {
             anonymise_method: "random".into(),
             anonymise_length: 7,
             anonymise_name: "image".into(),
+            silent_message_persist: false,
+            silent_message_auto_disable: true,
+            silent_message_button: true,
             silent_typing_except: vec![],
             plugins: Default::default(),
             favorites: vec![],
