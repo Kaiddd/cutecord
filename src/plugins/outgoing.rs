@@ -71,6 +71,12 @@ pub fn replace(text: &str, rules: &[Rule]) -> String {
 /// Where Vencord's server shares rules.
 const RULES_CHANNEL: &str = "1102784112584040479";
 
+/// Whether it's from the text field. Forwards, polls and voice messages don't go through what Vencord listens to.
+pub fn written(b: &Value) -> bool {
+    const IS_VOICE_MESSAGE: u64 = 1 << 13;
+    b["message_reference"]["type"] != 1 && b.get("poll").is_none_or(Value::is_null) && b["flags"].as_u64().unwrap_or(0) & IS_VOICE_MESSAGE == 0
+}
+
 /// By this point the composer has already turned @silent into SUPPRESS_NOTIFICATIONS.
 pub fn silent(b: &mut Value) -> bool {
     const SUPPRESS_NOTIFICATIONS: u64 = 1 << 12;

@@ -236,6 +236,8 @@ pub struct State {
     pub open: Option<String>,
     /// SilentMessageToggle only lasts for this session.
     pub silent_message: bool,
+    /// The last messages that went out silent, by their nonce: Discord sends one again when that failed.
+    pub silenced: Vec<String>,
     /// Whether it's open in the favorites.
     pub favorite: bool,
     /// The server whose member list the client asked for last.

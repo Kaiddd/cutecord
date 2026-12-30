@@ -688,6 +688,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             app.first_icons(&s);
             app.raw_button(&s, p.pid);
             app.chat_bar.store(hook(f.chat.take(), chatbar::ROOM)?.unwrap_or(0), Ordering::Relaxed);
+            app.st().silent_message = false;
             chatbar::tell(p.pid, app.chat_bar.load(Ordering::Relaxed), &s, false);
             *app.cards.lock().unwrap() =
                 launch::Live::new(f.cave.as_ref().filter(|_| app.icons.lock().unwrap().is_some()).map(|c| c.cards()).unwrap_or_default(), false);
