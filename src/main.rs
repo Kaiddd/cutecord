@@ -46,6 +46,7 @@ mod sized;
 mod spotify;
 mod state;
 mod tools;
+mod translate;
 mod ui;
 mod update;
 mod voice;
@@ -401,11 +402,13 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     type Find = fn(&scan::Pe) -> Result<sidebar::Extension>;
     // What's in the bar over messages is for these, and a double click has to find its button there.
     let (bar, bar_for) = (
-        s.plugins.view_raw || s.plugins.message_logger || s.plugins.message_click_actions,
+        s.plugins.view_raw || s.plugins.message_logger || s.plugins.message_click_actions || s.plugins.translate,
         if s.plugins.view_raw {
             "ViewRaw"
         } else if s.plugins.message_logger {
             "MessageLogger"
+        } else if s.plugins.translate {
+            "Translate"
         } else {
             "MessageClickActions"
         },
@@ -423,7 +426,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
         ),
         (s.plugins.message_logger, "MessageLogger", new(kept::find)),
         (s.plugins.message_logger, "MessageLogger", new(dimmed::find)),
-        (s.plugins.message_logger, "MessageLogger", new(shown::find)),
+        (s.plugins.message_logger || s.plugins.translate, if s.plugins.message_logger { "MessageLogger" } else { "Translate" }, new(shown::find)),
         (s.plugins.message_logger && s.collapse_deleted, "MessageLogger", new(folded::find)),
         (s.plugins.message_logger, "MessageLogger", new(grey::find)),
         (s.plugins.message_logger, "MessageLogger", new(embeds::find)),
@@ -819,7 +822,7 @@ fn main() {
                 ("MessageLogger", logged::find),
                 ("MessageLogger", kept::find),
                 ("MessageLogger", dimmed::find_all),
-                ("MessageLogger", shown::find),
+                ("MessageLogger, Translate", shown::find),
                 ("MessageLogger", folded::find),
                 ("MessageLogger", grey::find),
                 ("MessageLogger", embeds::find),
@@ -827,8 +830,8 @@ fn main() {
                 ("ShowMeYourName", author::find),
                 ("CopyFileContents", copyfile::find),
                 ("CopyFileContents (whole files)", wholefile::find),
-                ("CopyFileContents, ViewRaw", clicks::find),
-                ("ViewRaw", rawbar::find),
+                ("CopyFileContents, ViewRaw, MessageLogger, Translate", clicks::find),
+                ("ViewRaw, MessageLogger, Translate", rawbar::find),
                 ("NoReplyMention", reply::find),
                 ("SortFriendRequests", since::find),
                 ("FixImagesQuality", sized::find),

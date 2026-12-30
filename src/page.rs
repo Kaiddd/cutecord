@@ -59,6 +59,31 @@ const TAGS: [&str; 21] = [
 ];
 /// How many entries of a dropdown are on screen at once.
 const MOST: usize = 8;
+/// The language dropdowns follow the selected provider.
+fn choices(s: &Settings, id: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    match OPTIONS.iter().find(|o| o.id == id)?.kind {
+        Kind::Choice(c) => Some(c),
+        Kind::Language => Some(s.languages(id)),
+        _ => None,
+    }
+}
+fn language(a: Act) -> bool {
+    matches!(a, Act::Choose(id) if OPTIONS.iter().any(|o| o.id == id && o.kind == Kind::Language))
+}
+/// Keep the original indices, including when matching a language by its code.
+fn filtered<'a>(c: &'a [(&str, &str)], query: &str) -> Vec<(usize, &'a str)> {
+    let q = query.trim().to_lowercase();
+    let mut rows: Vec<_> = c
+        .iter()
+        .enumerate()
+        .filter(|(_, (code, name))| q.is_empty() || code.eq_ignore_ascii_case(&q) || name.to_lowercase().contains(&q))
+        .map(|(n, c)| (n, c.1))
+        .collect();
+    if !q.is_empty() {
+        rows.sort_by_key(|&(n, name)| (!c[n].0.eq_ignore_ascii_case(&q), !name.to_lowercase().starts_with(&q)));
+    }
+    rows
+}
 /// Several lines of text.
 const AREA: f32 = 84.;
 /// How much lighter than the page an open window is.
@@ -74,6 +99,7 @@ pub struct Page {
     dialog: Option<(&'static str, Layer)>,
     back: Vec<(&'static str, Layer)>,
     menu: Option<(Act, Layer)>,
+    language_filter: String,
     width: f32,
     view: f32,
     hover: Option<Act>,
@@ -200,6 +226,7 @@ pub fn create(app: Arc<App>, owner: HWND) -> Result<()> {
             dialog: None,
             back: vec![],
             menu: None,
+            language_filter: String::new(),
             width: 0.,
             view: 0.,
             hover: None,
@@ -379,10 +406,10 @@ impl Page {
         }
         self.d.set_pictures(self.pictures.borrow().clone());
         // Several tags can be picked in a row.
-        if let Some((Act::TagMenu, l)) = self.menu.take() {
-            self.drop_down(Act::TagMenu)?;
+        if let Some((a, l)) = self.menu.take().filter(|(a, _)| *a == Act::TagMenu || language(*a)) {
+            self.drop_down(a)?;
             if let Some((_, n)) = &mut self.menu {
-                n.scroll = l.scroll
+                n.scroll = l.scroll.min(n.end())
             }
         }
         self.lift();
@@ -437,27 +464,43 @@ impl Page {
     /// Opens a dropdown under the item that was clicked.
     fn drop_down(&mut self, a: Act) -> Result<()> {
         let s = self.app.s();
-        let (names, now): (Vec<&str>, usize) = match a {
-            Act::FilterMenu => (FILTERS.into(), self.filter),
-            Act::TagMenu => (TAGS.into(), usize::MAX),
-            Act::Choose(id) => match OPTIONS.iter().find(|o| o.id == id).map(|o| o.kind) {
-                Some(Kind::Choice(c)) => (c.iter().map(|c| c.1).collect(), {
-                    let v = s.text(id);
-                    c.iter().position(|c| c.0 == v).unwrap_or(usize::MAX)
-                }),
-                _ => return Ok(()),
-            },
+        let search = language(a);
+        let (names, now) = match a {
+            Act::FilterMenu => (FILTERS.into_iter().enumerate().collect(), self.filter),
+            Act::TagMenu => (TAGS.into_iter().enumerate().collect(), usize::MAX),
+            Act::Choose(id) => {
+                let Some(c) = choices(&s, id) else { return Ok(()) };
+                let v = s.text(id);
+                let now = c.iter().position(|c| c.0 == v).unwrap_or(usize::MAX);
+                (filtered(c, if search { &self.language_filter } else { "" }), now)
+            }
             _ => return Ok(()),
         };
         let l = self.dialog.as_ref().map_or(&self.base, |d| &d.1);
         let Some(i) = l.items.iter().find(|i| i.act == Some(a)) else { return Ok(()) };
         let (x, top, w) = (l.x + i.x, l.y + i.y - l.scroll, i.w);
-        let (all, h) = (names.len() as f32 * 40. + 8., names.len().min(MOST) as f32 * 40. + 8.);
+        let (most, header) = if search { (5, 40.) } else { (MOST, 0.) };
+        let rows = names.len().max(1);
+        let (all, h) = (rows as f32 * 40. + 8., rows.min(most) as f32 * 40. + 8.);
         let view = self.room().1;
-        let y = if top + i.h + 4. + h > view { (top - h - 4.).max(4.) } else { top + i.h + 4. };
+        let y = if top + i.h + 4. + h + header > view { (top - h - 4.).max(4. + header) } else { top + i.h + 4. + header };
         let mut items = vec![];
-        for (n, t) in names.iter().enumerate() {
-            let picked = a == Act::TagMenu && self.tags.contains(t);
+        if names.is_empty() {
+            let (t, _, th) = self.text("No matches", 16., 400, w - 32., 1)?;
+            items.push(Item {
+                shape: Shape::Text(Ink::Muted),
+                act: None,
+                layout: Some(t),
+                x: 14.,
+                y: (h - th) / 2.,
+                w: w - 28.,
+                h: th,
+                dim: false,
+                marks: vec![],
+            });
+        }
+        for (row, (n, t)) in names.into_iter().enumerate() {
+            let picked = a == Act::TagMenu && self.tags.contains(&t);
             if picked {
                 let (l, ..) = self.text(DONE, -16., 400, 24., 1)?;
                 items.push(Item {
@@ -465,7 +508,7 @@ impl Page {
                     act: None,
                     layout: Some(l),
                     x: w - 44.,
-                    y: 12. + n as f32 * 40.,
+                    y: 12. + row as f32 * 40.,
                     w: 24.,
                     h: 24.,
                     dim: false,
@@ -478,7 +521,7 @@ impl Page {
                 act: Some(Act::Pick(n)),
                 layout: None,
                 x: 4.,
-                y: 4. + n as f32 * 40.,
+                y: 4. + row as f32 * 40.,
                 w: w - 8.,
                 h: 40.,
                 dim: false,
@@ -489,7 +532,7 @@ impl Page {
                 act: None,
                 layout: Some(t),
                 x: 14.,
-                y: 4. + n as f32 * 40. + (40. - th) / 2.,
+                y: 4. + row as f32 * 40. + (40. - th) / 2.,
                 w: w - 28.,
                 h: th,
                 dim: false,
@@ -620,8 +663,28 @@ impl Page {
     }
     fn paint_top(&self, rt: &ID2D1RenderTarget) -> Result<()> {
         self.tip(rt)?;
-        if let Some((_, l)) = &self.menu {
-            self.panel(rt, l, 0.055)?;
+        if let Some((a, l)) = &self.menu {
+            if language(*a) {
+                // The search stays above the five visible rows while the list scrolls.
+                let mut panel = Layer { x: l.x, y: l.y - 40., w: l.w, view: l.view + 40., ..Default::default() };
+                self.panel(rt, &panel, 0.055)?;
+                let (text, ink) = if self.language_filter.is_empty() { ("Type to filter", Ink::Muted) } else { (self.language_filter.as_str(), Ink::Text) };
+                let (t, _, th) = self.text(text, 16., 500, l.w - 32., 1)?;
+                panel.items.push(Item {
+                    shape: Shape::Text(ink),
+                    act: None,
+                    layout: Some(t),
+                    x: 14.,
+                    y: (40. - th) / 2.,
+                    w: l.w - 28.,
+                    h: th,
+                    dim: false,
+                    marks: vec![],
+                });
+                self.layer(rt, &panel, None, None)?;
+            } else {
+                self.panel(rt, l, 0.055)?;
+            }
             self.layer(rt, l, self.hover, None)?;
         }
         Ok(())
@@ -771,6 +834,9 @@ impl Page {
                     }
                     _ => {}
                 });
+                if a == Act::Plugin("translate") && !self.app.s().plugins.translate {
+                    crate::translate::clear(&self.app)
+                }
                 // The first page asks right away.
                 let then = self.app.started.read().unwrap().clone();
                 if self.tab == 0 && then.is_some_and(|t| self.app.s().needs_restart(&t)) {
@@ -821,7 +887,11 @@ impl Page {
                 self.done()
             }
             Act::Choose(_) | Act::FilterMenu | Act::TagMenu => {
+                self.language_filter.clear();
                 let _ = self.drop_down(a);
+                if language(a) {
+                    self.keyboard()
+                }
                 return;
             }
             Act::Pick(n) => match self.menu.take() {
@@ -835,8 +905,8 @@ impl Page {
                     self.menu = Some((Act::TagMenu, l))
                 }
                 Some((Act::Choose(id), _)) => {
-                    if let Some(Kind::Choice(c)) = OPTIONS.iter().find(|o| o.id == id).map(|o| o.kind) {
-                        self.change(|s| s.set_text(id, c[n].0))
+                    if let Some((value, _)) = choices(&self.app.s(), id).and_then(|c| c.get(n)) {
+                        self.change(|s| s.set_text(id, value))
                     }
                 }
                 _ => {}
@@ -904,6 +974,15 @@ impl Page {
                 self.base.scroll = 0.;
                 let _ = self.build();
             }
+            Key::Option(o @ ("deepl_api_key" | "kagi_session")) => {
+                if crate::translate::private::store(o, &t) {
+                    self.app.settings.write().unwrap().set_text(o, &t)
+                } else {
+                    self.edit = None;
+                    pop::send(&self.app, pop::Show::Sorry("Couldn't save this key. Your previous setting is unchanged.".into()));
+                }
+                let _ = self.build();
+            }
             Key::Option(o) => {
                 self.change(|s| s.set_text(o, &t));
                 let _ = self.build();
@@ -928,6 +1007,15 @@ impl Page {
             }),
         }
     }
+    /// The page only takes the keyboard for typing.
+    fn keyboard(&self) {
+        if std::env::var_os("CUTECORD_SANDBOX").is_none() {
+            unsafe {
+                let _ = SetForegroundWindow(self.front());
+                let _ = SetFocus(Some(self.front()));
+            }
+        }
+    }
     /// Starts typing in a field, at the clicked place.
     fn focus(&mut self, k: Key, x: f32, y: f32) {
         if self.edit.as_ref().is_none_or(|e| e.key != k) {
@@ -936,13 +1024,7 @@ impl Page {
             }
             let text = wide(&self.stored(k));
             self.edit = Some(Edit { key: k, at: text.len(), from: text.len(), text, shift: 0. });
-            // The page never takes the keyboard on its own, only for typing.
-            if std::env::var_os("CUTECORD_SANDBOX").is_none() {
-                unsafe {
-                    let _ = SetForegroundWindow(self.front());
-                    let _ = SetFocus(Some(self.front()));
-                }
-            }
+            self.keyboard();
         }
         if let Some((left, top, _, t, _)) = self.area() {
             let e = self.edit.as_mut().unwrap();
@@ -952,7 +1034,7 @@ impl Page {
         let l = self.top();
         let Some(left) = l.items.iter().find(|i| i.shape == Shape::Field(k)).map(|i| l.x + i.x + 12.) else { return };
         let e = self.edit.as_ref().unwrap();
-        if let Ok((t, ..)) = self.text(&String::from_utf16_lossy(&e.text), 16., 400, 1e5, 1) {
+        if let Ok((t, ..)) = self.text(&e.displayed(), 16., 400, 1e5, 1) {
             let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
             unsafe {
                 let _ = t.HitTestPoint(x - left + e.shift, 5., &mut trail, &mut inside, &mut m);
@@ -1049,7 +1131,7 @@ impl Page {
             return;
         }
         let Some(e) = &self.edit else { return };
-        let (k, at, text) = (e.key, e.at, String::from_utf16_lossy(&e.text));
+        let (k, at, text) = (e.key, e.at, e.displayed());
         let w = self.top().items.iter().find(|i| i.shape == Shape::Field(k)).map_or(100., |i| i.w - 24.);
         if let Ok((t, ..)) = self.text(&text, 16., 400, 1e5, 1) {
             let (mut px, mut py, mut m) = (0., 0., DWRITE_HIT_TEST_METRICS::default());
@@ -1060,11 +1142,22 @@ impl Page {
             e.shift = e.shift.clamp((px - w).max(0.), px.max(0.));
         }
     }
+    fn language_menu(&self) -> Option<Act> {
+        self.menu.as_ref().map(|m| m.0).filter(|a| language(*a))
+    }
     fn char(&mut self, c: u16) {
-        let Some(e) = &mut self.edit else { return };
         if c < 32 || c == 127 {
             return;
         }
+        if let Some(a) = self.language_menu() {
+            if let Some(c) = char::from_u32(c as u32) {
+                self.language_filter.push(c);
+                self.hover = None;
+                let _ = self.drop_down(a);
+            }
+            return;
+        }
+        let Some(e) = &mut self.edit else { return };
         e.put(&[c]);
         self.store();
     }
@@ -1075,6 +1168,23 @@ impl Page {
                 self.leave()
             }
             self.done();
+            return true;
+        }
+        if let Some(a) = self.language_menu() {
+            match k {
+                VK_BACK => {
+                    self.language_filter.pop();
+                    self.hover = None;
+                    let _ = self.drop_down(a);
+                }
+                VK_RETURN => {
+                    let l = self.top();
+                    if let Some(pick) = l.items.iter().filter(|i| i.y >= l.scroll).find_map(|i| i.act) {
+                        self.act(pick, 0., 0.)
+                    }
+                }
+                _ => return false,
+            }
             return true;
         }
         if let Some((.., t, _)) = self.area() {
@@ -1124,7 +1234,7 @@ impl Page {
                 let _ = self.build();
             }
             WM_MOUSEWHEEL => {
-                if self.menu.as_ref().is_some_and(|m| m.1.end() == 0.) {
+                if self.menu.as_ref().is_some_and(|m| !language(m.0) && m.1.end() == 0.) {
                     self.menu = None
                 }
                 let l = self.top();
@@ -1139,6 +1249,10 @@ impl Page {
                 self.lift()
             }
             WM_LBUTTONDOWN => {
+                if self.menu.as_ref().is_some_and(|(a, l)| language(*a) && x >= l.x && x < l.x + l.w && y >= l.y - 40. && y < l.y) {
+                    self.keyboard();
+                    return true;
+                }
                 let l = self.top();
                 if l.thumb().is_some() && x > l.x + l.w - 16. && x <= l.x + l.w {
                     self.drag = Some((y, l.scroll));
@@ -1306,7 +1420,10 @@ impl Build<'_> {
         Ok(())
     }
     fn field(&mut self, k: Key, hint: &str, x: f32, w: f32, h: f32) -> Result<()> {
-        let v = self.page.stored(k);
+        let mut v = self.page.stored(k);
+        if matches!(k, Key::Option("deepl_api_key" | "kagi_session")) {
+            v = "\u{2022}".repeat(v.encode_utf16().count());
+        }
         let (l, ..) = self.page.text(if v.is_empty() { hint } else { &v }, 16., 400, w - 24., (h < 44.) as u32)?;
         let y = self.y;
         self.add(Shape::Field(k), Some(Act::Edit(k)), Some(l), x, y, w, h).dim = v.is_empty();
@@ -1597,6 +1714,7 @@ impl Build<'_> {
         }
         self.y += 24. + 16.;
         match p.id {
+            "translate" => self.text("Choose Translate on a message to send its full text to the selected provider. Choose Dismiss to hide the translation.", 14., 400, Ink::Muted, 16.)?,
             "fix_images_quality" => self.card(Shape::Card, |b| {
                 b.text("The default behaviour is the following:", 14., 400, Ink::Text, 4.)?;
                 b.text("\u{2014} In chat, optimised but full resolution images will be loaded.\n\u{2014} In the image modal, the original image will be loaded.", 14., 400, Ink::Text, 8.)?;
@@ -1623,6 +1741,11 @@ impl Build<'_> {
             return self.text("There are no settings for this plugin.", 14., 400, Ink::Text, 0.);
         }
         for o in options {
+            match o.id {
+                "deepl_api_key" if !matches!(self.s.translate_service.as_str(), "deepl" | "deepl-pro") => continue,
+                "kagi_session" if self.s.translate_service != "kagi" => continue,
+                _ => {}
+            }
             if o.kind == Kind::Switch {
                 let off = o.id == "allow_badge_tracking" && !self.s.disable_analytics;
                 self.toggle((!off).then_some(Act::Option(o.id)), self.s.option(o.id), o.name, o.about, 4.)?;
@@ -1632,12 +1755,16 @@ impl Build<'_> {
                 self.rules()?;
                 continue;
             }
-            self.text(o.name, 16., 500, Ink::Text, 4.)?;
-            self.text(o.about, 14., 400, Ink::Muted, 8.)?;
+            self.text(o.name, 16., 500, Ink::Text, if o.about.is_empty() { 8. } else { 4. })?;
+            if !o.about.is_empty() {
+                self.text(o.about, 14., 400, Ink::Muted, 8.)?;
+            }
             let v = self.s.text(o.id);
             match o.kind {
-                Kind::Choice(c) => {
-                    self.select(Act::Choose(o.id), c.iter().find(|c| c.0 == v).map(|c| c.1), "Select an option", self.x, self.w)?;
+                Kind::Choice(_) | Kind::Language => {
+                    let c = choices(self.s, o.id).unwrap();
+                    let hint = if o.kind == Kind::Language { "Select a language" } else { "Select an option" };
+                    self.select(Act::Choose(o.id), c.iter().find(|c| c.0 == v).map(|c| c.1), hint, self.x, self.w)?;
                     self.y += 40.
                 }
                 Kind::Slider(c) => {
@@ -1708,6 +1835,9 @@ impl Build<'_> {
         let mut raw = vec![];
         if self.s.plugins.message_logger {
             raw.push(("MessageLogger", Svg::History, "history_button"))
+        }
+        if self.s.plugins.translate {
+            raw.push(("Translate", Svg::Translate, "translate_button"))
         }
         if self.s.plugins.view_raw {
             raw.push(("ViewRaw", Svg::Raw, "raw_button"))
@@ -1943,8 +2073,14 @@ fn transfer(app: Arc<App>, owner: HWND, page: HWND, export: bool) {
         } else {
             std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|t| Settings::import(&t)).map(|new| {
                 let mut s = app.settings.write().unwrap();
-                *s = new;
+                s.replace_settings(new);
                 s.save();
+                drop(s);
+                let current = app.s();
+                app.raw_button(&current, app.pid.load(Ordering::Relaxed));
+                if !current.plugins.translate {
+                    crate::translate::clear(&app)
+                }
                 "Imported. Some plugins need a restart.".to_string()
             })
         };
@@ -1975,6 +2111,27 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn language_search_picks_the_original_index_for_each_provider() {
+        let mut s = Settings::default();
+        for service in ["google", "deepl", "deepl-pro", "kagi"] {
+            s.set_text("translate_service", service);
+            for id in ["received_input", "received_output"] {
+                assert!(language(Act::Choose(id)));
+                let list = choices(&s, id).unwrap();
+                assert_eq!(filtered(list, "").len(), list.len());
+                assert_eq!(filtered(list, "detect language").len(), id.ends_with("_input") as usize);
+                let n = list.iter().position(|c| c.0 == "fr").unwrap();
+                for q in [" French ", "fReN", "FR"] {
+                    assert_eq!(filtered(list, q)[0], (n, "French"));
+                }
+                assert!(filtered(list, "nothing matches this").is_empty());
+            }
+        }
+        assert!(!language(Act::Choose("translate_service")));
+        assert_eq!(choices(&s, "translate_service").unwrap()[0].0, "google");
+    }
+
     #[test]
     fn searches_like_vencord() {
         let hit = |id, t| fits(info(id).unwrap(), t);
@@ -2015,6 +2172,23 @@ mod tests {
                     p.act(Act::Close, 0., 0.);
                     p.act(Act::Details("show_me_your_name"), 0., 0.);
                     p.act(Act::Choose("name_mode"), 0., 0.)
+                }),
+                ("translate", 1, |p| {
+                    p.act(Act::Close, 0., 0.);
+                    p.act(Act::Details("translate"), 0., 0.);
+                }),
+                ("translate_filter", 1, |p| {
+                    p.act(Act::Choose("received_output"), 0., 0.);
+                    assert_eq!(p.top().view, 208.);
+                    for c in wide("Frx") {
+                        p.char(c)
+                    }
+                    assert!(p.key(VK_BACK) && p.key(VK_RETURN));
+                    assert_eq!(p.app.s().received_output, "fr");
+                    assert!(p.menu.is_none());
+                    p.act(Act::Choose("received_input"), 0., 0.);
+                    assert!(p.language_filter.is_empty());
+                    p.char(b'e' as u16);
                 }),
                 ("text", 1, |p| {
                     p.act(Act::Close, 0., 0.);
@@ -2063,6 +2237,9 @@ mod tests {
                     p.act(Act::Details(ELEMENTS), 0., 0.);
                     p.act(Act::Option("raw_button"), 0., 0.);
                     assert!(!p.app.s().raw_button);
+                    assert!(p.app.s().translate_button);
+                    p.act(Act::Option("translate_button"), 0., 0.);
+                    assert!(!p.app.s().translate_button);
                 }),
                 ("experiments", 1, |p| {
                     p.leave();

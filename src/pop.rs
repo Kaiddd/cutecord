@@ -1582,7 +1582,7 @@ impl Pop {
                 let whole = self.body.view + self.foot.view;
                 let down = self.down.take();
                 return Some(match self.hit(x, y) {
-                    hit @ Some(Act::Tool(Do::Embeds { .. })) if down != hit => After::Handled,
+                    hit @ Some(Act::Tool(Do::Embeds { .. } | Do::Translate { .. })) if down != hit => After::Handled,
                     Some(Act::Tool(d)) if self.menu.is_some() => {
                         let t = self.menu.take()?.1;
                         let Target::Member(_, id) = &t else { return None };

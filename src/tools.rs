@@ -32,6 +32,11 @@ pub enum Do {
     Decoration,
     Banner,
     ServerInfo,
+    Translate {
+        account: u64,
+        dismiss: bool,
+        native: bool,
+    },
     Embeds {
         suppress: bool,
         account: u64,
@@ -50,6 +55,16 @@ impl Do {
             Do::CopyFile => (Some(Svg::Copy), "Copy File Contents"),
             Do::SaveVoice => (Some(Svg::Download), "Download Voice Message"),
             Do::Edit => (Some(Svg::Pencil), "Edit Locally"),
+            Do::Translate { dismiss, native, .. } => (
+                Some(Svg::Translate),
+                if dismiss {
+                    "Dismiss"
+                } else if native {
+                    "Translate (cutecord)"
+                } else {
+                    "Translate"
+                },
+            ),
             Do::Embeds { suppress, .. } => {
                 (Some(if suppress { Svg::ImageInvisible } else { Svg::ImageVisible }), if suppress { "Suppress Embeds" } else { "Unsuppress Embeds" })
             }
@@ -390,6 +405,7 @@ pub fn most(s: &crate::settings::Settings) -> usize {
         (p.message_logger, 2),
         (s.red_deletes(), 1),
         (p.unsuppress_embeds, 1),
+        (p.translate, 1),
     ]);
     let user = n(&[(p.view_icons, 4), (p.copy_user_urls, 1), (p.message_logger, 1), (p.view_raw, 1)]);
     message.max(user).max(n(&[(p.server_info, 1), (p.view_icons, 2), (p.view_raw, 1)]))
@@ -412,6 +428,11 @@ pub fn entries(app: &App, t: &Target) -> Vec<Do> {
                 (st.edits.contains_key(id), Do::History),
                 (st.has_history(id), Do::Forget),
             ];
+            if p.translate {
+                if let Some((account, dismiss)) = crate::translate::action(&st, channel, id) {
+                    entries.push((true, Do::Translate { account, dismiss, native: false }))
+                }
+            }
             if p.unsuppress_embeds {
                 if let (Some((suppress, _)), Ok(account)) = (crate::plugins::messages::embed_change(&st, channel, id), st.me.parse()) {
                     entries.push((true, Do::Embeds { suppress, account }))
@@ -473,13 +494,24 @@ fn chat<'a>(who: &str, st: &'a State) -> Option<&'a String> {
 /// Those that Vencord adds to a menu, of all for what it's for.
 pub fn only<'a>(list: &mut Vec<Do>, of: Of, ids: impl IntoIterator<Item = &'a str>, st: &State) {
     if of != Of::Message {
-        list.retain(|e| !matches!(e, Do::Embeds { .. }))
+        list.retain(|e| !matches!(e, Do::Embeds { .. } | Do::Translate { .. }))
     }
     match of {
         Of::Message => {
-            if !ids.into_iter().any(|i| i.starts_with("cm") && i.ends_with("-root-delete")) {
-                list.retain(|e| !matches!(e, Do::Embeds { .. }))
+            let (mut delete, mut copy, mut translate) = (false, false, false);
+            for id in ids.into_iter().filter(|i| i.starts_with("cm")) {
+                delete |= id.ends_with("-root-delete");
+                copy |= id.ends_with("-root-copy-text");
+                translate |= id.ends_with("-root-translate") || id.ends_with("-root-revert-translation");
             }
+            list.retain_mut(|e| match e {
+                Do::Embeds { .. } => delete,
+                Do::Translate { native, .. } => {
+                    *native = translate;
+                    copy
+                }
+                _ => true,
+            })
         }
         Of::Header => list.retain(|e| *e == Do::ServerInfo),
         Of::Editor => {
@@ -635,6 +667,12 @@ pub async fn run(app: &Arc<App>, d: Do, t: &Target) -> Show {
                 input: Some((channel.clone(), id.clone(), fake.map(String::as_str).or(m.msg.s("content")).unwrap_or("").into())),
                 ..Default::default()
             })
+        }
+        (Do::Translate { account, dismiss, .. }, Target::Message { channel, id }) => {
+            if !app.s().plugins.translate || crate::translate::action(&app.st(), channel, id) != Some((account, dismiss)) {
+                return Show::Nothing;
+            }
+            crate::translate::received(app, channel, id, account, dismiss).await
         }
         (Do::Embeds { suppress, account }, Target::Message { channel, id }) => {
             if app.set_embeds(channel, id, account, suppress).await {
@@ -940,6 +978,33 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&json_text(v.clone(), &s)).unwrap(), v);
         assert!(json_text(v, &s).starts_with("{\n    \"id\""));
     }
+    #[tokio::test]
+    async fn translate_needs_text_and_distinguishes_discords_menu_item() {
+        let app = App::new(Settings::default()).unwrap();
+        *app.st() = state();
+        let target = Target::Message { channel: "5".into(), id: "77".into() };
+        let button = Do::Translate { account: 1, dismiss: false, native: false };
+        let list = |of, ids: &[&str]| {
+            let mut l = entries(&app, &target);
+            only(&mut l, of, ids.iter().copied(), &app.st());
+            l.into_iter().find(|d| matches!(d, Do::Translate { .. })).map(Do::label)
+        };
+        let copy = "cm1-root-copy-text";
+        assert_eq!(list(Of::Message, &[copy]), None);
+        app.settings.write().unwrap().plugins.translate = true;
+        assert_eq!(list(Of::Message, &[copy]), Some((Some(Svg::Translate), "Translate")));
+        assert_eq!(list(Of::Message, &["cm1-root-copy-link"]), None);
+        assert_eq!(list(Of::User, &[copy]), None);
+        for item in ["cm1-root-translate", "cm1-root-revert-translation"] {
+            assert_eq!(list(Of::Message, &[copy, item]), Some((Some(Svg::Translate), "Translate (cutecord)")));
+        }
+        assert_eq!(Do::Translate { account: 1, dismiss: true, native: true }.label().1, "Dismiss");
+        app.st().me = "3".into();
+        assert!(matches!(run(&app, button, &target).await, Show::Nothing));
+        app.st().messages.get_mut("77").unwrap().msg["content"] = "".into();
+        assert_eq!(list(Of::Message, &[copy]), None);
+    }
+
     #[test]
     fn menus_are_told_apart() {
         assert_eq!(menu_of(["Item 1", "cm1-root-quick-0"]), Some(Of::Message));

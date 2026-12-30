@@ -44,6 +44,7 @@ pub fn of(plugin: &str) -> &'static [&'static str] {
         "sort_friend_requests" => &["Megumin"],
         "spotify_crack" => &["Cynosphere", "Nuckyz"],
         "text_replace" => &["AutumnVN", "TheKodeToad"],
+        "translate" => &["V", "AshtonMemer", "koish1"],
         "typing_indicator" => &["Nuckyz", "fawn", "Sqaaakoi"],
         "unsuppress_embeds" => &["rad", "HypedDomi", TANISH],
         "user_voice_show" => &["Nuckyz", "LordElias"],
@@ -176,7 +177,7 @@ mod tests {
     #[test]
     fn authors_with_and_without_accounts() {
         let all: std::collections::BTreeSet<_> = PLUGINS.iter().flat_map(|p| of(p.id).iter().copied()).collect();
-        let names = ["HypedDomi", "Inbestigator", "adryd", "rini"];
+        let names = ["AshtonMemer", "HypedDomi", "Inbestigator", "V", "adryd", "koish1", "rini"];
         assert_eq!(all.iter().copied().filter(|a| id(a).is_none()).collect::<Vec<_>>(), names);
         let ids: std::collections::BTreeSet<_> = all.iter().filter_map(|a| id(a)).collect();
         assert_eq!(ids.len() + names.len(), all.len());

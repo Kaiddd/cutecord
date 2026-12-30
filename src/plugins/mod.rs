@@ -7,6 +7,7 @@ pub mod messages;
 pub mod outgoing;
 pub mod people;
 pub mod small;
+pub mod translate;
 
 use crate::{
     settings::Settings,

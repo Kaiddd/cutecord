@@ -65,6 +65,7 @@ plugins! {
     sort_friend_requests "SortFriendRequests" ["Friends", "Organisation"] "Sorts friend requests by date of receipt";
     spotify_crack "SpotifyCrack" ["Media", "Utility", "Activity"] restart "Free listen along, no auto-pausing in voice chat, and allows activity to continue playing when idling";
     text_replace "TextReplace" ["Chat", "Customisation", "Utility"] "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server";
+    translate "Translate" ["Chat", "Utility"] restart "Translate messages with Google Translate, DeepL or Kagi.";
     typing_indicator "TypingIndicator" ["Notifications", "Appearance", "Servers"] "Adds an indicator if someone is typing on a channel.";
     unindent "Unindent" ["Chat", "Utility"] "Trims leading indentation from codeblocks";
     unsuppress_embeds "UnsuppressEmbeds" ["Chat", "Utility"] "Allows you to unsuppress embeds in messages";
@@ -92,6 +93,7 @@ pub fn info(id: &str) -> Option<&'static Info> {
 pub enum Kind {
     Switch,
     /// Values (as in the settings file) and what they're called.
+    Language,
     Choice(&'static [(&'static str, &'static str)]),
     /// The same, in a row to slide along.
     Slider(&'static [(&'static str, &'static str)]),
@@ -212,6 +214,11 @@ pub const OPTIONS: &[Opt] = &[
     opt("voice_in_profile", "user_voice_show", "Show In User Profile Modal", Kind::Switch, "Show a user's Voice Channel indicator in their profile next to the name"),
     opt("voice_in_member_list", "user_voice_show", "Show In Member List", Kind::Switch, "Show a user's Voice Channel indicator in the member and DMs list"),
     opt("voice_in_messages", "user_voice_show", "Show In Messages", Kind::Switch, "Show a user's Voice Channel indicator in messages"),
+    opt("translate_service", "translate", "Service", Kind::Choice(&[("google","Google Translate"), ("deepl","DeepL Free — API key required"), ("deepl-pro","DeepL Pro — API key required"), ("kagi","Kagi Translate — API key required")]), "Translation provider"),
+    opt("deepl_api_key", "translate", "DeepL API Key", Kind::Text, "Your DeepL API key (from deepl.com/your-account)"),
+    opt("kagi_session", "translate", "Kagi Session", Kind::Text, "Your Kagi session token (from kagi.com/settings?p=user_details)"),
+    opt("received_input", "translate", "Language incoming messages are translated from", Kind::Language, ""),
+    opt("received_output", "translate", "Language incoming messages are translated to", Kind::Language, ""),
     opt("raw_click", "view_raw", "Click Method", Kind::Choice(&[("Left", "Left Click to view the raw content."), ("Right", "Right click to view the raw content.")]), "Change the button to view the raw content/data of any message."),
     opt("raw_message_menu", "view_raw", "Message Context Menu", Kind::Switch, "Show in message context menu"),
     opt("raw_sort", "view_raw", "Sort Keys", Kind::Switch, "Alphabetically sort the keys of the raw data."),
@@ -255,7 +262,7 @@ pub struct Rule {
     pub only_if_includes: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
     pub plugins: Plugins,
@@ -338,12 +345,21 @@ pub struct Settings {
     pub keep_spotify_activity_on_idle: bool,
     pub fake_nitro_link_text: String,
     pub text_replace: Vec<Rule>,
+    pub translate_service: String,
+    pub received_input: String,
+    pub received_output: String,
+    // The provider's credentials have their own local storage and never go in an export.
+    #[serde(skip)]
+    pub deepl_api_key: String,
+    #[serde(skip)]
+    pub kagi_session: String,
     /// Off in Vencord, which also has a button on messages. This is the only way to it here.
     pub raw_click: String,
     pub raw_message_menu: bool,
     /// Vencord's "plugin UI elements": whether the buttons over messages are there.
     pub raw_button: bool,
     pub history_button: bool,
+    pub translate_button: bool,
     pub raw_sort: bool,
     pub raw_strip: bool,
     pub icon_format: String,
@@ -463,11 +479,17 @@ impl Default for Settings {
             reply_ping_listed: true,
             inverse_shift_reply: false,
             fake_nitro_emoji_size: 48,
+            translate_service: "google".into(),
+            received_input: "auto".into(),
+            received_output: "en".into(),
+            deepl_api_key: String::new(),
+            kagi_session: String::new(),
             text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }],
             raw_click: "Left".into(),
             raw_message_menu: false,
             raw_button: true,
             history_button: true,
+            translate_button: true,
             raw_sort: true,
             raw_strip: true,
             icon_format: "webp".into(),
@@ -516,12 +538,32 @@ impl Settings {
 }
 impl Settings {
     fn value(&self, id: &str) -> Option<toml::Value> {
-        toml::Table::try_from(self).ok()?.remove(id)
+        match id {
+            "deepl_api_key" => Some(self.deepl_api_key.as_str().into()),
+            "kagi_session" => Some(self.kagi_session.as_str().into()),
+            _ => toml::Table::try_from(self).ok()?.remove(id),
+        }
     }
     fn put(&mut self, id: &str, v: toml::Value) -> bool {
         let Ok(mut t) = toml::Table::try_from(&*self) else { return false };
         t.insert(id.into(), v);
-        t.try_into().map(|s| *self = s).is_ok()
+        let Ok(updated) = t.try_into::<Self>() else { return false };
+        self.replace_settings(updated);
+        true
+    }
+    // Backups and the settings file never contain provider credentials.
+    pub fn replace_settings(&mut self, mut updated: Self) {
+        updated.deepl_api_key = std::mem::take(&mut self.deepl_api_key);
+        updated.kagi_session = std::mem::take(&mut self.kagi_session);
+        *self = updated;
+    }
+    pub fn languages(&self, id: &str) -> &'static [(&'static str, &'static str)] {
+        let list = crate::plugins::translate::languages(&self.translate_service);
+        if id.ends_with("_input") {
+            list
+        } else {
+            &list[1..]
+        }
     }
     /// Whether what's typed for an option is of no use.
     pub fn bad(&self, id: &str, t: &str) -> bool {
@@ -544,6 +586,24 @@ impl Settings {
     }
     /// Sets an option from what was typed or picked. Something that doesn't fit is ignored.
     pub fn set_text(&mut self, id: &str, t: &str) {
+        match id {
+            "deepl_api_key" => {
+                self.deepl_api_key = t.into();
+                return;
+            }
+            "kagi_session" => {
+                self.kagi_session = t.into();
+                return;
+            }
+            "translate_service" if self.translate_service != t => {
+                let (from, to) = crate::plugins::translate::defaults(t);
+                self.translate_service = t.into();
+                self.received_input = from.into();
+                self.received_output = to.into();
+                return;
+            }
+            _ => {}
+        }
         if id == "loading_quotes" || id == "loading_delimiter" {
             let (all, by) = if id == "loading_quotes" { (t.to_string(), self.loading_delimiter.clone()) } else { (self.text("loading_quotes"), t.to_string()) };
             self.loading_quotes = if all.is_empty() {
@@ -642,6 +702,8 @@ impl Settings {
                         s.loading_quotes.clear()
                     }
                     s.old_choices();
+                    s.deepl_api_key = crate::translate::private::load("deepl_api_key");
+                    s.kagi_session = crate::translate::private::load("kagi_session");
                     s
                 })
                 .unwrap_or_else(|e| {
@@ -731,6 +793,11 @@ mod tests {
                 Kind::Ids => {
                     s.set_text(o.id, "12, 34 x");
                     assert_eq!(s.text(o.id), "12, 34", "{}", o.id)
+                }
+                Kind::Language => {
+                    let (code, _) = s.languages(o.id)[2];
+                    s.set_text(o.id, code);
+                    assert_eq!(s.text(o.id), code);
                 }
                 Kind::Text => {
                     let v = if s.text(o.id).parse::<u32>().is_ok() { "7" } else { "some text" };

@@ -30,9 +30,11 @@ pub const COUNTS: [(&str, &str, [f32; 4], &str, &str); 3] = [
 pub const RAW: (&str, &str, [f32; 4], &str, &str) = ("raw", "AngleBrackets", [0.7, 3.7, 23.3, 20.3], "0 0 20 20", "M12.9297 3.25007C12.7343 3.05261 12.4154 3.05226 12.2196 3.24928L11.5746 3.89824C11.3811 4.09297 11.3808 4.40733 11.5739 4.60245L16.5685 9.64824C16.7614 9.84309 16.7614 10.1569 16.5685 10.3517L11.5739 15.3975C11.3808 15.5927 11.3811 15.907 11.5746 16.1017L12.2196 16.7507C12.4154 16.9477 12.7343 16.9474 12.9297 16.7499L19.2604 10.3517C19.4532 10.1568 19.4532 9.84314 19.2604 9.64832L12.9297 3.25007Z M8.42616 4.60245C8.6193 4.40733 8.61898 4.09297 8.42545 3.89824L7.78047 3.24928C7.58466 3.05226 7.26578 3.05261 7.07041 3.25007L0.739669 9.64832C0.5469 9.84314 0.546901 10.1568 0.739669 10.3517L7.07041 16.7499C7.26578 16.9474 7.58465 16.9477 7.78047 16.7507L8.42545 16.1017C8.61898 15.907 8.6193 15.5927 8.42616 15.3975L3.43155 10.3517C3.23869 10.1569 3.23869 9.84309 3.43155 9.64824L8.42616 4.60245Z");
 /// MessageLogger's "Clear history", there a line 2.5 wide with round ends, here what that covers.
 pub const HISTORY: (&str, &str, [f32; 4], &str, &str) = ("history", "Clock", [0., 1.75, 22.25, 22.25], "0 0 24 24", "M4.752 19.248A10.25 10.25 0 1 0 1.75 12V14A1.25 1.25 0 0 0 4.25 14V12A7.75 7.75 0 1 1 6.52 17.48A1.25 1.25 0 0 0 4.752 19.248Z M1.884 11.116A1.25 1.25 0 0 0 0.116 12.884L2.116 14.884A1.25 1.25 0 0 0 3.884 13.116Z M2.116 13.116A1.25 1.25 0 0 0 3.884 14.884L5.884 12.884A1.25 1.25 0 0 0 4.116 11.116Z");
+/// Translate's icon, scaled from its "0 96 960 960" viewBox.
+pub const TRANSLATE: (&str, &str, [f32; 4], &str, &str) = ("translate", "Language", [1., 2., 23.1, 22.], "0 0 24 24", "M11.875 22L16.4 10L18.45 10L23.1 22L20.925 22L19.9 18.85L15.1 18.85L13.925 22L11.875 22ZM15.65 17.1L19.2 17.1L17.45 12.25L17.4 12.25L15.65 17.1ZM4 19L2.625 17.625L7.725 12.525Q6.775 11.425 6.0375 10.3125Q5.3 9.2 4.75 8L6.925 8Q7.35 8.825 7.8625 9.5625Q8.375 10.3 9.025 11.075Q10.15 9.9 10.9 8.6375Q11.65 7.375 12.175 6L1 6L1 4L8 4L8 2L10 2L10 4L17 4L17 6L14.175 6Q13.625 7.725 12.7125 9.3875Q11.8 11.05 10.475 12.55L12.925 15.025L12.175 17.05L9 14L4 19Z");
 /// All of them in the order of their numbers.
 pub fn all() -> impl Iterator<Item = &'static (&'static str, &'static str, [f32; 4], &'static str, &'static str)> {
-    PLATFORMS.iter().chain(&COUNTS).chain([&RAW, &HISTORY])
+    PLATFORMS.iter().chain(&COUNTS).chain([&RAW, &HISTORY, &TRANSLATE])
 }
 
 // An icon: its name (address, length), its layers (the same; a layer is 6 numbers, with the file's name at the 4th), their looks
@@ -193,7 +195,7 @@ impl Shapes {
         self.icons.len() / ICON
     }
     pub fn len(&self) -> usize {
-        self.icons.len() + self.files.len() + self.entries.len() + 0x2000
+        self.icons.len() + self.files.len() + self.entries.len() + 0x3000
     }
     /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`.
     pub fn place(&self, base: usize, at: usize) -> Result<(Vec<u8>, Vec<Patch>)> {

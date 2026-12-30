@@ -165,6 +165,7 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                 clicks::COPY if m.hwnd.is_invalid() => copyfile::pressed(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
                 wholefile::CLICK if m.hwnd.is_invalid() => wholefile::pressed(app, m.wParam.0),
                 clicks::CLEAR if m.hwnd.is_invalid() => rawbar::clear(app, m.wParam.0 as u64),
+                clicks::TRANSLATE if m.hwnd.is_invalid() && matches!(m.lParam.0, 0 | 1) => rawbar::translate(app, m.wParam.0 as u64, m.lParam.0 == 1),
                 clicks::RAW if m.hwnd.is_invalid() => rawbar::pressed(app, m.wParam.0 as u64, m.lParam.0 == 1),
                 HIDE if m.hwnd.is_invalid() => {
                     page::with(|p| p.hide());

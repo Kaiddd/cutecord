@@ -285,7 +285,17 @@ pub fn decorate(m: &mut Value, s: &Settings, st: &mut State) {
     } else {
         String::new()
     };
-    let times = st.texts.show(id, Some(&text).filter(|t| **t != says).cloned(), &look);
+    // A translation must never become part of an edit, reply or logged version.
+    let translation = st.translations.get(id).filter(|_| s.plugins.translate).and_then(|t| t.display(&text));
+    let times = if let Some(translation) = translation {
+        st.texts.show(id, Some(translation), &look).or_else(|| {
+            st.translations.remove(id);
+            st.translation_dirty = true;
+            st.texts.show(id, (text != says).then(|| text.clone()), &look)
+        })
+    } else {
+        st.texts.show(id, (text != says).then(|| text.clone()), &look)
+    };
     m["content"] = if times.is_some() || st.texts.on() && author(m) == st.me && look.is_empty() { says } else { text }.into();
     if let Some(n) = times.filter(|n| *n > 0) {
         differ(m, n)
@@ -377,6 +387,8 @@ pub fn dismiss(id: &str, st: &mut State) -> bool {
     st.edits.remove(id);
     st.lost.remove(id);
     st.plain.remove(id);
+    st.translations.remove(id);
+    st.translation_dirty = true;
     if let Some(m) = st.messages.remove(id) {
         if let Some(l) = m.msg.s("channel_id").and_then(|c| st.deleted_by_channel.get_mut(c)) {
             l.retain(|x| x != id)
