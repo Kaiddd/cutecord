@@ -1,5 +1,4 @@
-//! ViewRaw's button in the bar over a message, before Add Reaction, where Vencord puts it, and before that MessageLogger's
-//! "Clear history" over messages that have one.
+//! MessageLogger, Translate and ViewRaw in the bar over a message, before Add Reaction.
 //!
 //! Discord makes it like its own, with a kind of button that it doesn't have. What a click does is in clicks.rs.
 use crate::{
@@ -15,12 +14,15 @@ use anyhow::{bail, Context, Result};
 use std::sync::{atomic::Ordering, Arc};
 
 /// Shared memory: ViewRaw's icon (0: Discord's own), whether the mouse buttons are swapped, and whether it's hidden; the
-/// other button's icon, and whether it's there; at 8 how many messages have a history, and from `IDS` on which.
+/// history icon and whether to show history and Translate. At 8 the history count, 12 the Translate icon.
+/// The messages with history start at IDS. At 0x20 the number with translatable text, listed at TEXT (bit 63 means Dismiss).
 /// At `LAST` the message whose bar was made last, how many buttons come after its Edit or Reply button, and which it has.
-pub const ROOM: usize = 0x5000;
+pub const ROOM: usize = TEXT + ELIGIBLE * 8;
 const LAST: usize = 0x10;
 const IDS: usize = 0x40;
-const MOST: usize = (ROOM - IDS) / 8;
+const TEXT: usize = 0x5000;
+const MOST: usize = (TEXT - IDS) / 8;
+pub const ELIGIBLE: usize = 1024;
 
 // Replaces the call that adds the reaction button (rcx: the bar, rdx: whether there's one, r8: what all buttons are made with).
 core::arch::global_asm!(
@@ -122,6 +124,38 @@ cc_raw:
     mov qword ptr [rsp+0x50], 13
     cc_raw_make 0x5d, 16f, 13, 17f, 23
 3:  mov r10, [rip+cc_raw_slots+32]
+    cmp byte ptr [r10+7], 0
+    je 8f
+    mov rax, [r10+0x10]
+    mov ecx, [r10+0x20]
+    cmp ecx, {eligible}
+    ja 8f
+6:  test ecx, ecx
+    je 8f
+    dec ecx
+    mov r11, [r10+rcx*8+{text}]
+    mov rdx, r11
+    btr rdx, 63
+    cmp rdx, rax
+    jne 6b
+    movzx r9d, word ptr [r10+12]
+    test r9d, r9d
+    jne 7f
+    movzx r9d, word ptr [rip+cc_raw_slots+144]
+    test r9d, r9d
+    je 8f
+7:  test r11, r11
+    js 24f
+    lea rax, [rip+25f]
+    mov [rsp+0x48], rax
+    mov qword ptr [rsp+0x50], 9
+    cc_raw_make 0x5e, 26f, 9, 27f, 19
+    jmp 8f
+24: lea rax, [rip+28f]
+    mov [rsp+0x48], rax
+    mov qword ptr [rsp+0x50], 7
+    cc_raw_make 0x5f, 26f, 9, 27f, 19
+8:  mov r10, [rip+cc_raw_slots+32]
     cmp byte ptr [r10+3], 0
     jne 9f
     lea rax, [rip+11f]
@@ -150,10 +184,16 @@ cc_raw:
 15: .ascii "Clear history"
 16: .ascii "clear-history"
 17: .ascii "hover-bar-clear-history"
+25: .ascii "Translate"
+26: .ascii "translate"
+27: .ascii "hover-bar-translate"
+28: .ascii "Dismiss"
 .p2align 3
-cc_raw_slots: .fill 18, 8, 0
+cc_raw_slots: .fill 19, 8, 0
 cc_raw_end:
-"#
+"#,
+    eligible = const ELIGIBLE,
+    text = const TEXT,
 );
 extern "C" {
     fn cc_raw();
@@ -167,12 +207,13 @@ fn at(p: *const u8) -> usize {
 /// `functions`: button, id, add, the reaction button, a right click. `icons`: those of Discord's to use without ours. `message`: where
 /// what buttons are made with has the message. `model`: where the bar says which buttons it has: six of those after Edit
 /// and Reply, the one that's different, Edit and Reply.
-fn fill(functions: [usize; 5], icons: [usize; 2], message: usize, model: [usize; 9], calls: Vec<(Patch, usize)>) -> Extension {
+fn fill(functions: [usize; 5], icons: [usize; 3], message: usize, model: [usize; 9], calls: Vec<(Patch, usize)>) -> Extension {
     let (n, slots) = (at(&raw const cc_raw_end), at(&raw const cc_raw_slots));
     let mut code = unsafe { std::slice::from_raw_parts(cc_raw as *const () as *const u8, n) }.to_vec();
     for (i, n) in [icons[0], message, icons[1]].iter().chain(&model).enumerate() {
         code[slots + 40 + i * 8..][..8].copy_from_slice(&n.to_le_bytes())
     }
+    code[slots + 144..][..8].copy_from_slice(&icons[2].to_le_bytes());
     Extension::hooks(code, slots + 32, functions.iter().enumerate().map(|(i, f)| (slots + [0, 8, 16, 24, 136][i], *f)).collect(), calls)
 }
 
@@ -213,6 +254,7 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let list = names.iter().find(|l| l.get(n).is_some_and(|n| n == "Reaction")).context("raw button: another reaction button")?;
     let icon = list.iter().position(|n| n == "AngleBrackets").context("raw button: no icon")?;
     let clock = list.iter().position(|n| n == "Clock").unwrap_or(icon);
+    let language = list.iter().position(|n| n == crate::shapes::TRANSLATE.1).unwrap_or(0);
     // What a button is made with is kept, and the message comes from there.
     let (a, z) = pe.function_range(bar.button)?;
     let c = regex::bytes::Regex::new(r"(?s-u)\x48\x89\x8d(....).*?\x48\x8b\x85(....)\x48\x8b\x78(.).*?\x48\x8b\x07\x48\xb9")?
@@ -224,20 +266,30 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     let message = c[3][0] as usize;
     let at = from + m.start();
     let patch = Patch { what: WHAT.into(), rva: at, old: m.as_bytes().into(), new: vec![] };
-    Ok(fill([bar.button, bar.id, bar.add, react, bar.right], [icon, clock], message, model, vec![(patch, 0)]))
+    Ok(fill([bar.button, bar.id, bar.add, react, bar.right], [icon, clock, language], message, model, vec![(patch, 0)]))
 }
 
 /// The settings, and the icons if Discord has ours, for the shared memory at `at`.
-pub fn tell(pid: u32, at: usize, icons: [Option<u16>; 2], s: &Settings) {
+pub fn tell(pid: u32, at: usize, icons: [Option<u16>; 3], s: &Settings) {
     if at == 0 {
         return;
     }
-    let [[a, b], [c, d]] = icons.map(|i| i.unwrap_or(0).to_le_bytes());
+    let [[a, b], [c, d], language] = icons.map(|i| i.unwrap_or(0).to_le_bytes());
     let on = |x| x as u8;
+    launch::poke(pid, at + 12, &language);
     launch::poke(
         pid,
         at,
-        &[a, b, on(s.raw_click == "Right"), on(!(s.plugins.view_raw && s.raw_button)), c, d, on(s.plugins.message_logger && s.history_button)],
+        &[
+            a,
+            b,
+            on(s.raw_click == "Right"),
+            on(!(s.plugins.view_raw && s.raw_button)),
+            c,
+            d,
+            on(s.plugins.message_logger && s.history_button),
+            on(s.plugins.translate && s.translate_button),
+        ],
     );
 }
 /// The messages that have a history, the newest if there are too many.
@@ -250,15 +302,21 @@ pub fn history(st: &State) -> Vec<u64> {
     l
 }
 /// What goes where for these: none while they change.
-fn listed(l: &[u64]) -> [(usize, Vec<u8>); 3] {
-    [(8, vec![0; 4]), (IDS, l.iter().flat_map(|i| i.to_le_bytes()).collect()), (8, (l.len() as u32).to_le_bytes().into())]
+fn listed(count: usize, start: usize, l: &[u64]) -> [(usize, Vec<u8>); 3] {
+    [(count, vec![0; 4]), (start, l.iter().flat_map(|i| i.to_le_bytes()).collect()), (count, (l.len() as u32).to_le_bytes().into())]
 }
-pub fn tell_history(pid: u32, at: usize, l: &[u64]) {
+fn tell_list(pid: u32, at: usize, count: usize, start: usize, l: &[u64]) {
     if at != 0 {
-        for (o, b) in listed(l) {
+        for (o, b) in listed(count, start, l) {
             launch::poke(pid, at + o, &b)
         }
     }
+}
+pub fn tell_history(pid: u32, at: usize, l: &[u64]) {
+    tell_list(pid, at, 8, IDS, &l[..l.len().min(MOST)])
+}
+pub fn tell_eligible(pid: u32, at: usize, l: &[u64]) {
+    tell_list(pid, at, 0x20, TEXT, &l[..l.len().min(ELIGIBLE)])
 }
 
 /// The main button in the bar over a message.
@@ -298,6 +356,25 @@ pub fn clear(app: &Arc<App>, message: u64) {
     if let Some(ch) = ch {
         app.forget_message(&ch, &id)
     }
+}
+
+/// A stale Dismiss button must never start a translation.
+pub fn translate(app: &Arc<App>, message: u64, dismiss: bool) {
+    let s = app.s();
+    if !s.plugins.translate || !s.translate_button {
+        return;
+    }
+    let id = message.to_string();
+    let (channel, account) = {
+        let st = app.st();
+        let Some(ch) = st.messages.get(&id).and_then(|m| m.msg.s("channel_id")) else { return };
+        let Some((account, now)) = crate::translate::action(&st, ch, &id) else { return };
+        if dismiss != now {
+            return;
+        }
+        (ch.to_string(), account)
+    };
+    tools::start(app, Do::Translate { account, dismiss, native: false }, Target::Message { channel, id })
 }
 
 /// The button was pressed, on the thread of the page.
@@ -409,7 +486,7 @@ mod tests {
                 cc_raw_react as *const () as usize,
                 cc_raw_right as *const () as usize,
             ],
-            [7, 9],
+            [7, 9, 15],
             0x10,
             [0, 1, 2, 3, 4, 5, 6, 7, 8],
             vec![],
@@ -472,7 +549,7 @@ mod tests {
                 shared.add(6).write_volatile(1);
                 for (l, own) in [(&[5u64, 1234, 6][..], 0u16), (&[1234], 721), (&[5], 0), (&[], 0)] {
                     (shared.add(4) as *mut u16).write_volatile(own);
-                    for (o, b) in listed(l) {
+                    for (o, b) in listed(8, IDS, l) {
                         shared.add(o).copy_from(b.as_ptr(), b.len())
                     }
                     cc_reacted_test(p as usize, regs.as_ptr(), out.as_mut_ptr());
@@ -493,7 +570,7 @@ mod tests {
                     );
                 }
                 // Both, in Vencord's order.
-                for (o, b) in listed(&[1234]) {
+                for (o, b) in listed(8, IDS, &[1234]) {
                     shared.add(o).copy_from(b.as_ptr(), b.len())
                 }
                 shared.add(3).write_volatile(0);
@@ -502,6 +579,31 @@ mod tests {
                     std::mem::take(&mut *DID.lock().unwrap()).iter().filter(|d| d.starts_with("add") || d.starts_with("react")).collect::<Vec<_>>(),
                     ["add 8 to 5", "add 11 to 9", &format!("react 9 6 {ctx}")]
                 );
+                // Translate before View Raw, only over messages with text.
+                shared.add(7).write_volatile(1);
+                for (l, own) in [(&[5u64, 1234, 6][..], 0u16), (&[1234 | 1 << 63], 722), (&[5], 0), (&[], 0)] {
+                    (shared.add(12) as *mut u16).write_volatile(own);
+                    for (o, b) in listed(0x20, TEXT, l) {
+                        shared.add(o).copy_from(b.as_ptr(), b.len())
+                    }
+                    cc_reacted_test(p as usize, regs.as_ptr(), out.as_mut_ptr());
+                    assert_eq!((out[0], &out[1..], last()), (10, &regs[1..], (Main::Reply, 2)));
+                    let did = std::mem::take(&mut *DID.lock().unwrap());
+                    let mut expected = vec![format!("{ctx} clear-history 9 Clear history 5d 0 1"), "7 hover-bar-clear-history".into(), "add 8 to 5".into()];
+                    if let Some(id) = l.iter().find(|i| **i & !(1 << 63) == 1234) {
+                        let action = if id >> 63 == 1 { "722 Dismiss 5f" } else { "15 Translate 5e" };
+                        expected.extend([format!("{ctx} translate {action} 0 1"), "7 hover-bar-translate".into(), "add 8 to 9".into()]);
+                    }
+                    expected.extend([
+                        format!("{ctx} view-raw {seen} {label} 5c 0 1"),
+                        "7 hover-bar-view-raw".into(),
+                        "right 8 80000000000004d2".into(),
+                        "add 11 to 9".into(),
+                        format!("react 9 6 {ctx}"),
+                    ]);
+                    assert_eq!(did, expected);
+                }
+                shared.add(7).write_volatile(0);
                 shared.add(6).write_volatile(0);
             }
         }
@@ -511,13 +613,15 @@ mod tests {
     #[test]
     fn real_client() {
         let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
-        let mut x = find(&Pe::open(std::path::Path::new(&p)).unwrap()).unwrap();
+        let pe = Pe::open(std::path::Path::new(&p)).unwrap();
+        let mut x = find(&pe).unwrap();
         x.share(0);
         let b = x.place(0, 0).unwrap().0;
         let n = |i: usize| b[at(&raw const cc_raw_slots) + i * 8] as usize | (b[at(&raw const cc_raw_slots) + i * 8 + 1] as usize) << 8;
         println!("{:x?}", std::array::from_fn::<_, 9, _>(|i| n(8 + i)));
         assert_eq!(std::array::from_fn(|i| n(8 + i)), [0x69, 0x32, 0x33, 0x81, 0x34, 0x35, 0x89, 0x65, 0x66]);
         assert!(n(6) == 0x10 && n(5) != 0 && n(7) != 0 && n(5) != n(7), "{:?}", [n(5), n(6), n(7)]);
+        assert!(pe.icon_names().unwrap().iter().any(|l| l.get(n(18)).is_some_and(|i| i == "Language")));
     }
     #[test]
     fn only_messages_with_a_history_are_listed() {

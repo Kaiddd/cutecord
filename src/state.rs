@@ -283,6 +283,8 @@ pub struct State {
     pub red: bool,
     pub messages: HashMap<String, Cached>,
     pub order: VecDeque<String>,
+    pub translations: HashMap<String, crate::translate::Entry>,
+    pub translation_dirty: bool,
     /// message id -> when it was deleted
     pub deleted: HashMap<String, u64>,
     /// A quote of a cleared message shouldn't cache it again.
@@ -493,6 +495,14 @@ impl State {
             return;
         }
         if let Some(c) = self.messages.get_mut(id) {
+            if c.msg.get("content") != m.get("content")
+                || c.msg.get("channel_id") != m.get("channel_id")
+                || m.s("content").is_none_or(|s| s.trim().is_empty())
+                    && ["embeds", "message_snapshots"].iter().any(|k| m.get(*k).is_some_and(|v| v != &c.msg[*k]))
+            {
+                self.translations.remove(id);
+                self.translation_dirty = true;
+            }
             // An update with text and an author can still leave out the flags or previews.
             let mut old = std::mem::replace(&mut c.msg, m.clone());
             for k in ["flags", "embeds", "message_snapshots"] {
@@ -505,6 +515,7 @@ impl State {
         } else {
             self.messages.insert(id.into(), Cached { msg: m.clone(), removed: false });
             self.order.push_back(id.into());
+            self.translation_dirty = true;
             while self.order.len() > MAX_MESSAGES {
                 let Some(old) = self.order.pop_front() else { break };
                 if self.deleted.contains_key(&old) {
@@ -517,6 +528,7 @@ impl State {
                     self.cleared.remove(&old);
                     self.edits.remove(&old);
                     self.lost.remove(&old);
+                    self.translations.remove(&old);
                 }
             }
         }

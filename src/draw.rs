@@ -45,6 +45,7 @@ pub enum Svg {
     Log,
     Raw,
     History,
+    Translate,
     Next,
     Eye,
     Pencil,
@@ -85,6 +86,7 @@ impl Svg {
             Svg::Log => LOG_PATH,
             Svg::Raw => RAW_PATH,
             Svg::History => crate::shapes::HISTORY.4,
+            Svg::Translate => crate::shapes::TRANSLATE.4,
             Svg::Next => NEXT_PATH,
             Svg::Eye => EYE_PATH,
             Svg::Pencil => PENCIL_PATH,
@@ -112,6 +114,8 @@ pub enum Act {
     /// Opens a plugin's dialog; closes it.
     Details(&'static str),
     Close,
+    /// Opens Translate's window.
+    Languages,
     /// Opens a dropdown; picks entry n of the open one.
     Choose(&'static str),
     FilterMenu,
@@ -178,6 +182,7 @@ pub enum Shape {
     Chip,
     Line,
     Switch(bool),
+    Check(bool),
     Button(bool),
     Icon,
     Field(Key),
@@ -318,6 +323,14 @@ impl Edit {
     pub fn text(&self) -> String {
         String::from_utf16_lossy(&self.text)
     }
+    /// Keep one bullet per UTF-16 position so the caret and selection still line up.
+    pub fn displayed(&self) -> String {
+        if matches!(self.key, Key::Option("deepl_api_key" | "kagi_session")) {
+            "\u{2022}".repeat(self.text.len())
+        } else {
+            self.text()
+        }
+    }
     /// A key everybody knows from text fields. Whether the text changed, or None if it's another key.
     pub fn key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> Option<bool> {
         match k {
@@ -340,6 +353,9 @@ impl Edit {
             }
             VK_A if ctrl => (self.from, self.at) = (0, self.text.len()),
             VK_C | VK_X if ctrl => {
+                if matches!(self.key, Key::Option("deepl_api_key" | "kagi_session")) {
+                    return Some(false);
+                }
                 let (a, b) = self.span();
                 if a != b {
                     crate::win::copy(&String::from_utf16_lossy(&self.text[a..b]));
@@ -453,6 +469,25 @@ fn commands(path: &str) -> Vec<(char, Vec<f32>)> {
 }
 
 #[test]
+fn translate_icon_has_both_characters_and_an_open_counter() {
+    let d = Draw::new(&[]).unwrap();
+    let shape = d.outline(Svg::Translate.path()).unwrap();
+    let at = |x, y| unsafe { shape.FillContainsPoint(Vector2 { X: x, Y: y }, None, 0.1).unwrap().as_bool() };
+    assert!(at(9., 3.) && at(9., 12.) && at(17., 18.) && !at(17., 16.));
+}
+
+#[test]
+fn editing_translation_keys_never_displays_their_contents() {
+    let mut e = Edit { key: Key::Search, text: wide("abc"), at: 3, from: 0, shift: 0. };
+    assert_eq!(e.displayed(), "abc");
+    for key in ["deepl_api_key", "kagi_session"] {
+        e.key = Key::Option(key);
+        assert_eq!(e.displayed(), "\u{2022}\u{2022}\u{2022}");
+        assert_eq!(e.text(), "abc");
+    }
+}
+
+#[test]
 fn embed_icons_have_a_frame_and_a_slash_only_when_hidden() {
     let d = Draw::new(&[]).unwrap();
     for icon in [Svg::ImageVisible, Svg::ImageInvisible] {
@@ -524,6 +559,7 @@ unsafe fn imaging() -> Result<IWICImagingFactory> {
 pub struct Draw {
     pub d2: ID2D1Factory,
     dw: IDWriteFactory,
+    fluent: bool,
     fonts: Option<IDWriteFontCollection>,
     pub scale: f32,
     pub bg: [f32; 3],
@@ -534,7 +570,14 @@ impl Draw {
     pub fn new(files: &[Vec<u8>]) -> Result<Self> {
         unsafe {
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED)?;
+            // Earlier Windows versions only have the MDL2 icons.
+            let (mut system, mut found) = (None, BOOL::default());
+            let _ = dw.GetSystemFontCollection(&mut system, false);
+            if let Some(fonts) = system {
+                let _ = fonts.FindFamilyName(w!("Segoe Fluent Icons"), &mut 0, &mut found);
+            }
             Ok(Self {
+                fluent: found.as_bool(),
                 fonts: fonts(&dw, files).ok(),
                 dw,
                 d2: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
@@ -550,6 +593,7 @@ impl Draw {
         Self {
             d2: self.d2.clone(),
             dw: self.dw.clone(),
+            fluent: self.fluent,
             fonts: self.fonts.clone(),
             scale: 1.,
             bg: [0.125, 0.125, 0.141],
@@ -598,7 +642,7 @@ impl Draw {
     pub fn text(&self, t: &str, size: f32, weight: i32, w: f32, lines: u32) -> Result<(IDWriteTextLayout, f32, f32)> {
         unsafe {
             let (family, fonts) = if size < 0. {
-                (w!("Segoe Fluent Icons"), None)
+                (if self.fluent { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") }, None)
             } else if self.fonts.is_some() {
                 (w!("gg sans"), self.fonts.as_ref())
             } else {
@@ -800,7 +844,7 @@ impl Draw {
 
     /// The lines of a message being edited.
     pub fn lines(&self, e: &Edit, w: f32) -> Result<(IDWriteTextLayout, f32)> {
-        let (t, _, h) = self.text(&e.text(), 16., 400, w, 0)?;
+        let (t, _, h) = self.text(&e.displayed(), 16., 400, w, 0)?;
         Ok((t, h))
     }
 
@@ -1022,6 +1066,17 @@ impl Draw {
                             self.svg(rt, p, (0., 20.), left, y + 4., 20., &brush(back, fade)?)?
                         }
                     }
+                    Shape::Check(v) => {
+                        let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 6.);
+                        if v {
+                            rt.FillRoundedRectangle(&r, &brush(blurple, 1.)?);
+                            for p in TICK {
+                                self.svg(rt, p, (0., 20.), x + (i.w - 20.) / 2., y + (i.h - 20.) / 2., 20., &brush([1.; 3], 1.)?)?
+                            }
+                        } else {
+                            rt.DrawRoundedRectangle(&r, &brush(ink, if on { 0.45 } else { 0.3 })?, 1., None)
+                        }
+                    }
                     Shape::Acronym => {
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 16.), &brush(ink, 0.1)?);
                         if let Some(t) = &i.layout {
@@ -1187,7 +1242,7 @@ impl Draw {
                         rt.FillRoundedRectangle(&r, &brush([0.; 3], if light { 0.03 } else { 0.16 })?);
                         rt.DrawRoundedRectangle(&r, &if edit.is_some() { brush(link, 1.)? } else { brush(ink, if on { 0.22 } else { 0.13 })? }, 1., None);
                         if let Some(e) = edit {
-                            let (t, _, th) = self.text(&String::from_utf16_lossy(&e.text), 16., 400, 1e5, 1)?;
+                            let (t, _, th) = self.text(&e.displayed(), 16., 400, 1e5, 1)?;
                             let at = |n: usize| {
                                 let (mut px, mut py, mut m) = (0., 0., DWRITE_HIT_TEST_METRICS::default());
                                 let _ = t.HitTestTextPosition(n as u32, false, &mut px, &mut py, &mut m);

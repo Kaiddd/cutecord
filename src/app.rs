@@ -118,6 +118,9 @@ pub struct App {
     counting: tokio::sync::Mutex<()>,
     /// ServerInfo: who waits to hear which people are members of a server.
     asked: Mutex<Vec<(String, HashSet<String>, UnboundedSender<Value>)>>,
+    /// Translate: when one's own message was last translated, for the tooltip that says so, and the memory shared with the button next to the text field.
+    pub auto_translated: Mutex<Option<Instant>>,
+    pub chat_bar: AtomicUsize,
     /// ValidUser: who to look up next, with the channel and message, and whether that's going on.
     hovered: Mutex<(Vec<(String, String, String)>, bool)>,
     /// In tests: what the client would have got, and what Discord says to requests.
@@ -178,6 +181,8 @@ impl App {
             counting: Default::default(),
             asked: Default::default(),
             hovered: Default::default(),
+            auto_translated: Default::default(),
+            chat_bar: Default::default(),
             settings: RwLock::new(settings),
             st: Default::default(),
             pid: Default::default(),
@@ -508,10 +513,16 @@ impl App {
         self.author.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());
     }
 
-    fn tell_history(&self, st: &State, pid: u32) {
+    fn tell_history(&self, st: &mut State, pid: u32) {
         let at = self.raw_button.load(Ordering::Relaxed);
         if at == 0 {
             return;
+        }
+        if pid != 0 && std::mem::take(&mut st.translation_dirty) {
+            let s = self.settings.read().unwrap_or_else(|e| e.into_inner());
+            if s.plugins.translate && s.translate_button {
+                rawbar::tell_eligible(pid, at, &crate::translate::eligible(st));
+            }
         }
         let (now, mut was) = (rawbar::history(st), self.history.lock().unwrap_or_else(|e| e.into_inner()));
         if *was != now && pid != 0 {
@@ -696,13 +707,13 @@ impl App {
     pub fn forget_message(&self, ch: &str, id: &str) {
         let mut st = self.st();
         if let Some(e) = self.dismiss(ch, id, &mut st) {
-            self.tell_history(&st, self.pid.load(Ordering::Relaxed));
+            self.tell_history(&mut st, self.pid.load(Ordering::Relaxed));
             drop(st);
             return self.emit_all(e);
         }
         st.edits.remove(id);
         st.lost.remove(id);
-        self.tell_history(&st, self.pid.load(Ordering::Relaxed));
+        self.tell_history(&mut st, self.pid.load(Ordering::Relaxed));
         drop(st);
         self.show_message(ch, id);
     }
@@ -714,11 +725,12 @@ impl App {
         }
     }
     /// Has Discord show a message as it should look now.
-    fn show_message(&self, ch: &str, id: &str) {
+    pub(crate) fn show_message(&self, ch: &str, id: &str) {
         let mut st = self.st();
         let g = st.channel_guild.get(ch).cloned();
         let Some(mut m) = st.messages.get(id).map(|c| c.msg.clone()) else { return };
         rewrite(&mut m, &self.s(), &mut st, g.as_deref());
+        self.tell_history(&mut st, self.pid.load(Ordering::Relaxed));
         drop(st);
         self.emit(json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m }));
     }
@@ -756,6 +768,8 @@ impl App {
     pub fn fake_message(&self, ch: &str, id: &str, text: Option<String>) {
         {
             let mut st = self.st();
+            st.translations.remove(id);
+            st.translation_dirty = true;
             let real = st.messages.get(id).and_then(|m| m.msg.s("content")).map(str::to_string);
             match text.filter(|t| Some(t) != real.as_ref()) {
                 Some(t) => {
@@ -834,7 +848,7 @@ impl App {
                     let url = p.picture.clone();
                     app.authors.lock().unwrap().insert(a, Some(p));
                     let there = app.faces.lock().unwrap().get(&url).is_some_and(Option::is_some);
-                    if !there {
+                    if id.is_some() && !there {
                         if let Some(f) = crate::tools::picture(&app, &url, 64).await {
                             app.faces.lock().unwrap().insert(url, Some(f));
                         }
@@ -872,12 +886,29 @@ impl App {
     pub fn raw_button(&self, s: &Settings, pid: u32) {
         let icons = {
             let t = self.icons.lock().unwrap();
-            ["raw", "history"].map(|n| t.as_ref().and_then(|t| t.number(n)))
+            ["raw", "history", "translate"].map(|n| t.as_ref().and_then(|t| t.number(n)))
         };
         rawbar::tell(pid, self.raw_button.load(Ordering::Relaxed), icons, s);
         // Discord may have started again.
         self.history.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.tell_history(&self.st(), pid);
+        let mut st = self.st();
+        st.translation_dirty = true;
+        self.tell_history(&mut st, pid);
+    }
+    /// Whether Translate's button is next to the text field, and whether it's green.
+    pub fn style_chat_bar(&self) {
+        crate::chatbar::tell(self.pid.load(Ordering::Relaxed), self.chat_bar.load(Ordering::Relaxed), &self.s())
+    }
+    /// Turns an option on or off from a window over Discord.
+    pub fn switch(&self, id: &str, on: bool) {
+        {
+            let mut s = self.settings.write().unwrap_or_else(|e| e.into_inner());
+            if s.option(id) != on {
+                s.set_option(id, on);
+                s.save()
+            }
+        }
+        self.style_chat_bar()
     }
     /// Has Discord draw a message again.
     pub fn redraw(&self, ch: &str, id: &str) {
@@ -1232,6 +1263,13 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
                     return refused(say);
                 }
             }
+            if s.plugins.translate && s.auto_translate && method == "POST" && segs.len() == 3 {
+                if let Some(text) = b.s("content").filter(|t| !t.trim().is_empty()) {
+                    if let Some(t) = crate::translate::sent(app, text).await {
+                        b["content"] = t.into()
+                    }
+                }
+            }
             let ask = fake && !s.fake_nitro_no_embed_check && !app.st().can(ch, EMBED_LINKS);
             if too_long(&b, &s, &app.st()) {
                 return Reply::Local(400, json!({ "message": "Invalid Form Body", "code": 50035, "errors": { "content": { "_errors": [{ "code": "BASE_TYPE_MAX_LENGTH", "message": "Must be 2000 or fewer in length." }] } } }).to_string().into_bytes());
@@ -1521,6 +1559,8 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> 
         nicknames: old.nicknames,
         messages: old.messages,
         order: old.order,
+        translations: old.translations,
+        translation_dirty: true,
         deleted: old.deleted,
         cleared: old.cleared,
         plain: old.plain,
@@ -1533,6 +1573,12 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> 
     };
     st.forums_by = channels::forum_defaults(s);
     st.me = d["user"].s("id").unwrap_or("").into();
+    if old.me != st.me {
+        for id in st.translations.keys() {
+            st.texts.show(id, None, "");
+        }
+        st.translations.clear();
+    }
     st.premium = d["user"]["premium_type"].as_u64().unwrap_or(0);
     for u in d.list("users") {
         st.note_user(u)
@@ -2453,6 +2499,30 @@ mod tests {
         assert!(app.clicked_voice(3, double).is_none());
         assert!(app.clicked_voice(3, double) == Some("You cannot join the user's Voice Channel") && joining().is_none());
     }
+    #[tokio::test]
+    async fn only_new_messages_with_text_are_translated() {
+        use link::Side;
+        let mut s = Settings::default();
+        s.plugins.translate = true;
+        // Fails before anything is asked, so the message goes out as it is.
+        s.translate_service = "kagi".into();
+        let app = App::new(s).unwrap();
+        for on in [false, true] {
+            app.settings.write().unwrap().auto_translate = on;
+            for (method, path, text) in [
+                ("POST", "/channels/9/messages", "test"),
+                ("POST", "/channels/9/messages", ""),
+                ("PATCH", "/channels/9/messages/5", "test"),
+                ("DELETE", "/channels/9/messages/5", ""),
+            ] {
+                let body = if method == "DELETE" { Value::Null } else { json!({ "content": text }) };
+                assert!(matches!(app.clone().request(req(method, path, body)).await, Reply::Pass(_)));
+                assert_eq!(app.auto_translated.lock().unwrap().take().is_some(), on && method == "POST" && !text.is_empty());
+            }
+        }
+        assert!(app.told.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn requests_stay_the_clients_own() {
         use link::Side;

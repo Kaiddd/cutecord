@@ -4,7 +4,7 @@
 //! and Discord's own accessibility tree says what was clicked. Its ids don't depend on the language.
 use crate::{
     app::App,
-    cave, clicks, copyfile, launch, page,
+    cave, chatbar, clicks, copyfile, launch, page,
     pop::{self, Show},
     rawbar::{self, Main},
     tools::{self, Node, Role},
@@ -131,6 +131,9 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
     if let at @ 1.. = app.whole.load(Ordering::Relaxed) {
         launch::poke(pid, at, &unsafe { GetCurrentThreadId() }.to_le_bytes())
     }
+    if let at @ 1.. = app.chat_bar.load(Ordering::Relaxed) {
+        launch::poke(pid, at, &unsafe { GetCurrentThreadId() }.to_le_bytes())
+    }
     let (tx, rx) = channel();
     CLICKS.with(|c| *c.borrow_mut() = Some((tx, hwnd.0 as isize)));
     let (h, ui, a) = (hwnd.0 as isize, unsafe { GetCurrentThreadId() }, app.clone());
@@ -165,6 +168,9 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                 clicks::COPY if m.hwnd.is_invalid() => copyfile::pressed(app, [m.wParam.0 as u64, m.lParam.0 as u64]),
                 wholefile::CLICK if m.hwnd.is_invalid() => wholefile::pressed(app, m.wParam.0),
                 clicks::CLEAR if m.hwnd.is_invalid() => rawbar::clear(app, m.wParam.0 as u64),
+                clicks::TRANSLATE if m.hwnd.is_invalid() && matches!(m.lParam.0, 0 | 1) => rawbar::translate(app, m.wParam.0 as u64, m.lParam.0 == 1),
+                // The right button does what Shift does.
+                chatbar::CLICK if m.hwnd.is_invalid() => crate::translate::pressed(app, m.wParam.0 == 1 || GetAsyncKeyState(VK_SHIFT.0 as i32) < 0),
                 clicks::RAW if m.hwnd.is_invalid() => rawbar::pressed(app, m.wParam.0 as u64, m.lParam.0 == 1),
                 HIDE if m.hwnd.is_invalid() => {
                     page::with(|p| p.hide());
@@ -200,6 +206,11 @@ impl Tree {
     fn by_id(&self, id: &str) -> Option<IUIAutomationElement> {
         unsafe {
             self.root.FindFirst(TreeScope_Descendants, &self.uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(BSTR::from(id))).ok()?).ok()
+        }
+    }
+    fn by_name(&self, name: &str) -> Option<IUIAutomationElement> {
+        unsafe {
+            self.root.FindFirst(TreeScope_Descendants, &self.uia.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from(name))).ok()?).ok()
         }
     }
     /// Everything on screen. With a menu open, Discord only lists the menu.
@@ -482,6 +493,37 @@ impl Menus {
     }
 }
 
+/// Translate: says for two seconds, over its button next to the message box, that a message was translated before it was sent.
+#[derive(Default)]
+struct Told(Option<Instant>);
+impl Told {
+    /// Whether to look for the button and say it now, or to stop.
+    fn next(&mut self, app: &App) -> Option<bool> {
+        let sent = app.auto_translated.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if sent.is_some() && app.s().show_auto_translate_tooltip {
+            self.0 = sent;
+            return Some(true);
+        }
+        self.0.is_some_and(|t| t.elapsed() > Duration::from_secs(2)).then(|| {
+            self.0 = None;
+            false
+        })
+    }
+    fn check(&mut self, app: &App, tree: impl Fn() -> Option<Tree>) {
+        let Some(show) = self.next(app) else { return };
+        let at = || {
+            let t = tree()?;
+            let b = t.by_id(chatbar::ID).or_else(|| t.by_name(chatbar::LABEL))?;
+            unsafe { b.CurrentBoundingRectangle() }.ok().filter(|r| r.right > r.left)
+        };
+        match show.then(at) {
+            Some(Some(at)) => pop::send(app, Show::Tip { at, text: "Auto Translate Enabled".into(), above: true }),
+            Some(None) => self.0 = None,
+            None => pop::send(app, Show::NoTip),
+        }
+    }
+}
+
 /// UserVoiceShow: joins the voice channel that's being opened with Discord's own button for that, "Join Voice".
 #[derive(Default)]
 struct Join {
@@ -754,7 +796,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
         // Discord's settings are open, on whichever page, and when to look at them next.
         let (mut settings, mut next) = (false, Instant::now());
         let (mut mouse, mut moved) = ((0, 0), false);
-        let (mut timer, mut locked, mut join) = (Timer::default(), Locked::default(), Join::default());
+        let (mut timer, mut locked, mut join, mut told) = (Timer::default(), Locked::default(), Join::default(), Told::default());
         loop {
             let busy = shown.is_some() || menus.shown.is_some() || Instant::now() < until;
             let front = sandbox || GetForegroundWindow() == hwnd;
@@ -883,6 +925,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 }
             }
             join.check(app, hwnd, tree);
+            told.check(app, tree);
             if front || shown.is_some() {
                 timer.check(app, tree, shown.is_some() || menus.shown.is_some());
                 locked.check(app, hwnd, tree, shown.is_some(), Instant::now() < until)

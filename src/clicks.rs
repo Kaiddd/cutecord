@@ -14,7 +14,9 @@ pub const COPY: u32 = 0x8000 + 62;
 pub const RAW: u32 = 0x8000 + 59;
 /// The thread message for MessageLogger's "Clear history" button, with the message.
 pub const CLEAR: u32 = 0x8000 + 56;
-/// What kind of button ViewRaw's is, and MessageLogger's after it. Discord's own in that bar are numbered from 0.
+/// Translate's button, with the message and whether to dismiss an existing translation.
+pub const TRANSLATE: u32 = 0x8000 + 57;
+/// ViewRaw, then MessageLogger, Translate and Dismiss. Discord's own in that bar are numbered from 0.
 #[cfg(test)]
 pub const KIND: u8 = 0x5c;
 
@@ -70,6 +72,10 @@ cc_click_two:
     mov r11, [r10+8]
     cmp r11, [rip+cc_click_slots+56]
     jne 3f
+    cmp byte ptr [r10+0x18], 0x5e
+    je 11f
+    cmp byte ptr [r10+0x18], 0x5f
+    je 11f
     cmp byte ptr [r10+0x18], 0x5d
     je 6f
     cmp byte ptr [r10+0x18], 0x5c
@@ -81,10 +87,10 @@ cc_click_two:
     // Where a button is on screen, told whenever that changes. Discord wouldn't know whose place it is.
 3:  cmp r11, [rip+cc_click_slots+64]
     jne 9f
-    cmp byte ptr [r10+0x28], 0x5d
-    je 7f
     cmp byte ptr [r10+0x28], 0x5c
-    je 7f
+    jb 9f
+    cmp byte ptr [r10+0x28], 0x5f
+    jbe 7f
     jmp 9f
 5:  sub rsp, 0x28
     mov rax, [rip+cc_click_slots+32]
@@ -94,6 +100,11 @@ cc_click_two:
     xor eax, eax
     add rsp, 0x28
     ret
+11: movzx r9d, byte ptr [r10+0x18]
+    sub r9d, 0x5e
+    mov edx, 0x8039
+    mov r8, [r10+0x10]
+    jmp 5b
 6:  xor r9d, r9d
     mov edx, 0x8038
     mov r8, [r10+0x10]
@@ -360,6 +371,19 @@ mod tests {
     }
 
     #[test]
+    fn real_client() {
+        let Some(p) = std::env::var_os("CUTECORD_TEST_EXE") else { return };
+        let pe = Pe::open(std::path::Path::new(&p)).unwrap();
+        let bar = bar(&pe).unwrap();
+        let (code, calls) = find(&pe).unwrap().place(0, 0).unwrap();
+        assert_eq!(calls.len(), 6);
+        let slots = at(&raw const cc_click_slots);
+        for (i, n) in [bar.action, bar.press, bar.place, bar.menu].into_iter().enumerate() {
+            assert_eq!(code[slots + 48 + 8 * i..][..8], n.to_le_bytes());
+        }
+    }
+
+    #[test]
     fn our_clicks_are_told_and_others_go_on() {
         let thread = [42u64];
         let post = [cc_click_post as *const () as usize];
@@ -384,9 +408,15 @@ mod tests {
             (action(&[(0, 0xab), (1, press), (2, 99), (3, kind)]), Some((RAW, 99, 0))),
             (action(&[(0, 0xab), (1, press), (2, 99), (3, 2)]), None),
             (action(&[(0, 0xab), (1, press), (2, 99), (3, 2), (5, kind)]), None),
+            (action(&[(0, 0xab), (1, press), (2, 99), (3, kind + 2)]), Some((TRANSLATE, 99, 0))),
+            (action(&[(0, 0xab), (1, press), (2, 99), (3, kind + 3)]), Some((TRANSLATE, 99, 1))),
+            (action(&[(0, 0xab), (1, press), (2, 99), (3, kind + 4)]), None),
             // Where the buttons are isn't told to anyone.
             (action(&[(0, 0xab), (1, place), (2, 99), (5, kind)]), Some((0, 0, 0))),
             (action(&[(0, 0xab), (1, place), (2, 99), (5, kind + 1)]), Some((0, 0, 0))),
+            (action(&[(0, 0xab), (1, place), (2, 99), (5, kind + 2)]), Some((0, 0, 0))),
+            (action(&[(0, 0xab), (1, place), (2, 99), (5, kind + 3)]), Some((0, 0, 0))),
+            (action(&[(0, 0xab), (1, place), (2, 99), (5, kind + 4)]), None),
             (action(&[(0, 0xab), (1, place), (2, 99), (3, kind), (5, 2)]), None),
             // A right click on ours, and on a message.
             (action(&[(0, 0xb8), (1, 1 << 63 | 99), (2, 5)]), Some((RAW, 99, 1))),

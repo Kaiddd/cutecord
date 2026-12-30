@@ -709,6 +709,7 @@ impl Page {
         }
         self.app.author.lock().unwrap().style(&self.app.s());
         self.app.raw_button(&self.app.s(), self.app.pid.load(Ordering::Relaxed));
+        self.app.style_chat_bar();
         {
             let st = self.app.st();
             self.app.reply.lock().unwrap().update(&st, &self.app.s());
@@ -771,6 +772,9 @@ impl Page {
                     }
                     _ => {}
                 });
+                if a == Act::Plugin("translate") && !self.app.s().plugins.translate {
+                    crate::translate::clear(&self.app)
+                }
                 // The first page asks right away.
                 let then = self.app.started.read().unwrap().clone();
                 if self.tab == 0 && then.is_some_and(|t| self.app.s().needs_restart(&t)) {
@@ -820,6 +824,7 @@ impl Page {
                 self.leave();
                 self.done()
             }
+            Act::Languages => return pop::send(&self.app, crate::translate::window()),
             Act::Choose(_) | Act::FilterMenu | Act::TagMenu => {
                 let _ = self.drop_down(a);
                 return;
@@ -904,6 +909,15 @@ impl Page {
                 self.base.scroll = 0.;
                 let _ = self.build();
             }
+            Key::Option(o @ ("deepl_api_key" | "kagi_session")) => {
+                if crate::translate::private::store(o, &t) {
+                    self.app.settings.write().unwrap().set_text(o, &t)
+                } else {
+                    self.edit = None;
+                    pop::send(&self.app, pop::Show::Sorry("Couldn't save this key. Your previous setting is unchanged.".into()));
+                }
+                let _ = self.build();
+            }
             Key::Option(o) => {
                 self.change(|s| s.set_text(o, &t));
                 let _ = self.build();
@@ -952,7 +966,7 @@ impl Page {
         let l = self.top();
         let Some(left) = l.items.iter().find(|i| i.shape == Shape::Field(k)).map(|i| l.x + i.x + 12.) else { return };
         let e = self.edit.as_ref().unwrap();
-        if let Ok((t, ..)) = self.text(&String::from_utf16_lossy(&e.text), 16., 400, 1e5, 1) {
+        if let Ok((t, ..)) = self.text(&e.displayed(), 16., 400, 1e5, 1) {
             let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
             unsafe {
                 let _ = t.HitTestPoint(x - left + e.shift, 5., &mut trail, &mut inside, &mut m);
@@ -1049,7 +1063,7 @@ impl Page {
             return;
         }
         let Some(e) = &self.edit else { return };
-        let (k, at, text) = (e.key, e.at, String::from_utf16_lossy(&e.text));
+        let (k, at, text) = (e.key, e.at, e.displayed());
         let w = self.top().items.iter().find(|i| i.shape == Shape::Field(k)).map_or(100., |i| i.w - 24.);
         if let Ok((t, ..)) = self.text(&text, 16., 400, 1e5, 1) {
             let (mut px, mut py, mut m) = (0., 0., DWRITE_HIT_TEST_METRICS::default());
@@ -1306,7 +1320,10 @@ impl Build<'_> {
         Ok(())
     }
     fn field(&mut self, k: Key, hint: &str, x: f32, w: f32, h: f32) -> Result<()> {
-        let v = self.page.stored(k);
+        let mut v = self.page.stored(k);
+        if matches!(k, Key::Option("deepl_api_key" | "kagi_session")) {
+            v = "\u{2022}".repeat(v.encode_utf16().count());
+        }
         let (l, ..) = self.page.text(if v.is_empty() { hint } else { &v }, 16., 400, w - 24., (h < 44.) as u32)?;
         let y = self.y;
         self.add(Shape::Field(k), Some(Act::Edit(k)), Some(l), x, y, w, h).dim = v.is_empty();
@@ -1623,6 +1640,16 @@ impl Build<'_> {
             return self.text("There are no settings for this plugin.", 14., 400, Ink::Text, 0.);
         }
         for o in options {
+            match o.id {
+                "deepl_api_key" if !self.s.translate_service.starts_with("deepl") => continue,
+                "kagi_session" if self.s.translate_service != "kagi" => continue,
+                _ => {}
+            }
+            if o.kind == Kind::Languages {
+                self.button(o.name, Act::Languages, Shape::Button(true), self.x, self.y)?;
+                self.y += 38. + 20.;
+                continue;
+            }
             if o.kind == Kind::Switch {
                 let off = o.id == "allow_badge_tracking" && !self.s.disable_analytics;
                 self.toggle((!off).then_some(Act::Option(o.id)), self.s.option(o.id), o.name, o.about, 4.)?;
@@ -1700,7 +1727,7 @@ impl Build<'_> {
         self.items[n].act = Some(Act::Details(ELEMENTS));
         Ok(())
     }
-    /// Which buttons plugins add to Discord. None of them has one next to the message box.
+    /// Which buttons plugins add to Discord.
     fn elements(&mut self) -> Result<()> {
         self.icon(CLOSE, Act::Close, self.x + self.w - 24., self.y + 4.)?;
         self.y += 4.;
@@ -1709,11 +1736,16 @@ impl Build<'_> {
         if self.s.plugins.message_logger {
             raw.push(("MessageLogger", Svg::History, "history_button"))
         }
+        let mut bar = vec![];
+        if self.s.plugins.translate {
+            raw.push(("Translate", Svg::Translate, "translate_button"));
+            bar.push(("Translate", Svg::Translate, "translate_chat_button"))
+        }
         if self.s.plugins.view_raw {
             raw.push(("ViewRaw", Svg::Raw, "raw_button"))
         }
         for (title, about, all) in [
-            ("Chatbar Buttons", "These are the buttons on the right side of the chat input bar", vec![]),
+            ("Chatbar Buttons", "These are the buttons on the right side of the chat input bar", bar),
             ("Message Popover Buttons", "These are the floating buttons on the right when you hover over a message", raw),
         ] {
             self.text(title, 20., 600, Ink::Text, 8.)?;
@@ -1943,8 +1975,15 @@ fn transfer(app: Arc<App>, owner: HWND, page: HWND, export: bool) {
         } else {
             std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|t| Settings::import(&t)).map(|new| {
                 let mut s = app.settings.write().unwrap();
-                *s = new;
+                s.replace_settings(new);
                 s.save();
+                drop(s);
+                let current = app.s();
+                app.raw_button(&current, app.pid.load(Ordering::Relaxed));
+                app.style_chat_bar();
+                if !current.plugins.translate {
+                    crate::translate::clear(&app)
+                }
                 "Imported. Some plugins need a restart.".to_string()
             })
         };
@@ -2016,6 +2055,10 @@ mod tests {
                     p.act(Act::Details("show_me_your_name"), 0., 0.);
                     p.act(Act::Choose("name_mode"), 0., 0.)
                 }),
+                ("translate", 1, |p| {
+                    p.act(Act::Close, 0., 0.);
+                    p.act(Act::Details("translate"), 0., 0.);
+                }),
                 ("text", 1, |p| {
                     p.act(Act::Close, 0., 0.);
                     p.act(Act::Details("fake_nitro"), 0., 0.)
@@ -2063,6 +2106,9 @@ mod tests {
                     p.act(Act::Details(ELEMENTS), 0., 0.);
                     p.act(Act::Option("raw_button"), 0., 0.);
                     assert!(!p.app.s().raw_button);
+                    p.act(Act::Option("translate_button"), 0., 0.);
+                    p.act(Act::Option("translate_chat_button"), 0., 0.);
+                    assert!(!p.app.s().translate_button && !p.app.s().translate_chat_button);
                 }),
                 ("experiments", 1, |p| {
                     p.leave();

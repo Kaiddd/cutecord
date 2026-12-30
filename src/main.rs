@@ -4,6 +4,7 @@ mod author;
 mod authors;
 mod autostart;
 mod cave;
+mod chatbar;
 mod clicks;
 mod colors;
 mod copyfile;
@@ -46,6 +47,7 @@ mod sized;
 mod spotify;
 mod state;
 mod tools;
+mod translate;
 mod ui;
 mod update;
 mod voice;
@@ -373,6 +375,7 @@ struct Found {
     fakes: Option<sidebar::Extension>,
     clicks: Option<sidebar::Extension>,
     raw: Option<sidebar::Extension>,
+    chat: Option<sidebar::Extension>,
     /// Makes a Nitro that's only pretended count for nothing in streams.
     stream: Vec<scan::Patch>,
     /// PlatformIndicators' phones on avatars.
@@ -402,17 +405,19 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
     type Find = fn(&scan::Pe) -> Result<sidebar::Extension>;
     // What's in the bar over messages is for these, and a double click has to find its button there.
     let (bar, bar_for) = (
-        s.plugins.view_raw || s.plugins.message_logger || s.plugins.message_click_actions,
+        s.plugins.view_raw || s.plugins.message_logger || s.plugins.message_click_actions || s.plugins.translate,
         if s.plugins.view_raw {
             "ViewRaw"
         } else if s.plugins.message_logger {
             "MessageLogger"
+        } else if s.plugins.translate {
+            "Translate"
         } else {
             "MessageClickActions"
         },
     );
     let new = |find: Find| if safe::allowed() { find } else { |_: &scan::Pe| bail!(safe::WHY) };
-    let hooks: [(bool, &str, Find); 20] = [
+    let hooks: [(bool, &str, Find); 21] = [
         (s.plugins.favorite_emoji_first, "FavoriteEmojiFirst", favorites::find),
         (s.plugins.voice_download, "VoiceDownload", voice::find),
         // Not seen working for long yet: off after a crash.
@@ -423,8 +428,8 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
             new(logged::find),
         ),
         (s.plugins.message_logger, "MessageLogger", new(kept::find)),
-        (s.plugins.message_logger, "MessageLogger", new(dimmed::find)),
-        (s.plugins.message_logger, "MessageLogger", new(shown::find)),
+        (s.plugins.message_logger || s.plugins.translate, if s.plugins.message_logger { "MessageLogger" } else { "Translate" }, new(dimmed::find)),
+        (s.plugins.message_logger || s.plugins.translate, if s.plugins.message_logger { "MessageLogger" } else { "Translate" }, new(shown::find)),
         (s.plugins.message_logger && s.collapse_deleted, "MessageLogger", new(folded::find)),
         (s.plugins.message_logger, "MessageLogger", new(grey::find)),
         (s.plugins.message_logger, "MessageLogger", new(embeds::find)),
@@ -439,6 +444,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
         (s.plugins.sort_friend_requests && s.request_dates, "SortFriendRequests", new(since::find)),
         (s.plugins.fix_images_quality, "FixImagesQuality", new(sized::find)),
         (s.plugins.fake_nitro, "FakeNitro", new(fakes::find)),
+        (s.plugins.translate, "Translate (chat bar)", new(chatbar::find)),
     ];
     let (first, got, media) = std::thread::scope(|sc| {
         let got = sc.spawn(|| together(&pe, &hooks.map(|h| h.0.then_some(h.2))));
@@ -458,7 +464,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
             })
         })
         .collect();
-    let [favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, embeds, colors, author, clicks, mut copy, whole, mut raw, reply, since, sized, fakes] =
+    let [favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, embeds, colors, author, clicks, mut copy, whole, mut raw, reply, since, sized, fakes, chat] =
         std::array::from_fn(|i| got[i].take());
     if clicks.is_none() {
         (copy, raw) = (None, None)
@@ -497,6 +503,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
         fakes,
         clicks,
         raw,
+        chat,
         stream,
         media,
     };
@@ -668,6 +675,8 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             *app.icons.lock().unwrap() = launch::begin(&p, &f.patches, f.section.as_ref(), room, f.cave.as_ref())?;
             app.first_icons(&s);
             app.raw_button(&s, p.pid);
+            app.chat_bar.store(hook(f.chat.take(), chatbar::ROOM)?.unwrap_or(0), Ordering::Relaxed);
+            chatbar::tell(p.pid, app.chat_bar.load(Ordering::Relaxed), &s);
             *app.cards.lock().unwrap() =
                 launch::Live::new(f.cave.as_ref().filter(|_| app.icons.lock().unwrap().is_some()).map(|c| c.cards()).unwrap_or_default(), false);
             Ok(f)
@@ -819,8 +828,8 @@ fn main() {
                 ("WhoReacted", reacted::find),
                 ("MessageLogger", logged::find),
                 ("MessageLogger", kept::find),
-                ("MessageLogger", dimmed::find_all),
-                ("MessageLogger", shown::find),
+                ("MessageLogger, Translate", dimmed::find_all),
+                ("MessageLogger, Translate", shown::find),
                 ("MessageLogger", folded::find),
                 ("MessageLogger", grey::find),
                 ("MessageLogger", embeds::find),
@@ -828,12 +837,13 @@ fn main() {
                 ("ShowMeYourName", author::find),
                 ("CopyFileContents", copyfile::find),
                 ("CopyFileContents (whole files)", wholefile::find),
-                ("CopyFileContents, ViewRaw", clicks::find),
-                ("ViewRaw", rawbar::find),
+                ("CopyFileContents, ViewRaw, MessageLogger, Translate", clicks::find),
+                ("ViewRaw, MessageLogger, Translate", rawbar::find),
                 ("NoReplyMention", reply::find),
                 ("SortFriendRequests", since::find),
                 ("FixImagesQuality", sized::find),
                 ("FakeNitro", fakes::find),
+                ("Translate (chat bar)", chatbar::find),
             ];
             for ((name, _), r) in hooks.iter().zip(together(&pe, &hooks.map(|h| Some(h.1)))) {
                 if let Some(r) = r {
@@ -942,6 +952,7 @@ mod tests {
             ("since", since::find),
             ("sized", sized::find),
             ("fakes", fakes::find),
+            ("chatbar", chatbar::find),
         ] {
             let mut x = find(&pe).unwrap();
             // To try one with Discord's own functions in an emulator: its bytes for `to`, with the shared memory a megabyte later.
