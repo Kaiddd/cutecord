@@ -2,6 +2,7 @@
 mod app;
 mod author;
 mod authors;
+mod autostart;
 mod cave;
 mod clicks;
 mod colors;
@@ -567,7 +568,10 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         }
         let (p, exe) = match launch::via_launcher(&root, &install::launcher(&root)?, &args) {
             Ok(launch::Launched::Client(p, exe)) => (p, exe),
-            Ok(launch::Launched::Other) => return Ok(()),
+            Ok(launch::Launched::Other) => {
+                install::wait_for_other(&root);
+                return Ok(());
+            }
             Err(e) => {
                 eprintln!("launcher: {e:#}");
                 let exe = find_client(&root)?;
@@ -855,8 +859,10 @@ fn main() {
             install::wait(Path::new(&args[1]));
             Ok(())
         }
-        // From the stand-in. Whatever goes wrong here, the user gets Discord.
-        Some("launch") if args.len() > 1 => {
+        // Discord is already open, or the other client's entry was first.
+        Some(autostart::COMMAND) if args.len() > 1 && (win::running(Path::new(&args[1])) || !win::claim(install::SIGNIN)) => Ok(()),
+        // From the stand-in or with Windows. Whatever goes wrong here, the user gets Discord.
+        Some("launch" | autostart::COMMAND) if args.len() > 1 => {
             let (root, args) = (PathBuf::from(&args[1]), args[2..].to_vec());
             run(root.clone(), args.clone()).or_else(|e| {
                 eprintln!("starting Discord without cutecord: {e:#}");

@@ -120,9 +120,12 @@ pub fn kill(pid: u32) {
 }
 
 /// Marks a Discord process as started by cutecord, so another cutecord leaves it alone. Lasts as long as this process.
-pub fn claim(pid: u32) {
+/// Says whether nobody had it.
+pub fn claim(pid: u32) -> bool {
     unsafe {
-        CreateEventW(std::ptr::null(), 1, 0, wide(&format!("Local\\cutecord-{pid}")).as_ptr());
+        let name = wide(&format!("Local\\cutecord-{pid}"));
+        let h = CreateEventW(std::ptr::null(), 1, 0, name.as_ptr());
+        !h.is_null() && GetLastError() != ERROR_ALREADY_EXISTS
     }
 }
 pub fn claimed(pid: u32) -> bool {
@@ -176,6 +179,21 @@ pub fn processes() -> Vec<(u32, u32, String)> {
 pub fn is_client(root: &Path, exe: &Path) -> bool {
     exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Discord.exe"))
         && exe.display().to_string().to_lowercase().starts_with(&format!("{}\\phoenix-", root.display()).to_lowercase().replace('/', "\\"))
+}
+
+/// Whether a client, the old one or the native one, runs that no cutecord looks after.
+pub fn alone(root: &Path) -> bool {
+    clients(root).iter().any(|p| !claimed(*p))
+}
+/// Whether either client runs.
+pub fn running(root: &Path) -> bool {
+    !clients(root).is_empty()
+}
+fn clients(root: &Path) -> Vec<u32> {
+    let root = format!("{}\\", root.display()).to_lowercase().replace('/', "\\");
+    // Not the launcher, which is directly in there.
+    let client = |e: std::path::PathBuf| e.display().to_string().to_lowercase().strip_prefix(&root).is_some_and(|e| e.contains('\\'));
+    processes().into_iter().filter(|p| p.2.eq_ignore_ascii_case("Discord.exe") && image(p.0).is_some_and(client)).map(|p| p.0).collect()
 }
 
 /// Running native clients (`<root>\phoenix-*\Discord.exe`) of this install.

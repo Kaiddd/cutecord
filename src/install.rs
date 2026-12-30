@@ -161,6 +161,7 @@ pub fn keep(root: PathBuf) {
                 settle(&root);
                 good = stamp(&exe)
             }
+            autostart(&root);
             last = s;
             std::thread::sleep(Duration::from_secs(2));
         }
@@ -176,18 +177,41 @@ pub fn settle(root: &Path) {
         Err(e) => eprintln!("putting cutecord back: {e:#}"),
     }
 }
+/// Discord writes its entry again too.
+fn autostart(root: &Path) {
+    if let (true, Ok(p)) = (root.join(ORIGINAL).is_file(), program()) {
+        if p.is_file() {
+            crate::autostart::take(root, &p)
+        }
+    }
+}
 /// For a Discord that was already open when cutecord was installed: `keep` until it's closed.
 pub fn wait(root: &Path) {
-    let id = u32::MAX;
-    if crate::win::claimed(id) {
-        return;
+    if crate::win::claim(WAITS) {
+        keep(root.into());
+        stay(root)
     }
-    crate::win::claim(id);
-    keep(root.into());
-    while crate::win::processes_under(root).iter().any(|p| !crate::win::claimed(*p)) {
+}
+/// The same for the old client, whose updater also puts the launcher back. `keep` runs already.
+pub fn wait_for_other(root: &Path) {
+    if root.join(ORIGINAL).is_file() && crate::win::claim(WAITS) {
+        stay(root)
+    }
+}
+/// Only one cutecord waits.
+const WAITS: u32 = u32::MAX;
+/// Only one starts with Windows, even if both clients want to.
+pub const SIGNIN: u32 = u32::MAX - 1;
+
+fn stay(root: &Path) {
+    // It may be starting itself again.
+    let mut gone = 0;
+    while gone < 10 {
+        gone = if crate::win::alone(root) { 0 } else { gone + 1 };
         std::thread::sleep(Duration::from_secs(1))
     }
     settle(root);
+    autostart(root)
 }
 
 pub fn install(root: &Path) -> Result<()> {
@@ -202,9 +226,10 @@ pub fn install(root: &Path) -> Result<()> {
         clean(dir);
     }
     patch(root)?;
+    autostart(root);
     // Earlier versions had their own shortcut.
     let _ = std::fs::remove_file(var("APPDATA")?.join(r"Microsoft\Windows\Start Menu\Programs\cutecord.lnk"));
-    if !crate::win::processes_under(root).is_empty() {
+    if crate::win::alone(root) {
         Command::new(&exe)
             .arg("wait")
             .arg(root)
@@ -230,6 +255,7 @@ pub fn uninstall(root: &Path) -> Result<()> {
         }
     }
     clean(root);
+    crate::autostart::give_back(root, &exe);
     if exe.exists() {
         let old = exe.with_extension("old0000000000");
         let _ = std::fs::remove_file(&old);
