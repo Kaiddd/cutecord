@@ -298,6 +298,7 @@ pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
             if POPS.with(|p| p.borrow().iter().any(|p| p.kind == Kind::Dialog)) {
                 toast(app, owner, "There's a cutecord update. Choose Check for Updates in cutecord Settings.", DONE)
             } else {
+                app.updater.shown();
                 dialog(app, owner, d)
             }
         }

@@ -16,7 +16,7 @@ Quit Discord from the tray, then open it as usual. If Discord starts with Window
 
 To remove it, run `cutecord.exe uninstall`.
 
-When Discord starts, cutecord looks for a new release of this repository. If there's one, it shows what changed and an **Update Now** button. To have updates installed without being asked, turn on **Automatically update** in cutecord Settings.
+When Discord starts, and every 30 minutes after that, cutecord looks for a new release of this repository. If there's one, it shows what changed and an **Update Now** button. If you say no, it doesn't ask again until Discord is closed. To have updates installed without being asked, turn on **Automatically update** in cutecord Settings.
 
 ### Build it yourself
 

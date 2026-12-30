@@ -483,6 +483,14 @@ impl Menus {
             self.on = Some((t, Instant::now()))
         }
     }
+    /// The same click can be told more than once on its way through Discord.
+    fn knows(&self, at: POINT, id: u64) -> bool {
+        self.at == (at.x, at.y)
+            && self
+                .on
+                .as_ref()
+                .is_some_and(|(t, when)| when.elapsed() < Duration::from_millis(50) && matches!(t, Target::Message { id: m, .. } if m.parse() == Ok(id)))
+    }
     /// What's under the resting mouse says how much room its menu needs.
     fn rest(&self, app: &App, at: (i32, i32)) {
         let n = tools::message(&self.before, at).map_or(0, |(_, (c, m))| tools::entries(app, &Target::Message { channel: c.into(), id: m.into() }).len());
@@ -870,6 +878,9 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 Ok(Click { menu: Some(id), at, .. }) => {
                     until = Instant::now() + Duration::from_millis(900);
                     context = true;
+                    if menus.knows(at, id) {
+                        continue;
+                    }
                     if menus.sent {
                         pop::send(app, Show::NoMenu)
                     }
@@ -1057,6 +1068,7 @@ mod tests {
             menus.press(POINT { x: 100, y }, true);
             menus.open(&app, POINT { x: 100, y }, id);
             assert!(menus.soon() && !menus.sent);
+            assert!(menus.knows(POINT { x: 100, y }, id) && !menus.knows(POINT { x: 101, y }, id) && !menus.knows(POINT { x: 100, y }, 1));
             assert!(menus.update(&app, None, true, || panic!()).is_none());
             let Some(Show::Menu(m)) = menus.update(&app, at(y), true, open) else { panic!("no entries on {id}") };
             assert_eq!(m.target, Target::Message { channel: "5".into(), id: id.to_string() });

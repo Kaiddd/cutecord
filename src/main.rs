@@ -701,6 +701,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
         };
         eprintln!("Discord started (pid {}), {} patches in {:?}", p.pid, f.patches.len(), t.elapsed());
         app.pid.store(p.pid, Ordering::Relaxed);
+        app.updater.closed();
         *app.started.write().unwrap() = Some(s);
         if let Ok(pe) = scan::Pe::open(&exe) {
             *app.fonts.write().unwrap() = f.fonts.iter().filter_map(|(at, n)| Some(pe.bytes(*at, *n)?.to_vec())).collect()

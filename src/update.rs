@@ -27,8 +27,31 @@ pub struct Updater {
     started: AtomicBool,
     busy: AtomicBool,
     installed: AtomicBool,
+    /// The update is on the screen, and the user didn't want it.
+    asked: AtomicBool,
+    denied: AtomicBool,
 }
+/// How long after a look for updates the next one comes.
+const AGAIN: Duration = Duration::from_secs(30 * 60);
 impl Updater {
+    /// The user sees the update, rather than a hint that there's one.
+    pub fn shown(&self) {
+        self.asked.store(true, Relaxed)
+    }
+    /// Discord was closed and starts again: whoever said no is asked again.
+    pub fn closed(&self) {
+        self.denied.store(false, Relaxed)
+    }
+    fn answered(&self, yes: bool) {
+        // Without having seen it nobody said no.
+        if self.asked.swap(false, Relaxed) && !yes {
+            self.denied.store(true, Relaxed)
+        }
+    }
+    /// Whether to look for updates without being told to.
+    fn looks(&self) -> bool {
+        !self.installed() && !self.denied.load(Relaxed)
+    }
     /// Whether the next start is a newer cutecord.
     pub fn installed(&self) -> bool {
         self.installed.load(Relaxed)
@@ -159,7 +182,7 @@ fn done() -> Dialog {
     }
 }
 
-/// Once, a little after Discord opened, like Vencord.
+/// A little after Discord opened, like Vencord, and then every half hour until there's an update that the user doesn't want.
 pub fn startup(app: &Arc<App>) {
     if app.updater.started.swap(true, Relaxed) {
         return;
@@ -167,7 +190,12 @@ pub fn startup(app: &Arc<App>) {
     let a = app.clone();
     app.rt.spawn(async move {
         tokio::time::sleep(Duration::from_secs(10)).await;
-        check(&a, true)
+        loop {
+            if a.updater.looks() {
+                check(&a, true)
+            }
+            tokio::time::sleep(AGAIN).await
+        }
     });
 }
 
@@ -220,8 +248,11 @@ async fn run(app: &App, automatic: bool) -> Result<()> {
             vec![]
         });
         let (dialog, answer) = offer(&next, new);
+        app.updater.asked.store(false, Relaxed);
         pop::send(app, Show::Update(dialog));
-        if !matches!(answer.await, Ok(Answer::Yes)) {
+        let yes = matches!(answer.await, Ok(Answer::Yes));
+        app.updater.answered(yes);
+        if !yes {
             return Ok(());
         }
         pop::send(app, Show::Toast("Updating cutecord…".into()));
@@ -273,6 +304,25 @@ mod tests {
         assert_eq!(l.iter().map(|c| (&*c.hash, &*c.text)).collect::<Vec<_>>(), [("0123456", "Fix it - ann"), ("0123456", "Again - Ann")]);
         assert_eq!(l[0].url, format!("https://github.com/Kaiddd/cutecord/commit/{id}"));
         assert!(commits(&json!({ "message": "Not Found" })).is_empty())
+    }
+
+    #[test]
+    fn no_means_no_until_discord_is_closed() {
+        let u = Updater::default();
+        assert!(u.looks());
+        // There was something else on the screen, so nobody was asked.
+        u.answered(false);
+        assert!(u.looks());
+        u.shown();
+        u.answered(true);
+        assert!(u.looks());
+        u.shown();
+        u.answered(false);
+        assert!(!u.looks());
+        u.closed();
+        assert!(u.looks());
+        u.installed.store(true, Relaxed);
+        assert!(!u.looks())
     }
 
     #[test]
