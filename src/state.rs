@@ -179,8 +179,6 @@ pub struct Cached {
     pub msg: Value,
     /// No menu actions after a deletion, even with logging off.
     pub removed: bool,
-    /// When the native client asked to delete this message.
-    pub deleting: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -505,7 +503,7 @@ impl State {
                 }
             }
         } else {
-            self.messages.insert(id.into(), Cached { msg: m.clone(), removed: false, deleting: None });
+            self.messages.insert(id.into(), Cached { msg: m.clone(), removed: false });
             self.order.push_back(id.into());
             while self.order.len() > MAX_MESSAGES {
                 let Some(old) = self.order.pop_front() else { break };
