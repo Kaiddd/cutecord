@@ -1197,6 +1197,15 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
                     app.emit_all(e);
                     return NOTHING;
                 }
+                // The request itself doesn't mean the deletion succeeded.
+                if s.plugins.message_logger && s.log_deletes && !s.logger_ignore_self && !st.me.is_empty() {
+                    let st = &mut *st;
+                    if let Some(c) = st.messages.get_mut(*id) {
+                        if !c.removed && c.msg.s("channel_id") == Some(ch) && c.msg["author"].s("id") == Some(&st.me) {
+                            c.deleting = Some(Instant::now())
+                        }
+                    }
+                }
             }
         }
     }
@@ -1522,6 +1531,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> 
         messages: old.messages,
         order: old.order,
         deleted: old.deleted,
+        cleared: old.cleared,
         plain: old.plain,
         deleted_by_channel: old.deleted_by_channel,
         edits: old.edits,
@@ -1899,6 +1909,9 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "TYPING_START" => channels::typing_start(d, st),
             "MESSAGE_UPDATE" if !messages::is_message(d) => messages::embed_update(st, d),
             "MESSAGE_CREATE" => {
+                if let Some(id) = d.s("id") {
+                    st.cleared.remove(id);
+                }
                 if s.plugins.message_logger {
                     messages::nonce(d, st)
                 }
@@ -1907,9 +1920,19 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 }
             }
             "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" => {
+                // Delete in the native menu can already have removed your row. An update alone won't put it back.
+                let mut restore = false;
                 for id in d.s("id").into_iter().chain(d.list("ids").iter().filter_map(Value::as_str)) {
                     if let Some(c) = st.messages.get_mut(id) {
-                        c.removed = true
+                        c.removed = true;
+                        if let Some(at) = c.deleting.take() {
+                            // Failed requests have no matching gateway event. Don't keep their markers indefinitely.
+                            restore = t == "MESSAGE_DELETE"
+                                && d.s("id") == Some(id)
+                                && d.s("channel_id") == c.msg.s("channel_id")
+                                && c.msg["author"].s("id") == Some(&st.me)
+                                && at.elapsed() < Duration::from_secs(30)
+                        }
                     }
                 }
                 if !s.plugins.message_logger {
@@ -1928,7 +1951,14 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                     .into_iter()
                     .map(|mut m| {
                         rewrite(&mut m, s, st, None);
-                        json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m })
+                        let event = if restore {
+                            // This isn't another send. Don't match a pending message.
+                            m.as_object_mut().unwrap().remove("nonce");
+                            "MESSAGE_CREATE"
+                        } else {
+                            "MESSAGE_UPDATE"
+                        };
+                        json!({ "op": 0, "t": event, "d": m })
                     })
                     .collect();
                 if !gone.is_empty() {
@@ -2853,6 +2883,109 @@ mod tests {
         ready(&app, "1", json!([]));
         assert!(!opens(&app) && !app.st().hidden.contains(V));
     }
+    #[tokio::test]
+    async fn native_self_delete_restores_one_logged_row_on_confirmation() {
+        use link::Side;
+        for response_first in [false, true] {
+            let app = App::new(quiet()).unwrap();
+            app.st().me = "5".into();
+            let s = app.s();
+            let m = json!({ "id": "1", "channel_id": "9", "content": "test", "author": { "id": "5" }, "nonce": "6" });
+            dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_CREATE", "d": m }));
+            let reply = json!({ "id": "2", "channel_id": "9", "type": 19, "content": "reply", "author": { "id": "7" }, "message_reference": { "message_id": "1" }, "referenced_message": m });
+            dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_CREATE", "d": reply }));
+            let delete = req("DELETE", "/channels/9/messages/1", Value::Null);
+            assert!(matches!(app.clone().request(delete.clone()).await, Reply::Pass(true)));
+            if response_first {
+                assert!(app.clone().response(delete.clone(), vec![]).await.is_none());
+            }
+            assert!(app.st().deleted.is_empty() && app.told.lock().unwrap().is_empty());
+
+            let gone = json!({ "op": 0, "s": 4, "t": "MESSAGE_DELETE", "d": { "id": "1", "channel_id": "9" } });
+            let r = dispatch(&app, &s, gone.clone());
+            if !response_first {
+                assert!(app.clone().response(delete.clone(), vec![]).await.is_none());
+            }
+            assert!(r.len() == 1 && r[0]["t"] == "MESSAGE_CREATE" && r[0]["s"] == 4);
+            let saved = &r[0]["d"];
+            assert!(saved["id"] == "1" && saved["channel_id"] == "9" && saved["author"]["id"] == "5" && saved.get("nonce").is_none());
+            assert!(saved.s("content").unwrap().starts_with("test\n-# deleted <t:"));
+            // A repeated dispatch only updates the row. The original message stays intact.
+            app.st().deleted.insert("1".into(), 10);
+            assert_eq!(dispatch(&app, &s, gone.clone())[0]["t"], "MESSAGE_UPDATE");
+            assert_eq!(app.st().deleted_by_channel["9"], ["1"]);
+            assert_eq!(app.st().deleted["1"], 10);
+            assert_eq!(app.st().messages["1"].msg, m);
+            let page = || api_response(&app, &s, "GET", &["channels", "9", "messages"], "", json!([])).unwrap();
+            assert_eq!(page().as_array().unwrap().len(), 1);
+
+            // Clearing the logged copy is local and neither a refresh nor a late deletion can bring it back.
+            assert!(matches!(app.clone().request(delete).await, Reply::Local(204, _)));
+            let told = std::mem::take(&mut *app.told.lock().unwrap());
+            assert_eq!(told[0]["t"], "MESSAGE_DELETE");
+            assert_eq!(told[1]["d"]["referenced_message"]["content"], "test");
+            assert!(!app.st().messages.contains_key("1"));
+            assert_eq!(dispatch(&app, &s, gone)[0]["t"], "MESSAGE_DELETE");
+            assert_eq!(page(), json!([]));
+        }
+    }
+
+    #[tokio::test]
+    async fn native_delete_respects_filters_and_only_restores_a_matching_own_message() {
+        use link::Side;
+        for case in [
+            "off",
+            "ignore",
+            "no deletes",
+            "ephemeral",
+            "cached guild",
+            "event guild",
+            "remote",
+            "other author",
+            "other channel",
+            "reaction",
+            "expired",
+            "bulk",
+        ] {
+            let mut s = quiet();
+            s.plugins.message_logger = case != "off";
+            s.logger_ignore_self = case == "ignore";
+            s.log_deletes = case != "no deletes";
+            s.logger_ignore_servers = vec!["8".into()];
+            let app = App::new(s.clone()).unwrap();
+            app.st().me = "5".into();
+            let who = if case == "other author" { "7" } else { "5" };
+            let flags = if case == "ephemeral" { 64 } else { 0 };
+            app.st().cache_message(&json!({ "id": "1", "channel_id": "9", "content": "test", "author": { "id": who }, "flags": flags }));
+            if case == "cached guild" {
+                app.st().messages.get_mut("1").unwrap().msg["guild_id"] = "8".into();
+            }
+            if case != "remote" {
+                let path = match case {
+                    "other channel" => "/channels/8/messages/1",
+                    "reaction" => "/channels/9/messages/1/reactions/a/@me",
+                    _ => "/channels/9/messages/1",
+                };
+                assert!(matches!(app.clone().request(req("DELETE", path, Value::Null)).await, Reply::Pass(true)));
+            }
+            if case == "expired" {
+                app.st().messages.get_mut("1").unwrap().deleting = Some(Instant::now() - Duration::from_secs(60));
+            }
+            let mut e = if case == "bulk" {
+                json!({ "op": 0, "t": "MESSAGE_DELETE_BULK", "d": { "ids": ["1"], "channel_id": "9" } })
+            } else {
+                json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": "1", "channel_id": "9" } })
+            };
+            if case == "event guild" {
+                e["d"]["guild_id"] = "8".into();
+            }
+            let r = dispatch(&app, &s, e);
+            let skip = matches!(case, "off" | "ignore" | "no deletes" | "ephemeral" | "cached guild" | "event guild");
+            assert_eq!(r[0]["t"], if skip { "MESSAGE_DELETE" } else { "MESSAGE_UPDATE" }, "{case}");
+            assert_eq!(app.st().deleted.is_empty(), skip, "{case}");
+        }
+    }
+
     #[tokio::test]
     async fn ready_and_delete_flow() {
         use link::Side;

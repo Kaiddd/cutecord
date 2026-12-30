@@ -179,6 +179,8 @@ pub struct Cached {
     pub msg: Value,
     /// No menu actions after a deletion, even with logging off.
     pub removed: bool,
+    /// When the native client asked to delete this message.
+    pub deleting: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -285,6 +287,8 @@ pub struct State {
     pub order: VecDeque<String>,
     /// message id -> when it was deleted
     pub deleted: HashMap<String, u64>,
+    /// A quote of a cleared message shouldn't cache it again.
+    pub cleared: HashSet<String>,
     /// The deleted messages that aren't highlighted anymore.
     pub plain: HashSet<String>,
     /// Whether attachments an edit took away can be grey.
@@ -487,7 +491,7 @@ impl State {
     }
     pub fn cache_message(&mut self, m: &Value) {
         let Some(id) = m.s("id") else { return };
-        if self.deleted.contains_key(id) {
+        if self.deleted.contains_key(id) || self.cleared.contains(id) {
             return;
         }
         if let Some(c) = self.messages.get_mut(id) {
@@ -501,7 +505,7 @@ impl State {
                 }
             }
         } else {
-            self.messages.insert(id.into(), Cached { msg: m.clone(), removed: false });
+            self.messages.insert(id.into(), Cached { msg: m.clone(), removed: false, deleting: None });
             self.order.push_back(id.into());
             while self.order.len() > MAX_MESSAGES {
                 let Some(old) = self.order.pop_front() else { break };
@@ -512,6 +516,7 @@ impl State {
                     }
                 } else {
                     self.messages.remove(&old);
+                    self.cleared.remove(&old);
                     self.edits.remove(&old);
                     self.lost.remove(&old);
                 }
