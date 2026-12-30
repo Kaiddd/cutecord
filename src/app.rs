@@ -1522,6 +1522,7 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> 
         messages: old.messages,
         order: old.order,
         deleted: old.deleted,
+        cleared: old.cleared,
         plain: old.plain,
         deleted_by_channel: old.deleted_by_channel,
         edits: old.edits,
@@ -1899,6 +1900,9 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "TYPING_START" => channels::typing_start(d, st),
             "MESSAGE_UPDATE" if !messages::is_message(d) => messages::embed_update(st, d),
             "MESSAGE_CREATE" => {
+                if let Some(id) = d.s("id") {
+                    st.cleared.remove(id);
+                }
                 if s.plugins.message_logger {
                     messages::nonce(d, st)
                 }
@@ -2853,6 +2857,72 @@ mod tests {
         ready(&app, "1", json!([]));
         assert!(!opens(&app) && !app.st().hidden.contains(V));
     }
+    #[tokio::test]
+    async fn your_own_delete_is_logged_once_and_clearing_it_is_local() {
+        use link::Side;
+        let app = App::new(quiet()).unwrap();
+        app.st().me = "5".into();
+        let s = app.s();
+        let m = json!({ "id": "1", "channel_id": "9", "content": "test", "author": { "id": "5" } });
+        dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_CREATE", "d": m }));
+        let reply = json!({ "id": "2", "channel_id": "9", "type": 19, "content": "reply", "author": { "id": "7" }, "message_reference": { "message_id": "1" }, "referenced_message": m });
+        dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_CREATE", "d": reply }));
+        let delete = req("DELETE", "/channels/9/messages/1", Value::Null);
+        assert!(matches!(app.clone().request(delete.clone()).await, Reply::Pass(true)));
+        assert!(app.clone().response(delete.clone(), vec![]).await.is_none());
+        // Nothing is logged before Discord says that it's gone.
+        assert!(app.st().deleted.is_empty() && app.told.lock().unwrap().is_empty());
+
+        let gone = json!({ "op": 0, "s": 4, "t": "MESSAGE_DELETE", "d": { "id": "1", "channel_id": "9" } });
+        let r = dispatch(&app, &s, gone.clone());
+        assert!(r.len() == 1 && r[0]["t"] == "MESSAGE_UPDATE" && r[0]["s"] == 4);
+        assert!(r[0]["d"].s("content").unwrap().starts_with("test\n-# deleted <t:"));
+        // Told again, it keeps its time and is there once.
+        app.st().deleted.insert("1".into(), 10);
+        assert_eq!(dispatch(&app, &s, gone.clone())[0]["t"], "MESSAGE_UPDATE");
+        assert_eq!(app.st().deleted_by_channel["9"], ["1"]);
+        assert_eq!(app.st().deleted["1"], 10);
+        assert_eq!(app.st().messages["1"].msg, m);
+        let page = || api_response(&app, &s, "GET", &["channels", "9", "messages"], "", json!([])).unwrap();
+        assert_eq!(page().as_array().unwrap().len(), 1);
+
+        // Neither loading the channel again nor a late deletion brings a cleared one back.
+        assert!(matches!(app.clone().request(delete).await, Reply::Local(204, _)));
+        let told = std::mem::take(&mut *app.told.lock().unwrap());
+        assert_eq!(told[0]["t"], "MESSAGE_DELETE");
+        assert_eq!(told[1]["d"]["referenced_message"]["content"], "test");
+        assert!(!app.st().messages.contains_key("1"));
+        assert_eq!(dispatch(&app, &s, gone)[0]["t"], "MESSAGE_DELETE");
+        assert_eq!(page(), json!([]));
+    }
+
+    #[tokio::test]
+    async fn ignored_servers_count_without_knowing_the_channel() {
+        for (case, logs) in
+            [("other", true), ("off", false), ("ignore", false), ("no deletes", false), ("ephemeral", false), ("cached guild", false), ("event guild", false)]
+        {
+            let mut s = quiet();
+            s.plugins.message_logger = case != "off";
+            s.logger_ignore_self = case == "ignore";
+            s.log_deletes = case != "no deletes";
+            s.logger_ignore_servers = vec!["8".into()];
+            let app = App::new(s.clone()).unwrap();
+            app.st().me = "5".into();
+            let flags = if case == "ephemeral" { 64 } else { 0 };
+            app.st().cache_message(&json!({ "id": "1", "channel_id": "9", "content": "test", "author": { "id": "5" }, "flags": flags }));
+            if case == "cached guild" {
+                app.st().messages.get_mut("1").unwrap().msg["guild_id"] = "8".into();
+            }
+            let mut e = json!({ "op": 0, "t": "MESSAGE_DELETE", "d": { "id": "1", "channel_id": "9" } });
+            if case == "event guild" {
+                e["d"]["guild_id"] = "8".into();
+            }
+            let r = dispatch(&app, &s, e);
+            assert_eq!(r[0]["t"], if logs { "MESSAGE_UPDATE" } else { "MESSAGE_DELETE" }, "{case}");
+            assert_eq!(app.st().deleted.is_empty(), !logs, "{case}");
+        }
+    }
+
     #[tokio::test]
     async fn ready_and_delete_flow() {
         use link::Side;
