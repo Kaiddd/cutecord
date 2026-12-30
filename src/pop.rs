@@ -41,6 +41,8 @@ pub enum Press {
     Go(String, String),
     /// Tells whoever asked, once.
     Answer(Asker, Answer),
+    /// Turns an option off.
+    Off(&'static str),
     Restart,
     Close,
 }
@@ -66,6 +68,12 @@ pub enum Block {
     Users(Vec<Person>),
     /// Rows that open a commit.
     Commits(Vec<Commit>),
+    /// Translate: what a list of languages is for, the list for an option, and a line across.
+    Label(String),
+    Select(&'static str),
+    Line,
+    /// An option to turn on or off: its name and what it does.
+    Switch(&'static str, String, String),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Commit {
@@ -90,6 +98,8 @@ pub struct Dialog {
     pub width: f32,
     pub blocks: Vec<Block>,
     pub buttons: Vec<(String, Press)>,
+    /// An option to tick, next to the buttons.
+    pub check: Option<(&'static str, String)>,
     pub pictures: Vec<Picture>,
     /// Only the first picture, without a box around it. / The first picture goes next to the title.
     pub plain: bool,
@@ -238,6 +248,25 @@ struct Pop {
     down: Option<Act>,
     /// The menu for somebody in ServerInfo's dialog, inside this window, and who that is.
     menu: Option<(Layer, Target)>,
+    /// The languages for an option, inside this window.
+    list: Option<List>,
+}
+/// What's searched for stays above the five that can be seen at once, as in Vencord.
+struct List {
+    id: &'static str,
+    search: String,
+    head: Layer,
+    rows: Layer,
+}
+const HEAD: f32 = 40.;
+/// The languages that fit, with their places in the whole list. Also by code; what starts with it comes first.
+fn matching(all: &'static [(&'static str, &'static str)], search: &str) -> Vec<(usize, &'static str)> {
+    let q = search.trim().to_lowercase();
+    let mut l: Vec<_> = all.iter().enumerate().filter(|(_, (code, name))| code.eq_ignore_ascii_case(&q) || name.to_lowercase().contains(&q)).collect();
+    if !q.is_empty() {
+        l.sort_by_key(|(_, (code, name))| (!code.eq_ignore_ascii_case(&q), !name.to_lowercase().starts_with(&q)))
+    }
+    l.into_iter().map(|(n, x)| (n, x.1)).collect()
 }
 impl Drop for Pop {
     fn drop(&mut self) {
@@ -455,6 +484,7 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
             pressed: false,
             down: None,
             menu: None,
+            list: None,
         })
     }
 }
@@ -978,7 +1008,9 @@ fn said(d: &Draw, parts: &[Part], c: &Said, it: &mut Vec<Item>, more: &mut Vec<P
 const INPUT: f32 = 164.;
 
 fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
-    let keep = (!c.tabs.is_empty()).then(|| c.clone());
+    let options = c.check.is_some() || c.blocks.iter().any(|b| matches!(b, Block::Select(_) | Block::Switch(..)));
+    let keep = (!c.tabs.is_empty() || options).then(|| c.clone());
+    let s = app.s();
     let mut d = drawing(app, owner)?;
     d.bg = MENU_BG.with(|b| *b.borrow());
     let (a, k) = (area(owner), d.scale);
@@ -1169,6 +1201,34 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
                     }
                     y += l.len() as f32 * ROW + 12.
                 }
+                Block::Label(t) => {
+                    let (l, _, h) = d.text(t, 16., 500, cw, 0)?;
+                    it.push(item(Shape::Text(Ink::Text), None, Some(l), x, y, cw, h));
+                    y += h + 8.
+                }
+                Block::Select(id) => {
+                    let now = s.text(id);
+                    let now = s.languages(id).iter().find(|l| l.0 == now).map(|l| l.1);
+                    let (l, ..) = d.text(now.unwrap_or("Select a language"), 16., 400, cw - 48., 1)?;
+                    let mut i = item(Shape::Select, Some(Act::Choose(id)), Some(l), x, y, cw, 40.);
+                    i.dim = now.is_none();
+                    it.push(i);
+                    let (l, ..) = d.text(DOWN, -17., 400, 24., 1)?;
+                    it.push(item(Shape::Icon, None, Some(l), x + cw - 34., y + 8., 24., 24.));
+                    y += 40. + 16.
+                }
+                Block::Line => {
+                    it.push(item(Shape::Line, None, None, x, y, cw, 1.));
+                    y += 17.
+                }
+                Block::Switch(id, name, about) => {
+                    let ((a, _, h1), (b, _, h2)) = (d.text(name, 16., 500, cw - 64., 0)?, d.text(about, 14., 400, cw - 64., 0)?);
+                    it.push(item(Shape::Text(Ink::Text), None, Some(a), x, y, cw - 64., h1));
+                    it.push(item(Shape::Text(Ink::Muted), None, Some(b), x, y + h1 + 4., cw - 64., h2));
+                    it.push(item(Shape::Blank, Some(Act::Option(id)), None, x, y, cw, h1 + 4. + h2));
+                    it.push(item(Shape::Switch(s.option(id)), Some(Act::Option(id)), None, x + cw - 44., y + (h1 + 4. + h2 - 28.) / 2., 44., 28.));
+                    y += h1 + 4. + h2 + 24.
+                }
             }
         }
         let fh = if c.buttons.is_empty() { 0. } else { 68. };
@@ -1187,6 +1247,11 @@ fn dialog(app: &Arc<App>, owner: HWND, c: Dialog) -> Result<()> {
             right -= tw + 32.;
             foot.items.push(item(Shape::Button(n == 0), Some(Act::Press(n)), Some(l), right, 16., tw + 32., 36.));
             right -= 8.;
+        }
+        if let Some((id, t)) = &c.check {
+            let (l, tw, h) = d.text(t, 14., 400, (right - 64.).max(40.), 1)?;
+            foot.items.push(item(Shape::Check(s.option(id)), Some(Act::Option(id)), None, 24., 23., 22., 22.));
+            foot.items.push(item(Shape::Text(Ink::Text), Some(Act::Option(id)), Some(l), 54., 16. + (36. - h) / 2., tw + 1., h));
         }
     }
     d.set_pictures(c.pictures);
@@ -1355,6 +1420,13 @@ impl Pop {
                 rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
                 self.d.layer(rt, l, self.hover, None)?;
             }
+            if let Some(l) = &self.list {
+                let r = round(l.head.x + 0.5, l.head.y + 0.5, l.head.w - 1., l.head.view + l.rows.view - 1., 8.);
+                rt.FillRoundedRectangle(&r, &brush(bg, 1.)?);
+                rt.DrawRoundedRectangle(&r, &brush(edge, 1.)?, 1., None);
+                self.d.layer(rt, &l.head, None, None)?;
+                self.d.layer(rt, &l.rows, self.hover, None)?;
+            }
             // Clicks go through what's fully clear as well.
             if let Some(l) = &self.lock {
                 if l.dim > 0. {
@@ -1413,10 +1485,102 @@ impl Pop {
         let side = |at: f32, long: f32, end: f32| if at + long > end { (at - long).max(0.) } else { at };
         Some((Layer { items, height: h, scroll: 0., x: side(x, w, ww), y: side(y, h, wh), w, view: h }, t))
     }
+    /// Opens the languages under what was clicked, or over it where there's no room, or shows those that fit what was typed.
+    fn languages(&mut self, id: &'static str, search: String) -> Option<()> {
+        let i = self.body.items.iter().find(|i| i.act == Some(Act::Choose(id)))?;
+        let (x, top, w) = (self.body.x + i.x, self.body.y + i.y - self.body.scroll, i.w);
+        let s = self.app.s();
+        let (all, now) = (s.languages(id), s.text(id));
+        let (fit, now) = (matching(all, &search), all.iter().position(|l| l.0 == now));
+        const ROW: f32 = 40.;
+        let most = |n: usize| n as f32 * ROW + 8.;
+        // Its place doesn't change while there's less and less in it.
+        let below = top + i.h + 4. + HEAD + most(5) <= self.h as f32 / self.d.scale;
+        let view = most(fit.len().clamp(1, 5));
+        let y = if below { top + i.h + 4. } else { (top - 4. - HEAD - view).max(4.) };
+        let (t, _, th) = self.d.text(if search.is_empty() { "Search" } else { &search }, 16., 400, w - 28., 1).ok()?;
+        let ink = if search.is_empty() { Ink::Muted } else { Ink::Text };
+        let mut head = vec![item(Shape::Text(ink), None, Some(t), 14., (HEAD - th) / 2., w - 28., th)];
+        head.push(item(Shape::Line, None, None, 1., HEAD - 1., w - 2., 1.));
+        let mut rows = vec![];
+        if fit.is_empty() {
+            let (t, _, th) = self.d.text("No results found", 16., 400, w - 28., 1).ok()?;
+            rows.push(item(Shape::Text(Ink::Muted), None, Some(t), 14., (view - th) / 2., w - 28., th))
+        }
+        for (row, (n, name)) in fit.iter().enumerate() {
+            let (t, _, th) = self.d.text(name, 16., 400, w - 28., 1).ok()?;
+            let y = 4. + row as f32 * ROW;
+            rows.push(item(Shape::Entry(Some(*n) == now), Some(Act::Pick(*n)), None, 4., y, w - 8., ROW));
+            rows.push(item(Shape::Text(Ink::Text), None, Some(t), 14., y + (ROW - th) / 2., w - 28., th));
+        }
+        let at = |items, y, view, height| Layer { items, height, scroll: 0., x, y, w, view };
+        let mut rows = at(rows, y + HEAD, view, most(fit.len().max(1)));
+        // The one that's picked is in the middle at first.
+        if let Some(n) = now.filter(|_| search.is_empty()) {
+            rows.scroll = (n as f32 * ROW - 2. * ROW).clamp(0., rows.end())
+        }
+        self.hover = None;
+        self.list = Some(List { id, search, head: at(head, y, HEAD, HEAD), rows });
+        Some(())
+    }
+    /// What the keyboard and the mouse do while the languages are open. Nothing else gets any of it.
+    fn listed(&mut self, m: u32, wp: WPARAM, x: f32, y: f32) -> Option<After> {
+        let l = self.list.as_mut()?;
+        let inside = |l: &Layer| x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.view;
+        let mut pick = None;
+        match m {
+            WM_MOUSEWHEEL => {
+                l.rows.scroll = (l.rows.scroll - (wp.0 >> 16 & 0xffff) as i16 as f32 / 120. * 100.).clamp(0., l.rows.end());
+                self.hover = None
+            }
+            WM_CHAR => {
+                let Some(c) = char::from_u32(wp.0 as u32).filter(|c| !c.is_control()) else { return Some(After::Handled) };
+                let (id, search) = (l.id, format!("{}{c}", l.search));
+                self.languages(id, search);
+            }
+            WM_KEYDOWN => match VIRTUAL_KEY(wp.0 as u16) {
+                VK_ESCAPE => self.list = None,
+                VK_BACK => {
+                    let (id, mut search) = (l.id, std::mem::take(&mut l.search));
+                    search.pop();
+                    self.languages(id, search);
+                }
+                VK_RETURN => pick = l.rows.items.iter().find_map(|i| i.act),
+                _ => return Some(After::Handled),
+            },
+            WM_LBUTTONDOWN if inside(&l.head) || inside(&l.rows) => return Some(After::Handled),
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN => (self.list, self.pressed, self.hover) = (None, m == WM_LBUTTONDOWN, None),
+            WM_LBUTTONUP => match self.hit(x, y) {
+                Some(a) => pick = Some(a),
+                None => return Some(After::Handled),
+            },
+            _ => return None,
+        }
+        if let Some(Act::Pick(n)) = pick {
+            let id = self.list.take()?.id;
+            {
+                let mut s = self.app.settings.write().unwrap_or_else(|e| e.into_inner());
+                if let Some((code, _)) = s.languages(id).get(n) {
+                    s.set_text(id, code);
+                    s.save()
+                }
+            }
+            return self.again();
+        }
+        let _ = self.draw();
+        Some(After::Handled)
+    }
+    /// The same dialog, after something it shows changed.
+    fn again(&mut self) -> Option<After> {
+        let mut d = self.dialog.take()?;
+        (d.scroll, d.back) = (self.body.scroll, self.back.take());
+        Some(After::Again(d))
+    }
     fn hit(&self, x: f32, y: f32) -> Option<Act> {
-        let all = match &self.menu {
-            Some((m, _)) => vec![m],
-            None => vec![&self.body, &self.foot],
+        let all = match (&self.menu, &self.list) {
+            (_, Some(l)) => vec![&l.rows],
+            (Some((m, _)), _) => vec![m],
+            _ => vec![&self.body, &self.foot],
         };
         all.into_iter()
             .filter(|l| x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.view)
@@ -1455,6 +1619,9 @@ impl Pop {
             self.confirm = None
         }
         let confirmation = if m == WM_LBUTTONUP { self.confirm.take() } else { None };
+        if let Some(a) = self.listed(m, wp, x, y) {
+            return Some(a);
+        }
         let l = &mut self.body;
         match m {
             WM_MOUSEMOVE if self.pick => self.point(x, y, true),
@@ -1638,6 +1805,10 @@ impl Pop {
                             After::Close
                         }
                         Press::Close => After::Close,
+                        Press::Off(id) => {
+                            self.app.switch(id, false);
+                            After::Close
+                        }
                         Press::Answer(_, Answer::Yes) if confirmation != Some(Act::Press(n)) => After::Handled,
                         Press::Answer(to, a) => {
                             if let Some(to) = to.lock().unwrap().take() {
@@ -1664,6 +1835,21 @@ impl Pop {
                         }
                     }
                     Some(Act::When) => After::Handled,
+                    Some(Act::Choose(id)) => {
+                        self.languages(id, String::new());
+                        if std::env::var_os("CUTECORD_SANDBOX").is_none() {
+                            unsafe {
+                                let _ = SetForegroundWindow(self.hwnd);
+                                let _ = SetFocus(Some(self.hwnd));
+                            }
+                        }
+                        let _ = self.draw();
+                        After::Handled
+                    }
+                    Some(Act::Option(id)) => {
+                        self.app.switch(id, !self.app.s().option(id));
+                        self.again()?
+                    }
                     Some(Act::Reveal(n)) if self.kind == Kind::Lock => {
                         let mut l = self.lock.clone()?;
                         l.seen.push(n);
@@ -1883,6 +2069,117 @@ mod tests {
                 assert_eq!(rt.block_on(answer).unwrap(), Answer::Yes);
                 close_all()
             }
+            let _ = DestroyWindow(owner);
+        }
+    }
+    /// Translate's window, off-screen: a language is searched for and picked, and what's sent can be translated from there on.
+    #[test]
+    fn translate_dialog() {
+        let shots = std::env::var_os("CUTECORD_TEST_SHOTS");
+        unsafe { std::env::set_var("CUTECORD_SANDBOX", "1") };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let mut s = crate::settings::Settings::busy();
+        s.plugins.translate = true;
+        s.translate_service = "google".into();
+        (s.received_output, s.auto_translate, s.dismissed_auto_translate_alert) = ("en".into(), false, false);
+        let app = crate::app::App::new(s).unwrap();
+        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
+            *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect()
+        }
+        unsafe {
+            let owner =
+                CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 900, 800, None, None, None, None).unwrap();
+            let with = |f: &mut dyn FnMut(&mut Pop) -> Option<After>| {
+                let r = POPS.with(|p| f(p.borrow_mut().iter_mut().find(|p| p.kind == Kind::Dialog).unwrap()));
+                if let Some(After::Again(d)) = r {
+                    dialog(&app, owner, d).unwrap();
+                    return None;
+                }
+                r
+            };
+            // A click in the middle of something, on whichever part it's in.
+            let click = |a: Act| {
+                with(&mut |p| {
+                    let of = |l: &Layer| l.items.iter().find(|i| i.act == Some(a)).map(|i| (l.x + i.x + i.w / 2., l.y + i.y - l.scroll + i.h / 2.));
+                    let (x, y) =
+                        p.list.as_ref().and_then(|l| of(&l.rows)).or_else(|| of(&p.body)).or_else(|| of(&p.foot)).unwrap_or_else(|| panic!("not there"));
+                    let k = p.d.scale;
+                    let at = LPARAM(((y * k) as isize) << 16 | (x * k) as isize);
+                    p.event(WM_LBUTTONDOWN, WPARAM(0), at);
+                    p.event(WM_LBUTTONUP, WPARAM(0), at)
+                })
+            };
+            let shot = |name: &str| {
+                with(&mut |p| {
+                    let _ = p.draw();
+                    let mut bi = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: p.w, biHeight: -p.h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+                        ..Default::default()
+                    };
+                    let mut px = vec![0u8; (p.w * p.h * 4) as usize];
+                    GetDIBits(p.dc, p.bmp, 0, p.h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+                    if let Some(out) = &shots {
+                        std::fs::write(std::path::Path::new(out).join(format!("{name}_{}x{}.bgra", p.w, p.h)), px).unwrap()
+                    }
+                    None
+                });
+            };
+            let window = || {
+                let Show::Dialog(d) = crate::translate::window() else { panic!() };
+                dialog(&app, owner, d).unwrap()
+            };
+            window();
+            shot("translate_window");
+            for id in ["received_input", "received_output", "sent_input", "sent_output"] {
+                assert!(click(Act::Choose(id)).is_none_or(|a| matches!(a, After::Handled)));
+                with(&mut |p| {
+                    assert_eq!(p.list.as_ref().map(|l| l.id), Some(id));
+                    // Escape closes the list first.
+                    p.event(WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), LPARAM(0));
+                    assert!(p.list.is_none());
+                    None
+                });
+            }
+            click(Act::Choose("received_output"));
+            shot("translate_list");
+            with(&mut |p| {
+                for c in "germ".encode_utf16() {
+                    p.event(WM_CHAR, WPARAM(c as usize), LPARAM(0));
+                }
+                assert_eq!(p.list.as_ref().unwrap().rows.items.iter().filter(|i| i.act.is_some()).count(), 1);
+                None
+            });
+            shot("translate_search");
+            with(&mut |p| p.event(WM_KEYDOWN, WPARAM(VK_RETURN.0 as usize), LPARAM(0)));
+            assert_eq!(app.s().text("received_output"), "de");
+            click(Act::Choose("received_output"));
+            let all = app.s().languages("received_output");
+            // It opens where the current one is.
+            with(&mut |p| {
+                assert!(p.list.as_ref().unwrap().rows.scroll > 0.);
+                p.event(WM_MOUSEWHEEL, WPARAM(0x7ff8 << 16), LPARAM(0));
+                p.event(WM_MOUSEWHEEL, WPARAM(0x7ff8 << 16), LPARAM(0));
+                None
+            });
+            click(Act::Pick(1));
+            assert_eq!(app.s().text("received_output"), all[1].0);
+            click(Act::Option("auto_translate"));
+            assert!(app.s().auto_translate);
+            shot("translate_on");
+            close_all();
+
+            // What's said the first time it's turned on by the button, until it shouldn't be.
+            app.switch("auto_translate", false);
+            dialog(&app, owner, crate::translate::tests::alert_window()).unwrap();
+            shot("translate_alert");
+            click(Act::Option("dismissed_auto_translate_alert"));
+            assert!(app.s().dismissed_auto_translate_alert);
+            app.switch("auto_translate", true);
+            let n = POPS.with(|p| p.borrow().iter().find(|p| p.kind == Kind::Dialog).unwrap().press.iter().position(|b| matches!(b, Press::Off(_)))).unwrap();
+            assert!(matches!(click(Act::Press(n)), Some(After::Close)));
+            assert!(!app.s().auto_translate);
+            close_all();
             let _ = DestroyWindow(owner);
         }
     }

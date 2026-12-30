@@ -192,6 +192,40 @@ pub fn picture(a: &mut Value, s: &Settings) {
 /// An old version of a message, line by line, as text that dimmed.rs makes look like Vencord's: normal, only fainter.
 /// Code blocks can't be made of that, and stay as they are. `mark` is the "(edited)" that goes behind it.
 fn dimmed(old: &str, mark: &str) -> String {
+    let (mut out, fences) = faint(old);
+    // "(edited)" goes after the last line, or below a code block or a heading.
+    match out.last_mut() {
+        Some((l, true)) => {
+            // One of these left open in the text would end at the first one of ours.
+            let own = ["__", "~~"].iter().all(|x| l.matches(x).count() % 2 == 0);
+            *l += &format!(" {}", if own { mark } else { "(edited)" })
+        }
+        Some((l, _)) if (!l.trim_end().ends_with("```") || fences % 2 == 1) && !l.starts_with('#') => *l += " (edited)",
+        // Also for a picture that got a text later.
+        _ => out.push((format!("-# {mark}"), true)),
+    }
+    out.iter().map(|(l, ours)| if *ours { format!("{l}{}{MARK}\n", base(l)) } else { format!("{l}\n") }).collect()
+}
+/// The same for a translation: also in italics. `ours`: whether there's the code for that look.
+pub fn aside(text: &str, ours: bool) -> String {
+    let lines = faint(text).0.into_iter().map(|(l, small)| {
+        if !small {
+            return l;
+        }
+        let (start, t) = l.split_at(if l.starts_with("-# \u{2022} ") { "-# \u{2022} ".len() } else { 3 });
+        // Whichever of the two isn't in there already.
+        let by = ["*", "_"].into_iter().find(|x| !t.contains(x) && !t.ends_with('\\')).unwrap_or("");
+        let l = format!("{start}{by}{t}{by}");
+        if ours {
+            format!("{l}{}{MARK}", base(&l))
+        } else {
+            l
+        }
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+/// Its lines, and which of them are to look fainter. Also how many fences of code there are.
+fn faint(old: &str) -> (Vec<(String, bool)>, usize) {
     let fences = old.matches("```").count();
     let (mut out, mut open) = (vec![], false);
     for l in old.lines() {
@@ -210,18 +244,7 @@ fn dimmed(old: &str, mark: &str) -> String {
         }
         open ^= n % 2 == 1;
     }
-    // "(edited)" goes after the last line, or below a code block or a heading.
-    match out.last_mut() {
-        Some((l, true)) => {
-            // One of these left open in the text would end at the first one of ours.
-            let own = ["__", "~~"].iter().all(|x| l.matches(x).count() % 2 == 0);
-            *l += &format!(" {}", if own { mark } else { "(edited)" })
-        }
-        Some((l, _)) if (!l.trim_end().ends_with("```") || fences % 2 == 1) && !l.starts_with('#') => *l += " (edited)",
-        // Also for a picture that got a text later.
-        _ => out.push((format!("-# {mark}"), true)),
-    }
-    out.iter().map(|(l, ours)| if *ours { format!("{l}{}{MARK}\n", base(l)) } else { format!("{l}\n") }).collect()
+    (out, fences)
 }
 
 /// What goes between a line and `MARK`: a blank letter if Discord wouldn't keep the mark behind that line's last one, or if the line

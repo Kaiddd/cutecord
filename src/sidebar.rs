@@ -37,6 +37,12 @@ pub struct Extension {
     offsets: Vec<(usize, usize, usize)>,
     leas: Vec<(usize, Vec<u8>, usize)>,
     patches: Vec<Patch>,
+    /// Pointers of Discord's that lead to something of ours instead: where, what they lead to, and ours.
+    #[serde(default)]
+    moved: Vec<(usize, usize, usize)>,
+    /// How far something of ours is behind something of Discord's: where that goes, ours, and Discord's.
+    #[serde(default)]
+    distances: Vec<(usize, usize, usize)>,
 }
 
 impl Extension {
@@ -48,7 +54,7 @@ impl Extension {
         self.pointers.iter().any(|p| p.0 == at)
     }
     pub fn changes(&self) -> usize {
-        self.leas.len() + self.patches.len()
+        self.leas.len() + self.patches.len() + self.moved.len()
     }
     fn align(&mut self, n: usize) -> usize {
         self.blob.resize(self.blob.len().next_multiple_of(n), 0);
@@ -99,6 +105,29 @@ impl Extension {
         self.leas.push((at + 1, old[1..5].into(), to));
         Ok(())
     }
+    /// More data, and where it is.
+    pub fn append(&mut self, align: usize, b: &[u8]) -> usize {
+        let at = self.align(align);
+        self.blob.extend(b);
+        at
+    }
+    /// The address of something, Discord's or our `own`, goes there.
+    pub fn address(&mut self, at: usize, of: usize, own: bool) {
+        self.pointers.push((at, if own { To::Blob(of) } else { To::Image(of) }))
+    }
+    pub fn distance(&mut self, at: usize, ours: usize, behind: usize) {
+        self.distances.push((at, ours, behind))
+    }
+    pub fn pointer(&mut self, at: usize, old: usize, ours: usize) {
+        self.moved.push((at, old, ours))
+    }
+    /// An instruction that has the place of something uses ours.
+    pub fn lead(&mut self, at: Patch, ours: usize) {
+        self.leas.push((at.rva, at.old, ours))
+    }
+    pub fn change(&mut self, p: Patch) {
+        self.patches.push(p)
+    }
     /// A number for one of the slots.
     pub fn number(&mut self, at: usize, n: usize) {
         self.blob[at..at + 8].copy_from_slice(&(n as u64).to_le_bytes())
@@ -120,7 +149,13 @@ impl Extension {
         for (o, target, from) in &self.offsets {
             b[*o..o + 4].copy_from_slice(&i32::try_from((base + target) as i64 - (at + from) as i64)?.to_le_bytes())
         }
+        for (o, ours, behind) in &self.distances {
+            b[*o..o + 4].copy_from_slice(&u32::try_from((at + ours) as i64 - (base + behind) as i64)?.to_le_bytes())
+        }
         let mut p = self.patches.clone();
+        for (rva, old, ours) in &self.moved {
+            p.push(Patch { what: WHAT.into(), rva: *rva, old: (base + old).to_le_bytes().into(), new: (at + ours).to_le_bytes().into() })
+        }
         for (rva, old, o) in &self.leas {
             p.push(Patch {
                 what: WHAT.into(),

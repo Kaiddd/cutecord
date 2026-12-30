@@ -35,8 +35,6 @@ AnonymiseFileNames, CallTimer, ClearURLs, ColorSighted, CopyFileContents, CopyUs
 
 It's early: some plugins don't look like Vencord's yet, and a Discord update can switch some off until cutecord catches up.
 
-Translate sends the full text of a message to the selected provider only when you choose Translate on that message. It uses Google Translate by default. To change the language or provider, open the plugin's settings. Choose Dismiss to remove a translation. Outgoing messages are unchanged.
-
 ## Is it safe?
 
 Client mods are against Discord's Terms of Service and can get your account banned. Accounts have been locked while using cutecord, so use it at your own risk.

@@ -93,7 +93,6 @@ pub fn info(id: &str) -> Option<&'static Info> {
 pub enum Kind {
     Switch,
     /// Values (as in the settings file) and what they're called.
-    Language,
     Choice(&'static [(&'static str, &'static str)]),
     /// The same, in a row to slide along.
     Slider(&'static [(&'static str, &'static str)]),
@@ -103,6 +102,8 @@ pub enum Kind {
     Text,
     Rules,
     Lines,
+    /// Translate: a button for the window with its languages.
+    Languages,
 }
 pub struct Opt {
     pub id: &'static str,
@@ -129,6 +130,9 @@ const SIZES: Kind = Kind::Choice(&[
     ("512", "512px"),
     ("1024", "1024px"),
 ]);
+
+pub const AUTO_TRANSLATE: &str =
+    "Automatically translate your messages before sending. You can also Shift+click or right-click the translate button to toggle this";
 
 pub const OPTIONS: &[Opt] = &[
     opt("anonymise_method", "anonymise_file_names", "Method", Kind::Choice(&[("random", "Random Characters"), ("consistent", "Consistent"), ("timestamp", "Timestamp")]), "Anonymising method"),
@@ -217,8 +221,9 @@ pub const OPTIONS: &[Opt] = &[
     opt("translate_service", "translate", "Service", Kind::Choice(&[("google","Google Translate"), ("deepl","DeepL Free — API key required"), ("deepl-pro","DeepL Pro — API key required"), ("kagi","Kagi Translate — API key required")]), "Translation provider"),
     opt("deepl_api_key", "translate", "DeepL API Key", Kind::Text, "Your DeepL API key (from deepl.com/your-account)"),
     opt("kagi_session", "translate", "Kagi Session", Kind::Text, "Your Kagi session token (from kagi.com/settings?p=user_details)"),
-    opt("received_input", "translate", "Language incoming messages are translated from", Kind::Language, ""),
-    opt("received_output", "translate", "Language incoming messages are translated to", Kind::Language, ""),
+    opt("auto_translate", "translate", "Auto Translate", Kind::Switch, AUTO_TRANSLATE),
+    opt("show_auto_translate_tooltip", "translate", "Show Auto Translate Tooltip", Kind::Switch, "Show a tooltip on the chat bar button when a message is auto-translated"),
+    opt("manage_translate", "translate", "Customize translation languages & Auto-Translate", Kind::Languages, ""),
     opt("raw_click", "view_raw", "Click Method", Kind::Choice(&[("Left", "Left Click to view the raw content."), ("Right", "Right click to view the raw content.")]), "Change the button to view the raw content/data of any message."),
     opt("raw_message_menu", "view_raw", "Message Context Menu", Kind::Switch, "Show in message context menu"),
     opt("raw_sort", "view_raw", "Sort Keys", Kind::Switch, "Alphabetically sort the keys of the raw data."),
@@ -348,6 +353,11 @@ pub struct Settings {
     pub translate_service: String,
     pub received_input: String,
     pub received_output: String,
+    pub sent_input: String,
+    pub sent_output: String,
+    pub auto_translate: bool,
+    pub show_auto_translate_tooltip: bool,
+    pub dismissed_auto_translate_alert: bool,
     // The provider's credentials have their own local storage and never go in an export.
     #[serde(skip)]
     pub deepl_api_key: String,
@@ -360,6 +370,7 @@ pub struct Settings {
     pub raw_button: bool,
     pub history_button: bool,
     pub translate_button: bool,
+    pub translate_chat_button: bool,
     pub raw_sort: bool,
     pub raw_strip: bool,
     pub icon_format: String,
@@ -482,6 +493,11 @@ impl Default for Settings {
             translate_service: "google".into(),
             received_input: "auto".into(),
             received_output: "en".into(),
+            sent_input: "auto".into(),
+            sent_output: "en".into(),
+            auto_translate: false,
+            show_auto_translate_tooltip: true,
+            dismissed_auto_translate_alert: false,
             deepl_api_key: String::new(),
             kagi_session: String::new(),
             text_replace: vec![Rule::default(), Rule { regex: true, ..Default::default() }],
@@ -490,6 +506,7 @@ impl Default for Settings {
             raw_button: true,
             history_button: true,
             translate_button: true,
+            translate_chat_button: true,
             raw_sort: true,
             raw_strip: true,
             icon_format: "webp".into(),
@@ -598,8 +615,8 @@ impl Settings {
             "translate_service" if self.translate_service != t => {
                 let (from, to) = crate::plugins::translate::defaults(t);
                 self.translate_service = t.into();
-                self.received_input = from.into();
-                self.received_output = to.into();
+                (self.received_input, self.sent_input) = (from.into(), from.into());
+                (self.received_output, self.sent_output) = (to.into(), to.into());
                 return;
             }
             _ => {}
@@ -777,7 +794,7 @@ mod tests {
     fn every_option_exists_and_can_change() {
         for o in OPTIONS {
             let mut s = Settings::default();
-            assert!(s.plugins.get(o.plugin).is_some() && s.value(o.id).is_some(), "{}", o.id);
+            assert!(s.plugins.get(o.plugin).is_some() && (o.kind == Kind::Languages || s.value(o.id).is_some()), "{}", o.id);
             match o.kind {
                 Kind::Switch => {
                     let was = s.option(o.id);
@@ -794,11 +811,7 @@ mod tests {
                     s.set_text(o.id, "12, 34 x");
                     assert_eq!(s.text(o.id), "12, 34", "{}", o.id)
                 }
-                Kind::Language => {
-                    let (code, _) = s.languages(o.id)[2];
-                    s.set_text(o.id, code);
-                    assert_eq!(s.text(o.id), code);
-                }
+                Kind::Languages => {}
                 Kind::Text => {
                     let v = if s.text(o.id).parse::<u32>().is_ok() { "7" } else { "some text" };
                     s.set_text(o.id, v);

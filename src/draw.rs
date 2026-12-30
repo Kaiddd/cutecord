@@ -114,6 +114,8 @@ pub enum Act {
     /// Opens a plugin's dialog; closes it.
     Details(&'static str),
     Close,
+    /// Opens Translate's window.
+    Languages,
     /// Opens a dropdown; picks entry n of the open one.
     Choose(&'static str),
     FilterMenu,
@@ -180,6 +182,7 @@ pub enum Shape {
     Chip,
     Line,
     Switch(bool),
+    Check(bool),
     Button(bool),
     Icon,
     Field(Key),
@@ -1061,6 +1064,17 @@ impl Draw {
                         rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: left + 10., Y: y + r }, radiusX: 10., radiusY: 10. }, &brush([1.; 3], fade)?);
                         for p in if v { TICK } else { CROSS } {
                             self.svg(rt, p, (0., 20.), left, y + 4., 20., &brush(back, fade)?)?
+                        }
+                    }
+                    Shape::Check(v) => {
+                        let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 6.);
+                        if v {
+                            rt.FillRoundedRectangle(&r, &brush(blurple, 1.)?);
+                            for p in TICK {
+                                self.svg(rt, p, (0., 20.), x + (i.w - 20.) / 2., y + (i.h - 20.) / 2., 20., &brush([1.; 3], 1.)?)?
+                            }
+                        } else {
+                            rt.DrawRoundedRectangle(&r, &brush(ink, if on { 0.45 } else { 0.3 })?, 1., None)
                         }
                     }
                     Shape::Acronym => {

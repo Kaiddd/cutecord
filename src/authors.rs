@@ -76,6 +76,7 @@ pub fn id(author: &str) -> Option<u64> {
         "Apexo" => 228548952687902720,
         "ArjixWasTaken" => 674710789138939916,
         "arrow" => 958158495302176778,
+        "AshtonMemer" => 373657230530052099,
         "AutumnVN" => 393694671383166998,
         "Average React Enjoyer" => 1004904120056029256,
         "BanTheNons" => 460478012794863637,
@@ -95,6 +96,7 @@ pub fn id(author: &str) -> Option<u64> {
         "Kanna" => 317728561106518019,
         "kemo" => 715746190813298788,
         "King Fish" => 499400512559382538,
+        "koish1" => 291089948709486593,
         "KraXen72" => 379304073515499530,
         "Kyuuhachi" => 236588665420251137,
         "lewisakura" => 96269247411400704,
@@ -119,6 +121,7 @@ pub fn id(author: &str) -> Option<u64> {
         "Syncxv" => 549244932213309442,
         "TheKodeToad" => 706152404072267788,
         "UlyssesZhan" => 586808226058862623,
+        "V" => 343383572805058560,
         "Vap0r1ze" => 454072114492866560,
         "verticalsync." => 1207087393929171095,
         _ => return None,
@@ -177,7 +180,7 @@ mod tests {
     #[test]
     fn authors_with_and_without_accounts() {
         let all: std::collections::BTreeSet<_> = PLUGINS.iter().flat_map(|p| of(p.id).iter().copied()).collect();
-        let names = ["AshtonMemer", "HypedDomi", "Inbestigator", "V", "adryd", "koish1", "rini"];
+        let names = ["HypedDomi", "Inbestigator", "adryd", "rini"];
         assert_eq!(all.iter().copied().filter(|a| id(a).is_none()).collect::<Vec<_>>(), names);
         let ids: std::collections::BTreeSet<_> = all.iter().filter_map(|a| id(a)).collect();
         assert_eq!(ids.len() + names.len(), all.len());

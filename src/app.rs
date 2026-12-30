@@ -118,6 +118,9 @@ pub struct App {
     counting: tokio::sync::Mutex<()>,
     /// ServerInfo: who waits to hear which people are members of a server.
     asked: Mutex<Vec<(String, HashSet<String>, UnboundedSender<Value>)>>,
+    /// Translate: when one's own message was last translated, for the tooltip that says so, and the memory shared with the button next to the text field.
+    pub auto_translated: Mutex<Option<Instant>>,
+    pub chat_bar: AtomicUsize,
     /// ValidUser: who to look up next, with the channel and message, and whether that's going on.
     hovered: Mutex<(Vec<(String, String, String)>, bool)>,
     /// In tests: what the client would have got, and what Discord says to requests.
@@ -178,6 +181,8 @@ impl App {
             counting: Default::default(),
             asked: Default::default(),
             hovered: Default::default(),
+            auto_translated: Default::default(),
+            chat_bar: Default::default(),
             settings: RwLock::new(settings),
             st: Default::default(),
             pid: Default::default(),
@@ -890,6 +895,21 @@ impl App {
         st.translation_dirty = true;
         self.tell_history(&mut st, pid);
     }
+    /// Whether Translate's button is next to the text field, and whether it's green.
+    pub fn style_chat_bar(&self) {
+        crate::chatbar::tell(self.pid.load(Ordering::Relaxed), self.chat_bar.load(Ordering::Relaxed), &self.s())
+    }
+    /// Turns an option on or off from a window over Discord.
+    pub fn switch(&self, id: &str, on: bool) {
+        {
+            let mut s = self.settings.write().unwrap_or_else(|e| e.into_inner());
+            if s.option(id) != on {
+                s.set_option(id, on);
+                s.save()
+            }
+        }
+        self.style_chat_bar()
+    }
     /// Has Discord draw a message again.
     pub fn redraw(&self, ch: &str, id: &str) {
         let g = self.st().channel_guild.get(ch).cloned();
@@ -1241,6 +1261,13 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
                 if let Some(([title, why], say)) = no {
                     pop::send(app, Show::Dialog(outgoing::not_sent(title, why)));
                     return refused(say);
+                }
+            }
+            if s.plugins.translate && s.auto_translate && method == "POST" && segs.len() == 3 {
+                if let Some(text) = b.s("content").filter(|t| !t.trim().is_empty()) {
+                    if let Some(t) = crate::translate::sent(app, text).await {
+                        b["content"] = t.into()
+                    }
                 }
             }
             let ask = fake && !s.fake_nitro_no_embed_check && !app.st().can(ch, EMBED_LINKS);
@@ -2473,14 +2500,25 @@ mod tests {
         assert!(app.clicked_voice(3, double) == Some("You cannot join the user's Voice Channel") && joining().is_none());
     }
     #[tokio::test]
-    async fn translate_leaves_sends_edits_and_deletes_alone() {
+    async fn only_new_messages_with_text_are_translated() {
         use link::Side;
         let mut s = Settings::default();
         s.plugins.translate = true;
+        // Fails before anything is asked, so the message goes out as it is.
+        s.translate_service = "kagi".into();
         let app = App::new(s).unwrap();
-        for (method, path) in [("POST", "/channels/9/messages"), ("PATCH", "/channels/9/messages/5"), ("DELETE", "/channels/9/messages/5")] {
-            let body = if method == "DELETE" { Value::Null } else { json!({"content":"test"}) };
-            assert!(matches!(app.clone().request(req(method, path, body)).await, Reply::Pass(_)));
+        for on in [false, true] {
+            app.settings.write().unwrap().auto_translate = on;
+            for (method, path, text) in [
+                ("POST", "/channels/9/messages", "test"),
+                ("POST", "/channels/9/messages", ""),
+                ("PATCH", "/channels/9/messages/5", "test"),
+                ("DELETE", "/channels/9/messages/5", ""),
+            ] {
+                let body = if method == "DELETE" { Value::Null } else { json!({ "content": text }) };
+                assert!(matches!(app.clone().request(req(method, path, body)).await, Reply::Pass(_)));
+                assert_eq!(app.auto_translated.lock().unwrap().take().is_some(), on && method == "POST" && !text.is_empty());
+            }
         }
         assert!(app.told.lock().unwrap().is_empty());
     }
