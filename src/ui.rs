@@ -7,7 +7,7 @@ use crate::{
     cave, chatbar, clicks, copyfile, launch, page,
     pop::{self, Show},
     rawbar::{self, Main},
-    tools::{self, Node, Role},
+    tools::{self, Node, Role, Target},
     voice, wholefile,
 };
 use std::{
@@ -41,6 +41,8 @@ struct Click {
     modifier: bool,
     right: bool,
     down: bool,
+    /// Discord opens the menu of this message.
+    menu: Option<u64>,
 }
 
 thread_local! { static CLICKS: RefCell<Option<(Sender<Click>, isize)>> = const { RefCell::new(None) }; }
@@ -57,6 +59,7 @@ extern "system" fn on_event(_: HWINEVENTHOOK, e: u32, h: HWND, obj: i32, _: i32,
                     modifier: unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 || GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 },
                     right: unsafe { GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 },
                     down: e == EVENT_SYSTEM_CAPTURESTART,
+                    menu: None,
                 });
             }
         });
@@ -171,6 +174,13 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                 clicks::TRANSLATE if m.hwnd.is_invalid() && matches!(m.lParam.0, 0 | 1) => rawbar::translate(app, m.wParam.0 as u64, m.lParam.0 == 1),
                 // The right button does what Shift does.
                 chatbar::CLICK if m.hwnd.is_invalid() => crate::translate::pressed(app, m.wParam.0 == 1 || GetAsyncKeyState(VK_SHIFT.0 as i32) < 0),
+                clicks::MENU if m.hwnd.is_invalid() => CLICKS.with(|c| {
+                    if let Some((tx, _)) = &*c.borrow() {
+                        let (x, y, _) = crate::win::cursor();
+                        let (at, menu) = (POINT { x, y }, Some(m.wParam.0 as u64));
+                        let _ = tx.send(Click { at, when: Instant::now(), backspace: false, modifier: false, right: true, down: true, menu });
+                    }
+                }),
                 clicks::RAW if m.hwnd.is_invalid() => rawbar::pressed(app, m.wParam.0 as u64, m.lParam.0 == 1),
                 HIDE if m.hwnd.is_invalid() => {
                     page::with(|p| p.hide());
@@ -442,6 +452,10 @@ struct Menus {
     shown: Option<RECT>,
     /// Discord can expose a menu's bounds before its entries.
     sent: bool,
+    /// The message that Discord said a menu is opened on, and when.
+    on: Option<(Target, Instant)>,
+    /// Where the menu before that one is.
+    old: Option<RECT>,
 }
 impl Menus {
     /// A new click can reopen a menu at exactly the same place, without a frame in between.
@@ -450,9 +464,33 @@ impl Menus {
             return false;
         }
         self.at = (at.x, at.y);
-        self.shown = None;
+        self.old = self.shown.take();
         self.sent = false;
+        self.on = None;
         true
+    }
+    /// Discord said which message a menu is opened on. That's all there is to know, also if another menu hides the messages.
+    fn open(&mut self, app: &App, at: POINT, id: u64) {
+        // The click may have been seen already.
+        let old = self.shown.or(self.old);
+        self.press(at, true);
+        self.old = old;
+        let id = id.to_string();
+        let channel = app.st().messages.get(&id).and_then(|c| Some(c.msg["channel_id"].as_str()?.to_string()));
+        if let Some(channel) = channel {
+            let t = Target::Message { channel, id };
+            app.menu_room(tools::entries(app, &t).len());
+            self.on = Some((t, Instant::now()))
+        }
+    }
+    /// What's under the resting mouse says how much room its menu needs.
+    fn rest(&self, app: &App, at: (i32, i32)) {
+        let n = tools::message(&self.before, at).map_or(0, |(_, (c, m))| tools::entries(app, &Target::Message { channel: c.into(), id: m.into() }).len());
+        app.menu_room(n)
+    }
+    /// Whether a menu is about to appear, or has appeared without entries yet.
+    fn soon(&self) -> bool {
+        !self.sent && self.on.as_ref().is_some_and(|o| o.1.elapsed() < Duration::from_millis(500))
     }
     fn remember(&mut self, app: &App, n: Vec<Node>) -> bool {
         // A tree in transition may already have lost its rows.
@@ -475,8 +513,10 @@ impl Menus {
             let ids = || open.iter().map(String::as_str);
             let of = tools::menu_of(ids())?;
             let target = {
-                let st = app.st();
-                tools::menu_target(&open, of, &self.before, self.at, &st)?
+                match &self.on {
+                    Some((t, _)) if of == tools::Of::Message => t.clone(),
+                    _ => tools::menu_target(&open, of, &self.before, self.at, &app.st())?,
+                }
             };
             let mut entries = tools::entries(app, &target);
             tools::only(&mut entries, of, ids(), &app.st());
@@ -487,7 +527,12 @@ impl Menus {
         menu.map(Show::Menu).or_else(|| was.then_some(Show::NoMenu))
     }
     fn check(&mut self, app: &App, t: &Tree, retry: bool) {
-        if let Some(show) = self.update(app, t.menu(), retry, || t.menu_ids()) {
+        let now = t.menu();
+        // Not the one that is about to go, unless the new one is in the same place.
+        if now.is_some() && now == self.old && self.on.as_ref().is_some_and(|o| o.1.elapsed() < Duration::from_millis(120)) {
+            return;
+        }
+        if let Some(show) = self.update(app, now, retry, || t.menu_ids()) {
             pop::send(app, show)
         }
     }
@@ -797,17 +842,40 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
         let (mut settings, mut next) = (false, Instant::now());
         let (mut mouse, mut moved) = ((0, 0), false);
         let (mut timer, mut locked, mut join, mut told) = (Timer::default(), Locked::default(), Join::default(), Told::default());
+        // What came while looking for a menu.
+        let mut held: Option<Click> = None;
         loop {
+            // Discord draws the menu right after it said so: nothing else matters until its entries are there.
+            while held.is_none() && menus.soon() {
+                if let Some(t) = tree() {
+                    menus.check(app, &t, true)
+                }
+                match rx.recv_timeout(Duration::from_millis(if menus.soon() { 8 } else { 0 })) {
+                    Ok(c) => held = Some(c),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                }
+            }
             let busy = shown.is_some() || menus.shown.is_some() || Instant::now() < until;
             let front = sandbox || GetForegroundWindow() == hwnd;
             let mut checked = false;
-            match rx.recv_timeout(Duration::from_millis(if busy {
+            let wait = Duration::from_millis(if busy {
                 40
             } else if front {
                 60
             } else {
                 300
-            })) {
+            });
+            match held.take().map_or_else(|| rx.recv_timeout(wait), Ok) {
+                Ok(Click { menu: Some(id), at, .. }) => {
+                    until = Instant::now() + Duration::from_millis(900);
+                    context = true;
+                    if menus.sent {
+                        pop::send(app, Show::NoMenu)
+                    }
+                    menus.open(app, at, id);
+                    continue;
+                }
                 Ok(c) if c.down => {
                     until = Instant::now() + Duration::from_millis(900);
                     (down, context) = (c.at, c.right || menus.shown.is_some());
@@ -815,6 +883,13 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                     if menus.press(c.at, c.right) {
                         if was {
                             pop::send(app, Show::NoMenu)
+                        }
+                        // Reading everything takes a while, and isn't needed if Discord says what was clicked.
+                        if c.right {
+                            held = rx.recv_timeout(Duration::from_millis(15)).ok();
+                            if held.as_ref().is_some_and(|h| h.menu.is_some()) {
+                                continue;
+                            }
                         }
                         if let Some(nodes) = tree().and_then(|t| t.nodes()) {
                             // Sometimes the first tree after the press is already the menu.
@@ -899,6 +974,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                         if (p.0, p.1) != mouse {
                             (mouse, moved) = ((p.0, p.1), true)
                         } else if std::mem::take(&mut moved) && tree().and_then(|t| t.nodes()).is_some_and(|n| menus.remember(app, n)) {
+                            menus.rest(app, mouse);
                             if let Some((ch, id, on)) = tools::pointed(&menus.before, mouse) {
                                 app.rest_on(ch, id, on)
                             }
@@ -963,6 +1039,50 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// With a menu open there's nothing else in the tree, so what Discord says is all there is.
+    #[tokio::test]
+    async fn a_second_message_gets_its_entries_while_a_menu_is_open() {
+        use crate::tools::Do;
+        let mut s = crate::settings::Settings::busy();
+        s.plugins.edit_messages = true;
+        let app = App::new(s).unwrap();
+        for id in ["7", "8"] {
+            app.st().cache_message(&serde_json::json!({ "id": id, "channel_id": "5", "content": "a", "author": { "id": "2" } }));
+        }
+        let at = |y| Some(RECT { left: 100, top: y, right: 300, bottom: y + 240 });
+        // Without a name for the message, as when developer mode is off.
+        let open = || Some(vec!["cm3-root-copy-text".into()]);
+        let mut menus = Menus::default();
+        for (id, y) in [(7, 20), (8, 90), (7, 90)] {
+            menus.press(POINT { x: 100, y }, true);
+            menus.open(&app, POINT { x: 100, y }, id);
+            assert!(menus.soon() && !menus.sent);
+            assert!(menus.update(&app, None, true, || panic!()).is_none());
+            let Some(Show::Menu(m)) = menus.update(&app, at(y), true, open) else { panic!("no entries on {id}") };
+            assert_eq!(m.target, Target::Message { channel: "5".into(), id: id.to_string() });
+            assert!(m.entries.contains(&Do::Edit) && !menus.soon());
+            // As much room as they need.
+            let r = app.menu_room.lock().unwrap().1;
+            assert!(r >= m.entries.len() && r == tools::entries(&app, &m.target).len());
+        }
+        // The one that's still there for a moment is known, whether or not the click was seen first.
+        assert!(menus.shown == at(90));
+        menus.open(&app, POINT { x: 100, y: 200 }, 8);
+        assert!(menus.old == at(90) && menus.shown.is_none());
+        menus.open(&app, POINT { x: 100, y: 200 }, 8);
+        assert!(menus.old == at(90));
+        // Another kind of menu isn't the message's.
+        assert!(menus.update(&app, at(200), true, || Some(vec!["cm3-root-mark-guild-read".into()])).is_none());
+        // A message nobody knows is left to what's under the mouse.
+        menus.open(&app, POINT { x: 100, y: 200 }, 9);
+        assert!(menus.on.is_none() && !menus.soon());
+        // Next to nothing no room is kept.
+        menus.rest(&app, (5, 5));
+        assert_eq!(app.menu_room.lock().unwrap().1, 0);
+        menus.before = vec![Node { kind: Role::Other, id: "chat-messages-5-7".into(), name: String::new(), r: [0, 0, 600, 50] }];
+        menus.rest(&app, (5, 5));
+        assert!(app.menu_room.lock().unwrap().1 > 0);
+    }
     #[tokio::test]
     async fn reopening_a_deleted_message_menu_does_not_need_a_new_rectangle() {
         use crate::tools::{Do, Target};

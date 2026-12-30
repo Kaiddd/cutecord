@@ -393,22 +393,9 @@ fn text_file(m: &Value) -> Option<&Value> {
     })
 }
 
-/// The most entries a menu can get.
-pub fn most(s: &crate::settings::Settings) -> usize {
-    let p = &s.plugins;
-    let n = |l: &[(bool, usize)]| l.iter().filter(|e| e.0).map(|e| e.1).sum::<usize>();
-    // A message has text or a voice message, hardly ever a file of each.
-    let message = n(&[
-        (p.copy_file_contents || p.voice_download, 1),
-        (p.view_raw, 1),
-        (p.edit_messages, 1),
-        (p.message_logger, 2),
-        (s.red_deletes(), 1),
-        (p.unsuppress_embeds, 1),
-        (p.translate, 1),
-    ]);
-    let user = n(&[(p.view_icons, 4), (p.copy_user_urls, 1), (p.message_logger, 1), (p.view_raw, 1)]);
-    message.max(user).max(n(&[(p.server_info, 1), (p.view_icons, 2), (p.view_raw, 1)]))
+/// Whether a message's menu can get any entries.
+pub fn on_messages(p: &crate::settings::Plugins) -> bool {
+    p.copy_file_contents || p.voice_download || p.view_raw || p.edit_messages || p.message_logger || p.unsuppress_embeds || p.translate
 }
 
 /// The entries for something, empty when none apply.

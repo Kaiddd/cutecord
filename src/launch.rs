@@ -470,16 +470,17 @@ impl Drop for Still {
     }
 }
 
-/// Patches a client that hasn't started running, and lets it run.
-pub fn begin(p: &Proc, patches: &[Patch], section: Option<&Extension>, room: Option<(&Room, (f32, f32))>, cave: Option<&Cave>) -> Result<Option<Table>> {
+/// Patches a client that hasn't started running, and lets it run. Also says where the room under menus is, or 0.
+pub fn begin(p: &Proc, patches: &[Patch], section: Option<&Extension>, room: Option<&Room>, cave: Option<&Cave>) -> Result<(Option<Table>, usize)> {
     let b = image_base(p.h)?;
     patches.iter().try_for_each(|x| apply(p.h, b, x))?;
     if let Some(x) = section {
         optional(extend(p.h, b, "settings section", (x.len(), x.len()), |at| x.place(b, at)))?;
     }
-    if let Some((x, n)) = room {
-        optional(extend(p.h, b, "room under menus", (x.len(), x.len()), |at| x.place(b, at, n)))?;
-    }
+    let room = match room {
+        Some(x) => optional(extend(p.h, b, "room under menus", (x.len(), crate::room::DATA), |at| x.place(b, at)))?.unwrap_or(0),
+        None => 0,
+    };
     let own = match cave.and_then(|c| c.shapes.as_ref()) {
         Some(x) => optional(extend(p.h, b, "icons of our own", (x.len(), x.len()), |at| x.place(b, at)))?.map(|_| x.first()),
         None => None,
@@ -492,7 +493,7 @@ pub fn begin(p: &Proc, patches: &[Patch], section: Option<&Extension>, room: Opt
         t.own_icons(first)
     }
     resume(p.pid)?;
-    Ok(table)
+    Ok((table, room))
 }
 
 #[cfg(test)]

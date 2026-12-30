@@ -435,7 +435,18 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
         (s.plugins.message_logger, "MessageLogger", new(embeds::find)),
         (s.plugins.role_color_everywhere, "RoleColorEverywhere", new(colors::find)),
         (s.plugins.show_me_your_name, "ShowMeYourName", new(author::find)),
-        (s.plugins.copy_file_contents || bar, if s.plugins.copy_file_contents { "CopyFileContents" } else { bar_for }, new(clicks::find)),
+        // Also says which message a menu is opened on.
+        (
+            s.plugins.copy_file_contents || bar || tools::on_messages(&s.plugins),
+            if s.plugins.copy_file_contents {
+                "CopyFileContents"
+            } else if bar {
+                bar_for
+            } else {
+                "messages' menus"
+            },
+            new(clicks::find),
+        ),
         // Not without a way to know that they're pressed.
         (s.plugins.copy_file_contents, "CopyFileContents", new(copyfile::find)),
         (s.plugins.copy_file_contents, "CopyFileContents (whole files)", new(wholefile::find)),
@@ -671,8 +682,9 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
                 f.patches.extend(f.phones.iter().cloned())
             }
             *app.phones.lock().unwrap() = launch::Live::new(std::mem::take(&mut f.phones), s.colored_phones());
-            let room = f.room.as_ref().map(|r| (r, pop::room(tools::most(&s))));
-            *app.icons.lock().unwrap() = launch::begin(&p, &f.patches, f.section.as_ref(), room, f.cave.as_ref())?;
+            let (icons, room) = launch::begin(&p, &f.patches, f.section.as_ref(), f.room.as_ref(), f.cave.as_ref())?;
+            *app.icons.lock().unwrap() = icons;
+            *app.menu_room.lock().unwrap() = (room, 0);
             app.first_icons(&s);
             app.raw_button(&s, p.pid);
             app.chat_bar.store(hook(f.chat.take(), chatbar::ROOM)?.unwrap_or(0), Ordering::Relaxed);
@@ -924,7 +936,7 @@ mod tests {
         let mut add = |name, p: Vec<scan::Patch>| all.extend(p.iter().map(|p| (p.rva, p.old.len(), name)));
         add("link", link.unwrap().0.place(base, to).unwrap().1);
         add("section", section.unwrap().place(base, to).unwrap().1);
-        add("room", room.unwrap().place(base, to, (100., 100.)).unwrap().1);
+        add("room", room.unwrap().place(base, to).unwrap().1);
         let cave = cave.unwrap();
         add("icons", cave.shapes.as_ref().unwrap().place(base, to).unwrap().1);
         add("cave", cave.place(base, to).unwrap().1);

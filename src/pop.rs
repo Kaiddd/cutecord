@@ -547,13 +547,12 @@ const fn row(icons: bool) -> f32 {
         34.
     }
 }
-/// How much Discord keeps free below a menu for this many entries, and how much if the menu is very tall:
-/// those are messages' menus, which rarely get more than a few.
-pub fn room(most: usize) -> (f32, f32) {
-    if most == 0 {
+/// How much Discord keeps free below a message's menu for this many entries, and how much if the menu is very tall.
+pub fn room(n: usize) -> (f32, f32) {
+    if n == 0 {
         return (0., 0.);
     }
-    (GAP + row(true) * most as f32, GAP + row(true) * most.min(4) as f32)
+    (GAP + row(true) * n as f32, GAP + row(true) * n.min(4) as f32)
 }
 
 /// Discord's menu colour, seen on the menu itself.

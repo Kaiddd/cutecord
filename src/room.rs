@@ -1,11 +1,15 @@
 //! Room under Discord's context menus, for cutecord's entries.
 //!
 //! Discord moves a menu that would go over the window's bottom edge up until it fits. Here that edge is
-//! a bit higher, for menus that open at the mouse, so that there's always place for more entries below.
+//! higher by what cutecord adds to the menu, as if the entries were Discord's own. cutecord says how much that is
+//! for the message under the mouse; other menus stay where Discord puts them.
 //! A few of Discord's instructions read the window's height for this: where it puts something next to a point
 //! (there are two such functions), and where a menu decides how tall it can be. Each then goes through a copy
 //! that subtracts the room.
-use crate::scan::{Patch, Pe};
+use crate::{
+    launch,
+    scan::{Patch, Pe},
+};
 use anyhow::{bail, Context, Result};
 use regex::bytes::Regex;
 
@@ -25,23 +29,32 @@ pub struct Room {
     loads: Vec<Load>,
 }
 
-/// 0, room, 0, 0 (to subtract from a size), then the other room alone; the copies come after.
-const CODE: usize = 32;
+/// Where the numbers are, on a page that can change: 0, room, 0, 0 (to subtract from a size), then the other room alone.
+/// The copies come before.
+pub const DATA: usize = 0x1000;
+
+fn numbers((below, least): (f32, f32)) -> Vec<u8> {
+    [0., least, 0., 0., below, 0., 0., 0.].map(f32::to_le_bytes).concat()
+}
+/// `below` is kept free under a menu, and one that's too tall for that scrolls once less than `least` would be.
+pub fn tell(pid: u32, at: usize, room: (f32, f32)) {
+    if at != 0 {
+        launch::poke(pid, at + DATA, &numbers(room))
+    }
+}
 
 impl Room {
     pub fn changes(&self) -> usize {
         self.loads.len()
     }
     pub fn len(&self) -> usize {
-        128
+        DATA + 32
     }
-    /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`. `below` is kept free
-    /// under a menu, and one that's too tall for that scrolls once less than `least` would be.
-    pub fn place(&self, base: usize, at: usize, (below, least): (f32, f32)) -> Result<(Vec<u8>, Vec<Patch>)> {
-        let mut b = [0., least, 0., 0., below, 0., 0., 0.].map(f32::to_le_bytes).concat();
+    /// The bytes to write at `at`, and the patches, for a Discord loaded at `base`. At first no room is kept.
+    pub fn place(&self, base: usize, at: usize) -> Result<(Vec<u8>, Vec<Patch>)> {
+        let mut b = vec![];
         let to = |from: usize, to: usize| Ok::<_, anyhow::Error>(i32::try_from(to as i64 - from as i64)?.to_le_bytes());
         let mut out = vec![];
-        debug_assert_eq!(b.len(), CODE);
         for l in &self.loads {
             let start = at + b.len();
             b.extend(&l.old);
@@ -54,7 +67,7 @@ impl Room {
             }
             b.extend([0x0f, 0x5c, 5 | (l.reg & 7) << 3]);
             let next = at + b.len() + 4;
-            b.extend(to(next, if l.second { at } else { at + 16 })?);
+            b.extend(to(next, at + if l.second { DATA } else { DATA + 16 })?);
             b.push(0xe9);
             let next = at + b.len() + 4;
             b.extend(to(next, base + l.rva + l.old.len())?);
@@ -63,9 +76,11 @@ impl Room {
             new.resize(l.old.len(), 0x90);
             out.push(Patch { what: WHAT.into(), rva: l.rva, old: l.old.clone(), new });
         }
-        if b.len() > self.len() {
+        if b.len() > DATA {
             bail!("{WHAT}: too long")
         }
+        b.resize(DATA, 0);
+        b.extend(numbers((0., 0.)));
         Ok((b, out))
     }
 }
@@ -151,15 +166,20 @@ mod tests {
         let arg = |x: u8| [0xf3, 0x0f, 0x10, 0xac, 0x24, x, 0, 0, 0];
         assert_eq!(window_height(&[0x80, 0x88, 0x90, 0x98, 0xa0].map(arg).concat()), Some((27, 9, 5)));
         assert_eq!(window_height(&[0x80, 0x88, 0x90, 0x98].map(arg).concat()), None);
-        let (b, p) = Room { loads: vec![one.clone(), two] }.place(0x100000, 0x200000, (190., 80.)).unwrap();
-        assert_eq!((&b[4..8], &b[16..20]), (&80f32.to_le_bytes()[..], &190f32.to_le_bytes()[..]));
-        assert_eq!(p[0].new[..5], [0xe9, 0x1b, 0xf0, 0x0f, 0]);
+        let (b, p) = Room { loads: vec![one.clone(), two] }.place(0x100000, 0x200000).unwrap();
+        // No room until cutecord says how much.
+        assert!(b.len() == DATA + 32 && b[DATA..].iter().all(|b| *b == 0));
+        let n = numbers((190., 80.));
+        assert_eq!((&n[4..8], &n[16..20], n.len()), (&80f32.to_le_bytes()[..], &190f32.to_le_bytes()[..], 32));
+        assert_eq!(p[0].new[..5], [0xe9, 0xfb, 0xef, 0x0f, 0]);
         assert_eq!((p[0].new.len(), p[1].new.len()), (9, 8));
-        // The copy: the same load, subss xmm5 from the number at 16, back to after the load.
-        assert_eq!(b[32..41], one.old);
-        assert_eq!(b[41..49], [0xf3, 0x0f, 0x5c, 0x2d, 0xdf, 0xff, 0xff, 0xff]);
-        assert_eq!(i32::from_le_bytes(b[50..54].try_into().unwrap()) as i64 + 0x200000 + 54, 0x101009);
-        // subps xmm0 from the size at 0.
-        assert_eq!(b[62..65], [0x0f, 0x5c, 0x05]);
+        // The copy: the same load, subss xmm5 from the number at DATA + 16, back to after the load.
+        assert_eq!(b[..9], one.old);
+        assert_eq!(b[9..13], [0xf3, 0x0f, 0x5c, 0x2d]);
+        let to = |i: usize| i32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as i64 + i as i64 + 4;
+        assert_eq!(to(13), DATA as i64 + 16);
+        assert_eq!(to(18) + 0x200000, 0x101009);
+        // subps xmm0 from the size at DATA.
+        assert_eq!((&b[30..33], to(33)), (&[0x0f, 0x5c, 0x05][..], DATA as i64));
     }
 }

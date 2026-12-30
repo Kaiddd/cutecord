@@ -14,6 +14,8 @@ pub const COPY: u32 = 0x8000 + 62;
 pub const RAW: u32 = 0x8000 + 59;
 /// The thread message for MessageLogger's "Clear history" button, with the message.
 pub const CLEAR: u32 = 0x8000 + 56;
+/// A right click on a message, which goes on to Discord.
+pub const MENU: u32 = 0x8000 + 54;
 /// Translate's button, with the message and whether to dismiss an existing translation.
 pub const TRANSLATE: u32 = 0x8000 + 57;
 /// ViewRaw, then MessageLogger, Translate and Dismiss. Discord's own in that bar are numbered from 0.
@@ -63,7 +65,7 @@ cc_click_two:
     jne 9f
     mov r11, [r10+8]
     btr r11, 63
-    jnc 9f
+    jnc 12f
     mov r8, r11
     mov edx, 0x803b
     mov r9d, 1
@@ -111,6 +113,26 @@ cc_click_two:
     jmp 5b
 7:  xor eax, eax
     ret
+    // On a message: told, and then Discord's as if nothing happened.
+12: sub rsp, 0x48
+    mov [rsp+0x20], rax
+    mov [rsp+0x28], rcx
+    mov [rsp+0x30], rdx
+    mov [rsp+0x38], r8
+    mov [rsp+0x40], r9
+    mov edx, 0x8036
+    mov r8, r11
+    xor r9d, r9d
+    mov rax, [rip+cc_click_slots+32]
+    mov ecx, [rax]
+    mov rax, [rip+cc_click_slots+24]
+    call [rax]
+    mov rax, [rsp+0x20]
+    mov rcx, [rsp+0x28]
+    mov rdx, [rsp+0x30]
+    mov r8, [rsp+0x38]
+    mov r9, [rsp+0x40]
+    add rsp, 0x48
 9:  jmp rax
 .p2align 3
 cc_click_mark: .ascii "cutecopy"
@@ -420,7 +442,7 @@ mod tests {
             (action(&[(0, 0xab), (1, place), (2, 99), (3, kind), (5, 2)]), None),
             // A right click on ours, and on a message.
             (action(&[(0, 0xb8), (1, 1 << 63 | 99), (2, 5)]), Some((RAW, 99, 1))),
-            (action(&[(0, 0xb8), (1, 99), (2, 5)]), None),
+            (action(&[(0, 0xb8), (1, 99), (2, 5)]), Some((MENU, 99, 0))),
             (action(&[(0, 0xab), (1, press), (2, 99), (3, kind + 1)]), Some((CLEAR, 99, 0))),
             (action(&[(0, 0xab), (1, 0x8000000000000001), (2, 99), (3, kind), (5, kind)]), None),
         ];
@@ -448,6 +470,7 @@ mod tests {
                         (out[0], did),
                         match told {
                             Some((0, ..)) => (0, vec![]),
+                            Some((MENU, a, _)) => (3, vec![format!("tell 42: {MENU:x} {a} 0"), format!("passed 1 2 {r8:x} {r9:x}")]),
                             Some((n, a, b)) => (0, vec![format!("tell 42: {n:x} {a} {b}")]),
                             None => (3, vec![format!("passed 1 2 {r8:x} {r9:x}")]),
                         }

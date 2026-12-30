@@ -121,6 +121,8 @@ pub struct App {
     /// Translate: when one's own message was last translated, for the tooltip that says so, and the memory shared with the button next to the text field.
     pub auto_translated: Mutex<Option<Instant>>,
     pub chat_bar: AtomicUsize,
+    /// Where Discord reads how much to keep free under a menu, and for how many entries that is now.
+    pub menu_room: Mutex<(usize, usize)>,
     /// ValidUser: who to look up next, with the channel and message, and whether that's going on.
     hovered: Mutex<(Vec<(String, String, String)>, bool)>,
     /// In tests: what the client would have got, and what Discord says to requests.
@@ -183,6 +185,7 @@ impl App {
             hovered: Default::default(),
             auto_translated: Default::default(),
             chat_bar: Default::default(),
+            menu_room: Default::default(),
             settings: RwLock::new(settings),
             st: Default::default(),
             pid: Default::default(),
@@ -894,6 +897,14 @@ impl App {
         let mut st = self.st();
         st.translation_dirty = true;
         self.tell_history(&mut st, pid);
+    }
+    /// A menu that opens now gets this many entries more.
+    pub fn menu_room(&self, n: usize) {
+        let mut r = self.menu_room.lock().unwrap_or_else(|e| e.into_inner());
+        if r.1 != n {
+            r.1 = n;
+            crate::room::tell(self.pid.load(Ordering::Relaxed), r.0, crate::pop::room(n))
+        }
     }
     /// Whether Translate's button is next to the text field, and whether it's green.
     pub fn style_chat_bar(&self) {
