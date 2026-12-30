@@ -268,6 +268,7 @@ fn singles(pe: &scan::Pe, s: &settings::Settings) -> (Vec<scan::Patch>, Report) 
     add("no_f1", &|| pe.f1_patch());
     add("permission_free_will", &|| pe.permission_patches(s.free_will_lockout, s.free_will_onboarding));
     add("force_owner_crown", &|| pe.crown_patch());
+    add("message_logger", &|| if safe::allowed() { kept::stays(pe) } else { bail!(safe::WHY) });
     if s.show_timeouts {
         add("show_hidden_things", &|| pe.timeout_patch())
     }

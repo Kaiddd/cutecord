@@ -315,6 +315,27 @@ pub fn find(pe: &Pe) -> Result<Extension> {
     Ok(Extension::hooks(code, slots, vec![(slots + 8, entry), (slots + 16, quick), (slots + 24, to(edit + 1)?), (slots + 96, check)], calls))
 }
 
+/// A message you delete yourself stays where it is until Discord's server says that it's gone, which is when it gets red. Without this, the
+/// client takes it out as soon as its own request went well, and showing it again would put it below the newest message.
+///
+/// What runs after such a request: take the message out of its channel, forget the one kept for it, then tell the rest of the client twice.
+/// Only the first of these calls goes away.
+pub fn stays(pe: &Pe) -> Result<Vec<Patch>> {
+    let found = pe.code_matches(&Regex::new(
+        r"(?s-u)\x48\x8d\x54\x24\x40\x4c\x8d\x4c\x24\x30\x41\xb8\x01\x00\x00\x00\xe8....\x48\x89\xf1\x48\x89\xda\x49\x89\xf8\xe8....\xc6\x44\x24\x40\x09\x48\x89\x5c\x24\x48\x48\x8d\x54\x24\x40\x48\x89\xf1\x45\x31\xc0\xe8....\x48\xb8\x0e\x00\x00\x00\x00\x00\x00\x80\x48\x89\x44\x24\x40",
+    )?)?;
+    let [at] = found[..] else { bail!("own deletions: found {} places", found.len()) };
+    let call = at + 16;
+    // It's only for deletions: the function has nothing else in it, and more than one way of deleting ends there.
+    let (start, end) = pe.function_range(call)?;
+    let callers = pe.callers(start)?.len();
+    if end - start > 0xc0 || !(2..=10).contains(&callers) {
+        bail!("own deletions: another function ({} bytes, {callers} callers)", end - start)
+    }
+    let old = pe.bytes(call, 5).context("own deletions: cut off")?;
+    Ok(vec![Patch { what: "own deletions".into(), rva: call, old: old.into(), new: vec![0x0f, 0x1f, 0x44, 0, 0] }])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,5 +463,11 @@ mod tests {
             p.iter().map(|p| p.rva).collect::<Vec<_>>()
         );
         assert_eq!(p.len(), 7);
+        let own = stays(&pe).unwrap();
+        println!("{own:x?}");
+        assert!(own.len() == 1 && own[0].old[0] == 0xe8 && own[0].new.len() == 5);
+        // What's called there takes a message out of a channel, for refused edits and deletions as well: those stay as they are.
+        let to = (own[0].rva + 5) as i64 + i32::from_le_bytes(own[0].old[1..].try_into().unwrap()) as i64;
+        assert!(pe.callers(to as usize).unwrap().len() > 1);
     }
 }

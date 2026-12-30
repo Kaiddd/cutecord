@@ -26,10 +26,10 @@ fn logged(m: &Value, s: &Settings, st: &State) -> bool {
         // Only shown to you, so never deleted for anybody else.
         && m["flags"].as_u64().unwrap_or(0) & 64 == 0
         && !m.s("channel_id").is_some_and(|c| {
-            let guild = st.channel_guild.get(c);
+            let guild = m.s("guild_id").or_else(|| st.channel_guild.get(c).map(String::as_str));
             // A thread's channel and a channel's category count too.
             let parent = guild.and_then(|g| st.guilds.get(g)?.channels.get(c).or(st.threads.get(c))?.s("parent_id"));
-            s.logger_ignore_channels.iter().any(|x| x == c || Some(&**x) == parent) || guild.is_some_and(|g| s.logger_ignore_servers.contains(g))
+            s.logger_ignore_channels.iter().any(|x| x == c || Some(&**x) == parent) || s.logger_ignore_servers.iter().any(|g| Some(g.as_str()) == guild)
         })
 }
 
@@ -337,15 +337,20 @@ pub fn deleted(d: &Value, s: &Settings, st: &mut State) -> (Vec<Value>, Vec<Stri
     let ids: Vec<String> = d.s("id").map(|i| vec![i.to_string()]).unwrap_or_else(|| d.list("ids").iter().filter_map(|i| i.as_str().map(Into::into)).collect());
     let (mut keep, mut gone) = (vec![], vec![]);
     for id in ids {
-        let Some(m) = st.messages.get(&id).map(|c| c.msg.clone()).filter(|m| s.log_deletes && logged(m, s, st)) else {
+        let Some(mut m) = st.messages.get(&id).map(|c| c.msg.clone()) else {
             gone.push(id);
             continue;
         };
-        st.deleted.insert(id.clone(), now_secs());
-        st.deleted_by_channel.entry(m.s("channel_id").unwrap_or("").into()).or_default().push(id);
-        let mut m = m;
         if let Some(g) = d.s("guild_id") {
             m["guild_id"] = g.into()
+        }
+        if !s.log_deletes || !logged(&m, s, st) {
+            gone.push(id);
+            continue;
+        }
+        if let std::collections::hash_map::Entry::Vacant(e) = st.deleted.entry(id.clone()) {
+            e.insert(now_secs());
+            st.deleted_by_channel.entry(m.s("channel_id").unwrap_or("").into()).or_default().push(id);
         }
         keep.push(m);
     }
@@ -390,6 +395,7 @@ pub fn dismiss(id: &str, st: &mut State) -> bool {
     st.translations.remove(id);
     st.translation_dirty = true;
     if let Some(m) = st.messages.remove(id) {
+        st.cleared.insert(id.into());
         if let Some(l) = m.msg.s("channel_id").and_then(|c| st.deleted_by_channel.get_mut(c)) {
             l.retain(|x| x != id)
         }
