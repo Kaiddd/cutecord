@@ -698,7 +698,10 @@ mod tests {
             let show: extern "win64" fn(*const u8, *const f32, *const f32, *const f32, *mut u64, u64, u64) -> u64 = std::mem::transmute(code.add(second));
             at.write_volatile(1);
             at.add(2).write_volatile(1);
-            let mut picture = Box::new(1000u64);
+            // Pictures share places in the memory by their address and where they are. One that shares none with itself elsewhere.
+            let mut pictures = vec![1000u64; 256];
+            let place = |p: *const u64, y: f32| ((p as u64).rotate_right(23) ^ (y.to_bits() as u64) << 32).wrapping_mul(0x9E3779B97F4A7C15) >> 58;
+            let picture = pictures.iter_mut().find(|p| place(&**p, 0.) != place(&**p, 1.) && place(&**p, 0.) != place(&**p, 5.)).unwrap();
             let parts = [1u32, 2, 3, 4];
             // The window: a number, where the mouse is, how see-through things are, and the list of parts.
             let mut look = |on: bool, y: f32, parts_now: usize| {
@@ -711,7 +714,7 @@ mod tests {
                 w[24..].copy_from_slice(&(parts_now as u64).to_le_bytes());
                 let before = *picture;
                 // What's above the last argument's byte isn't said to be 0.
-                let r = show(w.as_ptr(), [10f32, 0., 100., 50.].as_ptr(), [0f32, y, 90., 60.].as_ptr(), [8f32; 4].as_ptr(), &mut *picture, 3, 0xffffff00);
+                let r = show(w.as_ptr(), [10f32, 0., 100., 50.].as_ptr(), [0f32, y, 90., 60.].as_ptr(), [8f32; 4].as_ptr(), &raw mut *picture, 3, 0xffffff00);
                 assert_eq!(std::ptr::read_volatile(w.as_ptr().add(12) as *const f32), 0.5);
                 let drawn = std::mem::take(&mut *FADED.lock().unwrap());
                 // It's given back once, however often it was drawn.

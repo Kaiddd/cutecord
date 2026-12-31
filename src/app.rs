@@ -38,6 +38,8 @@ pub struct App {
     /// MessageClickActions: like Vencord's, what it deletes doesn't wait for what other plugins ask. And what's being deleted.
     deletes: Pace,
     deleting: Mutex<HashSet<String>>,
+    /// Channels where Discord didn't let this account delete something.
+    refused: Mutex<HashSet<String>>,
     /// The connection to the running Discord.
     link: RwLock<Option<Arc<Link>>>,
     /// The running Discord process, 0 when there is none.
@@ -186,6 +188,7 @@ impl App {
             pace: Default::default(),
             deletes: Default::default(),
             deleting: Default::default(),
+            refused: Default::default(),
             link: Default::default(),
             counting: Default::default(),
             asked: Default::default(),
@@ -487,7 +490,6 @@ impl App {
     pub fn delete_message(self: &Arc<Self>, ch: &str, id: &str, edit: bool) -> bool {
         {
             let mut st = self.st();
-            let g = st.channel_guild.get(ch).cloned();
             if let Some(e) = self.dismiss(ch, id, &mut st) {
                 drop(st);
                 self.emit_all(e);
@@ -497,10 +499,8 @@ impl App {
             let mine = st.messages.get(id).is_some_and(|m| {
                 [&m.msg["author"]["id"], &m.msg["interaction_metadata"]["authorizing_integration_owners"]["1"]].iter().any(|i| i.as_str() == Some(&st.me))
             });
-            let manage = g
-                .as_ref()
-                .and_then(|g| Some((g, st.guilds.get(g)?)))
-                .is_some_and(|(id, g)| g.channels.get(ch).is_some_and(|c| g.permissions(id, &st.me, c) & 1 << 13 != 0));
+            // Where that isn't known Discord decides, but it's not asked again and again.
+            let manage = st.manages(ch).unwrap_or_else(|| !self.refused.lock().unwrap().contains(ch));
             if !mine && !manage && !edit {
                 return false;
             }
@@ -509,12 +509,18 @@ impl App {
         if !self.deleting.lock().unwrap().insert(id.into()) {
             return true;
         }
-        let (app, path, id) = (self.clone(), format!("/channels/{ch}/messages/{id}"), id.to_string());
+        let (app, path, ch, id) = (self.clone(), format!("/channels/{ch}/messages/{id}"), ch.to_string(), id.to_string());
         self.rt.spawn(async move {
             match app.ask_in(&app.deletes, 5, "DELETE", &path, "").await {
                 // 404: it's gone already.
                 Some((c, _)) if ok(c) || c == 404 => {}
-                r => eprintln!("deleting a message failed: {}", r.map_or("no answer".into(), |r| r.0.to_string())),
+                r => {
+                    let code = r.map(|r| r.0);
+                    if code == Some(403) {
+                        app.refused.lock().unwrap().insert(ch);
+                    }
+                    eprintln!("deleting a message failed: {}", code.map_or("no answer".into(), |c| c.to_string()))
+                }
             }
             app.deleting.lock().unwrap().remove(&id);
         });
@@ -2193,6 +2199,7 @@ mod tests {
         {
             let mut st = app.st();
             st.me = "5".into();
+            st.dms.insert("9".into());
             for (id, who, kind, flags, by) in
                 [("1", "5", 0, 0, ""), ("2", "6", 19, 0, ""), ("3", "6", 6, 0, ""), ("4", "6", 20, 64, "5"), ("7", "6", 20, 0, "5"), ("8", "6", 20, 0, "6")]
             {
@@ -2233,6 +2240,16 @@ mod tests {
         let mut asked = asked.lock().unwrap().clone();
         asked.sort();
         assert_eq!(asked, ["DELETE /channels/9/messages/1", "DELETE /channels/9/messages/7"]);
+        // Somewhere nothing is known about Discord decides. Once it said no, that's it.
+        *app.discord.lock().unwrap() = Some(Box::new(|_, _| (403, json!({}))));
+        assert!(app.delete_message("20", "21", false));
+        for _ in 0..100 {
+            if app.refused.lock().unwrap().contains("20") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!app.delete_message("20", "22", false));
     }
     use super::*;
     #[tokio::test]

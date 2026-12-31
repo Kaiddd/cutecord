@@ -51,6 +51,10 @@ pub struct Servers {
     said: HashMap<String, u64>,
     /// When Discord's cache was emptied for this account.
     emptied: u64,
+    /// Discord only sent what changed in a server that there's no copy of.
+    lost: bool,
+    /// Between a login and its answer. Half of that isn't written down: Discord may never send the rest again.
+    waiting: bool,
     dirty: bool,
     saved: Option<Instant>,
 }
@@ -329,8 +333,10 @@ impl Servers {
         let me = d.s("token").and_then(account).unwrap_or_default();
         if me != self.me {
             if let Some(d) = dir {
-                self.fold();
-                self.write(d);
+                if !self.waiting {
+                    self.fold();
+                    self.write(d)
+                }
                 tidy(d)
             }
             *self = me.is_empty().then(Self::default).or_else(|| Self::load(dir?, &me)).unwrap_or_default();
@@ -340,6 +346,7 @@ impl Servers {
                 self.write(d)
             }
         }
+        self.waiting = true;
         self.fold();
         self.said = d["client_state"]["guild_versions"].as_object().into_iter().flatten().filter_map(|(id, v)| Some((id.clone(), num(v)?))).collect();
     }
@@ -355,7 +362,10 @@ impl Servers {
             self.keep(&id, g);
             return None;
         }
-        let k = self.all.get(&id)?;
+        let Some(k) = self.all.get(&id) else {
+            (self.lost, self.dirty) = (true, true);
+            return None;
+        };
         let ((old, all), version) = (self.copy(k)?, k.version);
         // The differences start at the version Discord has.
         let fits = all && version > 0 && self.said.get(&id).is_some_and(|v| *v <= version || k.parts.contains(v));
@@ -442,6 +452,8 @@ impl Servers {
     }
     /// After a login: only the servers this account is in.
     pub fn ready(&mut self, d: &Value) {
+        // Written down right away: what comes with a login only comes once.
+        (self.waiting, self.dirty, self.saved) = (false, true, None);
         let here: HashSet<&str> = d.list("guilds").iter().filter_map(|g| g.s("id")).collect();
         self.all.retain(|id, _| here.contains(&**id));
         // With every server just renewed, what's left is about threads and servers left behind.
@@ -451,14 +463,14 @@ impl Servers {
     }
 
     pub fn due(&self) -> bool {
-        self.dirty && !self.me.is_empty() && self.saved.is_none_or(|t| t.elapsed() > EVERY)
+        self.dirty && !self.waiting && !self.me.is_empty() && self.saved.is_none_or(|t| t.elapsed() > EVERY)
     }
 
     /// Writes the copies down. Discord's events don't wait for it.
     pub fn save(this: &Mutex<Self>, dir: &Path) {
         let mut copy = {
             let mut s = lock(this);
-            if !s.dirty || s.me.is_empty() {
+            if !s.dirty || s.waiting || s.me.is_empty() {
                 return;
             }
             (s.dirty, s.saved) = (false, Some(Instant::now()));
@@ -490,7 +502,7 @@ impl Servers {
             return;
         }
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out = json!({ "format": FORMAT, "when": now(), "emptied": self.emptied, "last": self.last }).to_string();
+        let mut out = json!({ "format": FORMAT, "when": now(), "emptied": self.emptied, "lost": self.lost, "last": self.last }).to_string();
         for (id, k) in self.all.iter() {
             out += &format!("\n{}\n{}", json!({ "id": id, "version": k.version, "parts": k.parts, "size": k.base.len() }), k.base)
         }
@@ -511,7 +523,12 @@ impl Servers {
         if h["format"] != FORMAT {
             return None;
         }
-        let mut s = Self { last: serde_json::from_value(h["last"].clone()).ok()?, emptied: h["emptied"].as_u64().unwrap_or(0), ..Default::default() };
+        let mut s = Self {
+            last: serde_json::from_value(h["last"].clone()).ok()?,
+            emptied: h["emptied"].as_u64().unwrap_or(0),
+            lost: h["lost"] == true,
+            ..Default::default()
+        };
         while let (Some(a), Some(b)) = (l.next(), l.next()) {
             let a: Value = serde_json::from_str(a).ok()?;
             if a["size"] != b.len() {
@@ -565,10 +582,10 @@ fn caches(store: &Path) -> Vec<(String, PathBuf)> {
         .filter(|(n, p)| n.bytes().all(|b| b.is_ascii_digit()) && p.is_dir())
         .collect()
 }
-/// Whether some copies aren't what Discord has. When it logged in without cutecord that's so for all of them, and what changed then
+/// Whether some copies are missing, or aren't what Discord has. When it logged in without cutecord that's so for all of them, and what changed then
 /// is never sent again: a channel that can be seen since would stay hidden.
 fn behind(dir: &Path, me: &str) -> bool {
-    Servers::load(dir, me).is_some_and(|s| s.all.values().any(|k| k.version == 0) && now().saturating_sub(s.emptied) > AGAIN)
+    Servers::load(dir, me).is_some_and(|s| (s.lost || s.all.values().any(|k| k.version == 0)) && now().saturating_sub(s.emptied) > AGAIN)
 }
 /// Before Discord starts: empties the cache of every account that cutecord has no copies for, or only old ones, so that Discord sends whole servers.
 pub fn fresh(store: &Path, dir: &Path) {
@@ -579,7 +596,7 @@ pub fn fresh(store: &Path, dir: &Path) {
                 // The old copies are better than none if this doesn't work.
                 match empty(&cache) {
                     Ok(()) => {
-                        eprintln!("Discord was open without cutecord, so its cache starts anew");
+                        eprintln!("cutecord doesn't have all servers, so Discord's cache starts anew");
                         new.write(dir)
                     }
                     Err(e) => eprintln!("Discord's cache stays as it is: {e}"),
@@ -847,6 +864,29 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
+    fn a_login_is_written_down_whole() {
+        let d = std::env::temp_dir().join(format!("cutecord-login-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (s, me) = (Mutex::new(Servers::default()), "175928847299117063");
+        login(&mut lock(&s), json!({}), Some(&d));
+        lock(&s).arrived(&mut full());
+        // Another may come: nothing yet, also if Discord ends now.
+        assert!(!lock(&s).due());
+        Servers::save(&s, &d);
+        assert!(Servers::load(&d, me).unwrap().all.is_empty());
+        lock(&s).ready(&json!({ "guilds": [full()] }));
+        assert!(lock(&s).due());
+        Servers::save(&s, &d);
+        assert!(Servers::load(&d, me).unwrap().all.contains_key("3") && !behind(&d, me));
+        // Only what changed in a server without a copy: that's noted, and mended before a later start.
+        login(&mut lock(&s), json!({ "4": 5 }), Some(&d));
+        assert!(lock(&s).arrived(&mut json!({ "id": "4", "version": 6, "data_mode": "partial", "threads": [] })).is_none());
+        lock(&s).ready(&json!({ "guilds": [{ "id": "3" }, { "id": "4" }] }));
+        Servers::save(&s, &d);
+        assert!(behind(&d, me));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
     fn copies_that_are_behind_are_made_anew() {
         let d = std::env::temp_dir().join(format!("cutecord-behind-{}", std::process::id()));
         let (store, dir, me) = (d.join("store"), d.join("dir"), "175928847299117063");
@@ -984,6 +1024,7 @@ mod tests {
         let mut s = Servers::default();
         login(&mut s, json!({}), Some(&dir));
         s.arrived(&mut full());
+        s.ready(&json!({ "guilds": [full()] }));
         s.event("CHANNEL_UPDATE", &json!({ "guild_id": "3", "id": "10", "name": "line\nbreak", "version": 130 }));
         s.event("MESSAGE_CREATE", &json!({ "guild_id": "3", "channel_id": "10", "id": "80" }));
         assert!(s.due());

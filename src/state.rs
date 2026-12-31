@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
+pub const MANAGE_MESSAGES: u64 = 1 << 13;
 pub const EMBED_LINKS: u64 = 1 << 14;
 pub const ATTACH_FILES: u64 = 1 << 15;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
@@ -348,6 +349,16 @@ impl State {
             Some(g.permissions(id, &self.me, g.channels.get(ch)?))
         };
         known().is_none_or(|p| p & bit != 0)
+    }
+    /// Whether this account may delete others' messages somewhere. `None`: Discord didn't say enough about the server.
+    pub fn manages(&self, ch: &str) -> Option<bool> {
+        let Some(id) = self.channel_guild.get(ch) else { return self.dms.contains(ch).then_some(false) };
+        let g = self.guilds.get(id)?;
+        // A thread has what its channel has.
+        let c = g.channels.get(ch).or_else(|| g.channels.get(self.threads.get(ch)?.s("parent_id")?));
+        let p = g.permissions(id, &self.me, c.unwrap_or(&Value::Null));
+        // The owner and administrators may everywhere.
+        (p == u64::MAX || c.is_some() && g.known(id, &self.me)).then_some(p & MANAGE_MESSAGES != 0)
     }
     /// Remembers a sticker as Discord describes it.
     pub fn note_sticker(&mut self, x: &Value, guild: &str) {
@@ -808,6 +819,37 @@ mod tests {
         assert_eq!(iso_from_secs(1_798_848_000), "2027-01-02T00:00:00.000000+00:00");
         assert_eq!(iso_from_secs(1_709_210_096), "2024-02-29T12:34:56.000000+00:00");
         assert_eq!(snowflake_secs("175928847299117063"), 1_462_015_105);
+    }
+    #[test]
+    fn who_may_delete_others_messages() {
+        let mut st = State { me: "5".into(), ..Default::default() };
+        st.dms.insert("70".into());
+        for (c, g) in [("10", "1"), ("11", "1"), ("12", "1"), ("20", "2")] {
+            st.channel_guild.insert(c.into(), g.into());
+        }
+        st.threads.insert("11".into(), json!({ "parent_id": "10" }));
+        let mut g = Guild { my_roles: vec!["3".into()], knows_me: true, ..Default::default() };
+        g.channels.insert("10".into(), json!({ "id": "10", "permission_overwrites": [] }));
+        g.roles.insert("1".into(), json!({ "permissions": "0" }));
+        st.guilds.insert("1".into(), g);
+        // Of the second server only the name is known, as when Discord has it in its cache and cutecord has no copy.
+        st.guilds.insert("2".into(), Guild::default());
+        let mut all = |mine: Option<&str>, owner: &str| {
+            let g = st.guilds.get_mut("1").unwrap();
+            g.owner_id = owner.into();
+            g.roles.remove("3");
+            if let Some(p) = mine {
+                g.roles.insert("3".into(), json!({ "permissions": p }));
+            }
+            // A channel, its thread, a channel nothing is known about, another server, a DM, and what was never heard of.
+            ["10", "11", "12", "20", "70", "99"].map(|c| st.manages(c))
+        };
+        let (yes, no) = (Some(true), Some(false));
+        assert_eq!(all(Some("0"), "9"), [no, no, None, None, no, None]);
+        assert_eq!(all(Some("8192"), "9"), [yes, yes, None, None, no, None]);
+        assert_eq!(all(Some("8"), "9"), [yes, yes, yes, None, no, None]);
+        assert_eq!(all(None, "9"), [None, None, None, None, no, None]);
+        assert_eq!(all(None, "5"), [yes, yes, yes, None, no, None]);
     }
     #[test]
     fn permissions_follow_discords_order() {
