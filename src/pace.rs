@@ -23,14 +23,18 @@ fn wait(code: u16, body: &Value) -> Duration {
 }
 
 impl Pace {
-    /// Makes a request for this account when it's its turn. `None`: it didn't go out, or nothing came back. If it was too early twice, that's the answer.
-    pub async fn send<F: Future<Output = Option<(u16, Value)>>>(&self, who: &str, make: impl Fn() -> F) -> Option<(u16, Value)> {
-        let first = self.once(who, &make).await?;
-        if first.0 != 429 {
-            return Some(first);
+    /// Makes a request for this account when it's its turn. `None`: it didn't go out, or nothing came back. If it was too early `tries` times, that's the answer.
+    pub async fn send<F: Future<Output = Option<(u16, Value)>>>(&self, who: &str, tries: usize, make: impl Fn() -> F) -> Option<(u16, Value)> {
+        let mut last = self.once(who, &make).await?;
+        for _ in 1..tries {
+            if last.0 != 429 {
+                break;
+            }
+            eprintln!("Discord asked cutecord to slow down");
+            let Some(next) = self.once(who, &make).await else { break };
+            last = next
         }
-        eprintln!("Discord asked cutecord to slow down");
-        self.once(who, make).await.or(Some(first))
+        Some(last)
     }
     /// One turn in the same queue, without retrying a write.
     pub async fn once<F: Future<Output = Option<(u16, Value)>>>(&self, who: &str, make: impl FnOnce() -> F) -> Option<(u16, Value)> {
@@ -80,23 +84,26 @@ mod tests {
     #[tokio::test]
     async fn one_at_a_time_and_never_quickly() {
         let (s, p, t) = (Server::new(|_| (200, json!({}))), Pace::default(), Instant::now());
-        let all = futures_util::future::join_all((0..4).map(|_| p.send("a", || s.ask()))).await;
+        let all = futures_util::future::join_all((0..4).map(|_| p.send("a", 2, || s.ask()))).await;
         assert!(all.iter().all(|r| r.as_ref().is_some_and(|r| r.0 == 200)) && s.seen.get() == 4);
         assert!(t.elapsed() >= GAP * 3);
         // Nobody is logged in.
-        assert!(p.send("", || s.ask()).await.is_none() && s.seen.get() == 4);
+        assert!(p.send("", 2, || s.ask()).await.is_none() && s.seen.get() == 4);
     }
     #[tokio::test]
     async fn too_fast_is_tried_once_more_and_later() {
         let (s, p, t) =
             (Server::new(|n| if n == 0 { (429, json!({ "retry_after": 0.6 })) } else { (200, json!({ "id": "1" })) }), Pace::default(), Instant::now());
-        assert_eq!(p.send("a", || s.ask()).await.unwrap().1["id"], "1");
+        assert_eq!(p.send("a", 2, || s.ask()).await.unwrap().1["id"], "1");
         assert!(t.elapsed() >= Duration::from_millis(600) && s.seen.get() == 2);
+        // For what isn't lost that easily.
+        let (s, p) = (Server::new(|n| if n < 4 { (429, json!({ "retry_after": 0.01 })) } else { (204, json!(null)) }), Pace::default());
+        assert_eq!((p.send("a", 5, || s.ask()).await.unwrap().0, s.seen.get()), (204, 5));
         // Too long to wait for, also for those after it.
         let (s, p) = (Server::new(|_| (429, json!({ "retry_after": 60 }))), Pace::default());
-        assert_eq!(p.send("a", || s.ask()).await.unwrap().0, 429);
+        assert_eq!(p.send("a", 2, || s.ask()).await.unwrap().0, 429);
         for _ in 0..3 {
-            assert!(p.send("a", || s.ask()).await.is_none())
+            assert!(p.send("a", 2, || s.ask()).await.is_none())
         }
         assert_eq!(s.seen.get(), 1);
     }

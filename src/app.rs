@@ -23,7 +23,7 @@ use std::{
     collections::{HashMap, HashSet},
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
         Arc, Mutex, MutexGuard, RwLock,
     },
     time::{Duration, Instant},
@@ -35,12 +35,15 @@ pub struct App {
     st: Mutex<State>,
     pub http: reqwest::Client,
     pace: Pace,
+    /// MessageClickActions: like Vencord's, what it deletes doesn't wait for what other plugins ask. And what's being deleted.
+    deletes: Pace,
+    deleting: Mutex<HashSet<String>>,
     /// The connection to the running Discord.
     link: RwLock<Option<Arc<Link>>>,
     /// The running Discord process, 0 when there is none.
     pub pid: AtomicU32,
     /// Set when the user asks for a restart on the settings page.
-    pub restart: AtomicBool,
+    pub restart: crate::win::Signal,
     pub updater: crate::update::Updater,
     /// The Discord folder.
     pub root: RwLock<std::path::PathBuf>,
@@ -68,6 +71,8 @@ pub struct App {
     pub authors: Mutex<HashMap<&'static str, Option<crate::authors::Person>>>,
     /// Where the memory shared with clicks.rs' and rawbar.rs' code is (0: not there).
     pub clicks: AtomicUsize,
+    /// Where it is for input.rs. 0: Discord's loop doesn't tell clicks.
+    pub input: AtomicUsize,
     /// The same for wholefile.rs.
     pub whole: AtomicUsize,
     pub raw_button: AtomicUsize,
@@ -179,6 +184,8 @@ impl App {
     pub fn new(settings: Settings) -> Result<Shared> {
         Ok(Arc::new(Self {
             pace: Default::default(),
+            deletes: Default::default(),
+            deleting: Default::default(),
             link: Default::default(),
             counting: Default::default(),
             asked: Default::default(),
@@ -220,6 +227,7 @@ impl App {
             copied: Default::default(),
             faces: Default::default(),
             clicks: Default::default(),
+            input: Default::default(),
             whole: Default::default(),
             raw_button: Default::default(),
             clicked: Default::default(),
@@ -417,6 +425,14 @@ impl App {
         let st = self.st();
         st.messages.get(id).and_then(|m| m.msg["author"].s("id")) == Some(&st.me)
     }
+    /// Whether it's a message that Discord was told since it's open.
+    pub fn knows(&self, id: &str) -> bool {
+        self.st().messages.contains_key(id)
+    }
+    pub fn was_edited(&self, id: &str) -> bool {
+        let st = self.st();
+        st.edits.contains_key(id) || st.messages.get(id).is_some_and(|m| m.msg.s("edited_timestamp").is_some())
+    }
     /// Whether Discord has a Reply button for a message, or an Edit button for one of yours: its own rules, read out of the client.
     pub fn can_answer(&self, ch: &str, id: &str) -> bool {
         let st = self.st();
@@ -466,14 +482,16 @@ impl App {
             .is_some_and(|r| ok(r.0))
     }
 
-    /// MessageClickActions: only messages you may delete, exactly like Discord's own button.
-    pub fn delete_message(self: &Arc<Self>, ch: &str, id: &str) {
+    /// MessageClickActions: only messages you may delete, exactly like Discord's own button. `edit`: Discord has an Edit button
+    /// for it, so it's yours. Whether it may be deleted.
+    pub fn delete_message(self: &Arc<Self>, ch: &str, id: &str, edit: bool) -> bool {
         {
             let mut st = self.st();
             let g = st.channel_guild.get(ch).cloned();
             if let Some(e) = self.dismiss(ch, id, &mut st) {
                 drop(st);
-                return self.emit_all(e);
+                self.emit_all(e);
+                return true;
             }
             // Also what an app of yours said when you used it.
             let mine = st.messages.get(id).is_some_and(|m| {
@@ -483,16 +501,24 @@ impl App {
                 .as_ref()
                 .and_then(|g| Some((g, st.guilds.get(g)?)))
                 .is_some_and(|(id, g)| g.channels.get(ch).is_some_and(|c| g.permissions(id, &st.me, c) & 1 << 13 != 0));
-            if !mine && !manage {
-                return;
+            if !mine && !manage && !edit {
+                return false;
             }
         }
-        let (app, path) = (self.clone(), format!("/channels/{ch}/messages/{id}"));
+        // Clicked again before it was gone.
+        if !self.deleting.lock().unwrap().insert(id.into()) {
+            return true;
+        }
+        let (app, path, id) = (self.clone(), format!("/channels/{ch}/messages/{id}"), id.to_string());
         self.rt.spawn(async move {
-            if !app.ask_with("DELETE", &path, "").await.is_some_and(|r| ok(r.0)) {
-                eprintln!("deleting a message failed")
+            match app.ask_in(&app.deletes, 5, "DELETE", &path, "").await {
+                // 404: it's gone already.
+                Some((c, _)) if ok(c) || c == 404 => {}
+                r => eprintln!("deleting a message failed: {}", r.map_or("no answer".into(), |r| r.0.to_string())),
             }
+            app.deleting.lock().unwrap().remove(&id);
         });
+        true
     }
 
     /// RoleColorEverywhere: mentions have the colours of this server.
@@ -997,16 +1023,18 @@ impl App {
     }
     /// The client makes the request like its own, with its account and its connection, one at a time.
     async fn ask_with(&self, method: &str, path: &str, body: &str) -> Option<(u16, Value)> {
+        self.ask_in(&self.pace, 2, method, path, body).await
+    }
+    async fn ask_in(&self, pace: &Pace, tries: usize, method: &str, path: &str, body: &str) -> Option<(u16, Value)> {
         let who = self.st().me.clone();
         // By the time it's its turn it may be another account.
-        self.pace
-            .send(&who, || async {
-                if self.st().me != who {
-                    return None;
-                }
-                self.fetch(method, path, body, None).await
-            })
-            .await
+        pace.send(&who, tries, || async {
+            if self.st().me != who {
+                return None;
+            }
+            self.fetch(method, path, body, None).await
+        })
+        .await
     }
     async fn fetch(&self, method: &str, path: &str, body: &str, account: Option<u64>) -> Option<(u16, Value)> {
         #[cfg(test)]
@@ -2188,8 +2216,12 @@ mod tests {
         assert_eq!(of(2000), [0, 19, 20, 23, 26, 41, 45, 47]);
         assert_eq!(["3000", "3001"].map(|i| app.can_answer("9", i)), [false, true]);
         for i in ["1", "2", "7", "8"] {
-            app.delete_message("9", i)
+            app.delete_message("9", i, false);
         }
+        // Once is enough.
+        assert!(app.delete_message("9", "7", false));
+        // One that isn't known, and has no Edit button.
+        assert!(!app.delete_message("9", "5000", false));
         // Requests keep a distance.
         for _ in 0..40 {
             tokio::time::sleep(Duration::from_millis(50)).await;

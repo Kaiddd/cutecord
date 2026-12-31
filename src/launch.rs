@@ -200,6 +200,13 @@ impl Proc {
             (WaitForSingleObject(self.h, 0) == 0 && GetExitCodeProcess(self.h, &mut c) != 0).then_some(c)
         }
     }
+    /// Waits until it ended (`Some`), or `s` was set or that time is over.
+    pub fn wait(&self, s: &crate::win::Signal, ms: u32) -> Option<u32> {
+        unsafe {
+            windows_sys::Win32::System::Threading::WaitForMultipleObjects(2, [self.h, s.handle()].as_ptr(), 0, ms);
+        }
+        self.ended()
+    }
     pub fn kill(&self) {
         unsafe {
             TerminateProcess(self.h, 0);

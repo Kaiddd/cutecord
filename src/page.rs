@@ -805,7 +805,7 @@ impl Page {
             Act::Restart => {
                 self.was = None;
                 self.hide();
-                self.app.restart.store(true, Ordering::Relaxed)
+                self.app.restart.set()
             }
             Act::Details(p) | Act::Required(p) => {
                 (self.open, self.find, self.attempt) = Default::default();

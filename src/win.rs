@@ -83,6 +83,63 @@ pub fn cursor() -> (i32, i32, bool) {
     (p.x, p.y, unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(8) } < 0)
 }
 
+/// Something that one thread waits for and another says.
+pub struct Signal(usize);
+impl Default for Signal {
+    fn default() -> Self {
+        // It stays set until it's asked for.
+        Self(unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) } as usize)
+    }
+}
+impl Signal {
+    pub fn handle(&self) -> HANDLE {
+        self.0 as _
+    }
+    pub fn set(&self) {
+        unsafe {
+            SetEvent(self.handle());
+        }
+    }
+    /// Whether it was set. Then it isn't any more.
+    pub fn take(&self) -> bool {
+        unsafe { WaitForSingleObject(self.handle(), 0) == 0 && ResetEvent(self.handle()) != 0 }
+    }
+}
+impl Drop for Signal {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.handle());
+        }
+    }
+}
+
+/// Calls `f` now, and whenever something changes right in a folder.
+pub fn follow(folder: &Path, mut f: impl FnMut() -> bool) {
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let name = wide(&folder.to_string_lossy());
+    loop {
+        // Asked for before looking, so nothing is missed.
+        let h =
+            unsafe { FindFirstChangeNotificationW(name.as_ptr(), 0, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE) };
+        let there = h != INVALID_HANDLE_VALUE;
+        loop {
+            if !f() {
+                if there {
+                    unsafe { FindCloseChangeNotification(h) };
+                }
+                return;
+            }
+            if !there || unsafe { WaitForSingleObject(h, INFINITE) != 0 || FindNextChangeNotification(h) == 0 } {
+                break;
+            }
+        }
+        if there {
+            unsafe { FindCloseChangeNotification(h) };
+        }
+        // There's no such folder yet, as before Discord's first start, or it went away.
+        std::thread::sleep(std::time::Duration::from_secs(2))
+    }
+}
 /// Messages go to the terminal cutecord was started from, or to cutecord.log without one.
 pub fn attach_console() {
     use std::os::windows::io::IntoRawHandle;
@@ -199,4 +256,30 @@ fn clients(root: &Path) -> Vec<u32> {
 /// Running native clients (`<root>\phoenix-*\Discord.exe`) of this install.
 pub fn processes_under(root: &Path) -> Vec<u32> {
     processes().into_iter().filter(|p| p.2.eq_ignore_ascii_case("Discord.exe") && image(p.0).is_some_and(|e| is_client(root, &e))).map(|p| p.0).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn waiting_ends_when_something_happens() {
+        let s = Signal::default();
+        assert!(!s.take());
+        s.set();
+        assert!(s.take() && !s.take());
+        let d = std::env::temp_dir().join(format!("cutecord-follow-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (dir, file) = (d.clone(), d.join("a"));
+        let t = std::thread::spawn(move || {
+            follow(&dir, || tx.send(std::fs::read_to_string(&file).unwrap_or_default()).is_ok() && !file.with_extension("end").exists())
+        });
+        let within = std::time::Duration::from_secs(10);
+        assert_eq!(rx.recv_timeout(within).unwrap(), "");
+        std::fs::write(d.join("a"), "new").unwrap();
+        while rx.recv_timeout(within).expect("the change wasn't seen") != "new" {}
+        std::fs::write(d.join("a.end"), "").unwrap();
+        t.join().unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

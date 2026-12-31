@@ -1,10 +1,13 @@
 //! What cutecord does with Discord's window: the settings page, context menus and MessageClickActions.
 //!
-//! Clicks come from Windows' accessibility events for Discord's window (no input hook, nothing global),
-//! and Discord's own accessibility tree says what was clicked. Its ids don't depend on the language.
+//! Clicks come from Windows' accessibility events for Discord's window (no global input hook), those for MessageClickActions
+//! right from where Discord reads them (input.rs), and Discord's own accessibility tree says what was clicked. Its ids don't
+//! depend on the language.
 use crate::{
     app::App,
-    cave, chatbar, clicks, copyfile, launch, page,
+    cave, chatbar, clicks, copyfile,
+    input::{self, close, Pair, Press},
+    launch, page,
     pop::{self, Show},
     rawbar::{self, Main},
     tools::{self, Node, Role, Target},
@@ -13,7 +16,7 @@ use crate::{
 use std::{
     cell::RefCell,
     sync::{
-        atomic::Ordering,
+        atomic::{AtomicBool, Ordering},
         mpsc::{channel, Receiver, RecvTimeoutError, Sender},
         Arc,
     },
@@ -36,34 +39,45 @@ const SHOW_LAST: u32 = SHOW + crate::sidebar::ENTRIES.len() as u32 - 1;
 /// `down`: a button was pressed, not let go.
 struct Click {
     at: POINT,
-    when: Instant,
-    backspace: bool,
-    modifier: bool,
     right: bool,
     down: bool,
     /// Discord opens the menu of this message.
     menu: Option<u64>,
+    /// Not a click: the keys that open Discord's settings.
+    keys: bool,
 }
 
-thread_local! { static CLICKS: RefCell<Option<(Sender<Click>, isize)>> = const { RefCell::new(None) }; }
+/// Who's told about clicks: `watch` and `act`.
+struct Ears {
+    watch: Sender<Click>,
+    /// Also whether something of Discord's was open on top.
+    act: Sender<(Press, bool)>,
+    covered: Arc<AtomicBool>,
+    window: isize,
+    /// Discord's own loop tells the presses.
+    told: bool,
+}
+impl Ears {
+    fn press(&self, p: Press) {
+        let _ = self.act.send((p, self.covered.load(Ordering::Relaxed)));
+    }
+}
+thread_local! { static CLICKS: RefCell<Option<Ears>> = const { RefCell::new(None) }; }
 
-extern "system" fn on_event(_: HWINEVENTHOOK, e: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
+extern "system" fn on_event(_: HWINEVENTHOOK, e: u32, h: HWND, obj: i32, _: i32, _: u32, time: u32) {
     if e == EVENT_SYSTEM_CAPTUREEND || e == EVENT_SYSTEM_CAPTURESTART {
         let at = crate::win::cursor();
         CLICKS.with(|c| {
-            if let Some((tx, _)) = &*c.borrow() {
-                let _ = tx.send(Click {
-                    at: POINT { x: at.0, y: at.1 },
-                    when: Instant::now(),
-                    backspace: at.2,
-                    modifier: unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 || GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 },
-                    right: unsafe { GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 },
-                    down: e == EVENT_SYSTEM_CAPTURESTART,
-                    menu: None,
-                });
+            if let Some(c) = &*c.borrow() {
+                let held = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) < 0 };
+                let (right, down) = (held(VK_RBUTTON), e == EVENT_SYSTEM_CAPTURESTART);
+                if !c.told && !right {
+                    c.press(Press { at: (at.0, at.1), time, down, backspace: at.2, modifier: held(VK_SHIFT) || held(VK_CONTROL) })
+                }
+                let _ = c.watch.send(Click { at: POINT { x: at.0, y: at.1 }, right, down, menu: None, keys: false });
             }
         });
-    } else if obj == OBJID_WINDOW.0 && CLICKS.with(|c| c.borrow().as_ref().is_some_and(|c| c.1 == h.0 as isize)) {
+    } else if obj == OBJID_WINDOW.0 && CLICKS.with(|c| c.borrow().as_ref().is_some_and(|c| c.window == h.0 as isize)) {
         page::with(|p| p.follow());
         pop::follow();
     }
@@ -137,15 +151,27 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
     if let at @ 1.. = app.chat_bar.load(Ordering::Relaxed) {
         launch::poke(pid, at, &unsafe { GetCurrentThreadId() }.to_le_bytes())
     }
-    let (tx, rx) = channel();
-    CLICKS.with(|c| *c.borrow_mut() = Some((tx, hwnd.0 as isize)));
-    let (h, ui, a) = (hwnd.0 as isize, unsafe { GetCurrentThreadId() }, app.clone());
-    // Accessibility calls wait for Discord, so they never happen on the thread that owns the page.
-    let worker = std::thread::spawn(move || {
-        if let Err(e) = watch(&a, HWND(h as _), ui, rx) {
-            eprintln!("accessibility: {e}")
-        }
-    });
+    let input = app.input.load(Ordering::Relaxed);
+    if input != 0 {
+        launch::poke(pid, input, &unsafe { GetCurrentThreadId() }.to_le_bytes())
+    }
+    let ((tx, rx), (press, presses), covered) = (channel(), channel(), Arc::new(AtomicBool::new(false)));
+    CLICKS.with(|c| *c.borrow_mut() = Some(Ears { watch: tx, act: press, covered: covered.clone(), window: hwnd.0 as isize, told: input != 0 }));
+    let (h, ui, a, b) = (hwnd.0 as isize, unsafe { GetCurrentThreadId() }, app.clone(), app.clone());
+    // Accessibility calls wait for Discord, so they never happen on the thread that owns the page. What a click does doesn't
+    // wait for what `watch` is reading either.
+    let workers = [
+        std::thread::spawn(move || {
+            if let Err(e) = watch(&a, HWND(h as _), ui, rx, &covered) {
+                eprintln!("accessibility: {e}")
+            }
+        }),
+        std::thread::spawn(move || {
+            if let Err(e) = act(&b, HWND(h as _), presses) {
+                eprintln!("MessageClickActions: {e}")
+            }
+        }),
+    ];
     unsafe {
         let hooks = [(EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTUREEND), (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE)]
             .map(|(a, b)| SetWinEventHook(a, b, None, Some(on_event), pid, 0, WINEVENT_OUTOFCONTEXT));
@@ -178,10 +204,19 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                     crate::translate::pressed(app, m.wParam.0 == 1 || GetAsyncKeyState(VK_SHIFT.0 as i32) < 0)
                 }
                 clicks::MENU if m.hwnd.is_invalid() => CLICKS.with(|c| {
-                    if let Some((tx, _)) = &*c.borrow() {
+                    if let Some(c) = &*c.borrow() {
                         let (x, y, _) = crate::win::cursor();
-                        let (at, menu) = (POINT { x, y }, Some(m.wParam.0 as u64));
-                        let _ = tx.send(Click { at, when: Instant::now(), backspace: false, modifier: false, right: true, down: true, menu });
+                        let _ = c.watch.send(Click { at: POINT { x, y }, right: true, down: true, menu: Some(m.wParam.0 as u64), keys: false });
+                    }
+                }),
+                input::PRESS if m.hwnd.is_invalid() => CLICKS.with(|c| {
+                    if let Some(c) = &*c.borrow() {
+                        match input::told(m.wParam.0, m.lParam.0 as usize) {
+                            Some(p) => c.press(p),
+                            None => {
+                                let _ = c.watch.send(Click { at: POINT::default(), right: false, down: false, menu: None, keys: true });
+                            }
+                        }
                     }
                 }),
                 clicks::RAW if m.hwnd.is_invalid() => rawbar::pressed(app, m.wParam.0 as u64, m.lParam.0 == 1),
@@ -203,7 +238,9 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
     CLICKS.with(|c| *c.borrow_mut() = None);
     page::destroy();
     pop::close_all();
-    let _ = worker.join();
+    for w in workers {
+        let _ = w.join();
+    }
     Ok(())
 }
 
@@ -361,80 +398,187 @@ impl Tree {
                 .map(|r| (tab, r))
         }
     }
-    /// The message under a point, unless the click was on something of its own (a button, link, image or text field).
-    fn message(&self, at: POINT) -> Option<(IUIAutomationElement, String, String)> {
+    /// What's under a point. `edited`: whether to look for that too.
+    fn under(&self, app: &App, at: (i32, i32), edited: bool) -> Option<Under> {
+        const OWN: [UIA_CONTROLTYPE_ID; 6] = [
+            UIA_ButtonControlTypeId,
+            UIA_HyperlinkControlTypeId,
+            UIA_ImageControlTypeId,
+            UIA_EditControlTypeId,
+            UIA_SliderControlTypeId,
+            UIA_MenuItemControlTypeId,
+        ];
         unsafe {
-            let walk = self.uia.ControlViewWalker().ok()?;
-            let mut e = self.uia.ElementFromPoint(at).ok()?;
-            for _ in 0..12 {
-                let id = e.CurrentAutomationId().ok()?.to_string();
-                if let Some((c, m)) = id.strip_prefix("chat-messages-").and_then(|x| x.rsplit_once('-')) {
-                    return Some((e, c.into(), m.into()));
-                }
-                let t = e.CurrentControlType().ok()?;
-                if [
-                    UIA_ButtonControlTypeId,
-                    UIA_HyperlinkControlTypeId,
-                    UIA_ImageControlTypeId,
-                    UIA_EditControlTypeId,
-                    UIA_SliderControlTypeId,
-                    UIA_MenuItemControlTypeId,
-                ]
-                .contains(&t)
-                {
-                    return None;
-                }
-                e = walk.GetParentElement(&e).ok()?;
+            // Asked for together, so each step up is one question.
+            let c = self.uia.CreateCacheRequest().ok()?;
+            for p in [UIA_ControlTypePropertyId, UIA_AutomationIdPropertyId] {
+                c.AddProperty(p).ok()?
             }
-            None
-        }
-    }
-    /// The message whose "(edited)" is at a point.
-    fn edited(&self, at: POINT) -> Option<String> {
-        let mark = |id: &str| id.strip_prefix("message-edited-").or(id.strip_prefix("edited-")).filter(|i| i.parse::<u64>().is_ok()).map(str::to_string);
-        unsafe {
             let walk = self.uia.ControlViewWalker().ok()?;
-            let mut e = self.uia.ElementFromPoint(at).ok()?;
+            let mut e = self.uia.ElementFromPointBuildCache(POINT { x: at.0, y: at.1 }, &c).ok()?;
+            let (mut mark, mut own) = (None, false);
             for _ in 0..12 {
-                let id = e.CurrentAutomationId().ok()?.to_string();
-                if let Some(m) = mark(&id) {
-                    return Some(m);
+                let id = e.CachedAutomationId().ok()?.to_string();
+                if let Some((ch, m)) = id.strip_prefix("chat-messages-").and_then(|x| x.rsplit_once('-')) {
+                    // Not every element is found by where it is.
+                    if edited && mark.is_none() && app.was_edited(m) {
+                        let on = |e: IUIAutomationElement| {
+                            e.CurrentBoundingRectangle().is_ok_and(|r| at.0 >= r.left && at.0 < r.right && at.1 >= r.top && at.1 < r.bottom)
+                        };
+                        if ["message-edited-", "edited-"].iter().filter_map(|p| self.by_id(&format!("{p}{m}"))).any(on) {
+                            mark = Some(m.to_string())
+                        }
+                    }
+                    let (ch, m) = (ch.into(), m.into());
+                    return Some(Under { message: (!own).then_some((e, ch, m)), edited: mark });
                 }
-                // Not every element is found by where it is.
-                if let Some((_, m)) = id.strip_prefix("chat-messages-").and_then(|x| x.rsplit_once('-')) {
-                    let on = |e: IUIAutomationElement| {
-                        e.CurrentBoundingRectangle().is_ok_and(|r| at.x >= r.left && at.x < r.right && at.y >= r.top && at.y < r.bottom)
-                    };
-                    return ["message-edited-", "edited-"].iter().filter_map(|p| self.by_id(&format!("{p}{m}"))).any(on).then(|| m.to_string());
+                if edited && mark.is_none() {
+                    mark = edited_mark(&id)
                 }
-                e = walk.GetParentElement(&e).ok()?;
+                own |= OWN.contains(&e.CachedControlType().ok()?);
+                match walk.GetParentElementBuildCache(&e, &c) {
+                    Ok(up) => e = up,
+                    Err(_) => break,
+                }
             }
-            None
+            Some(Under { message: None, edited: mark })
         }
     }
     /// Presses Edit (on your own message) or Reply (on others'), which has that many buttons after it.
     fn press_main_action(&self, msg: &IUIAutomationElement, after: usize) -> Option<()> {
         unsafe {
-            let (groups, buttons) = (self.of(UIA_GroupControlTypeId)?, self.of(UIA_ButtonControlTypeId)?);
-            let scope = self.uia.ControlViewWalker().ok()?.GetParentElement(msg).ok()?;
-            for from in [msg, &scope] {
-                let g = from.FindAll(TreeScope_Descendants, &groups).ok()?;
+            let groups = self.of(UIA_GroupControlTypeId)?;
+            // Every group with what's right in it, in one question.
+            let c = self.uia.CreateCacheRequest().ok()?;
+            c.SetTreeScope(TreeScope(TreeScope_Element.0 | TreeScope_Children.0)).ok()?;
+            for p in [UIA_ControlTypePropertyId, UIA_IsExpandCollapsePatternAvailablePropertyId] {
+                c.AddProperty(p).ok()?
+            }
+            let scope = self.uia.ControlViewWalker().ok()?.GetParentElement(msg);
+            for from in [Some(msg), scope.as_ref().ok()].into_iter().flatten() {
+                let Ok(g) = from.FindAllBuildCache(TreeScope_Descendants, &groups, &c) else { continue };
                 for i in (0..g.Length().ok()?).rev() {
-                    let b = g.GetElement(i).ok()?.FindAll(TreeScope_Children, &buttons).ok()?;
-                    let n = b.Length().ok()?;
-                    if n < after as i32 + 1 {
+                    let Ok(inside) = g.GetElement(i).and_then(|g| g.GetCachedChildren()) else { continue };
+                    let b: Vec<_> = (0..inside.Length().unwrap_or(0))
+                        .filter_map(|i| inside.GetElement(i).ok())
+                        .filter(|e| e.CachedControlType().is_ok_and(|t| t == UIA_ButtonControlTypeId))
+                        .collect();
+                    // The menu button is the last.
+                    let menu = |e: &IUIAutomationElement| {
+                        e.GetCachedPropertyValue(UIA_IsExpandCollapsePatternAvailablePropertyId).is_ok_and(|v| bool::try_from(&v).unwrap_or(false))
+                    };
+                    if b.len() <= after || !b.last().is_some_and(menu) {
                         continue;
                     }
-                    let last = b.GetElement(n - 1).ok()?.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
-                    if last.is_err() {
-                        continue;
-                    }
-                    return b.GetElement(n - 1 - after as i32).ok()?.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok()?.Invoke().ok();
+                    return b[b.len() - 1 - after].GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok()?.Invoke().ok();
                 }
             }
             None
         }
     }
+}
+
+/// What was clicked. `message`: its element, channel and id, unless the click was on something of its own (a button, link,
+/// image or text field). `edited`: the message whose "(edited)" it was.
+struct Under {
+    message: Option<(IUIAutomationElement, String, String)>,
+    edited: Option<String>,
+}
+fn edited_mark(id: &str) -> Option<String> {
+    id.strip_prefix("message-edited-").or(id.strip_prefix("edited-")).filter(|i| i.parse::<u64>().is_ok()).map(str::to_string)
+}
+
+/// MessageClickActions, and MessageLogger's "(edited)".
+fn act(app: &Arc<App>, hwnd: HWND, rx: Receiver<(Press, bool)>) -> Result<()> {
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let tree = || uia.ElementFromHandle(hwnd).ok().map(|root| Tree { hwnd, uia: uia.clone(), root });
+        let (mut pair, mut pressed) = (Pair::default(), None);
+        for (p, covered) in rx {
+            let s = app.s();
+            let (log, on) = (s.plugins.message_logger, s.plugins.message_click_actions);
+            if covered || !log && !on {
+                pair.forget();
+                pressed = None;
+                continue;
+            }
+            let near = 5 * GetDpiForWindow(hwnd).max(96) as i32 / 96;
+            if p.down {
+                // What's there now: by the time the button is let go it may have moved.
+                let double = pair.second(p, GetDoubleClickTime(), near);
+                pressed = if log || double || p.backspace { tree().and_then(|t| Some((p, double, t.under(app, p.at, log)?, t))) } else { None };
+                continue;
+            }
+            let Some((down, double, under, t)) = pressed.take() else { continue };
+            if !close(down.at, p.at, near) {
+                pair.forget();
+                continue;
+            }
+            // As in Vencord, a click on "(edited)" shows what a message said before.
+            if let (Some(id), false) = (under.edited, down.backspace) {
+                tools::start(app, tools::Do::History, Target::Message { channel: String::new(), id });
+                pair.forget();
+                continue;
+            }
+            let (true, Some((e, ch, id))) = (on, under.message) else { continue };
+            if down.backspace {
+                pair.forget();
+                if s.click_to_delete && !app.delete_message(&ch, &id, false) && !app.knows(&id) && bar(app, &id).is_some_and(|b| b.0 == Main::Edit) {
+                    app.delete_message(&ch, &id, true);
+                }
+            } else if double && (down.modifier || !s.click_needs_modifier) && app.can_answer(&ch, &id) {
+                answer(app, &t, &e, &id, &s)
+            }
+        }
+    }
+    Ok(())
+}
+/// The bar comes with the mouse, a moment after it.
+const BAR: Duration = Duration::from_millis(600);
+/// The main button in the bar over a message, once that's there.
+fn bar(app: &App, id: &str) -> Option<(Main, usize)> {
+    let end = Instant::now() + BAR;
+    while app.raw_button.load(Ordering::Relaxed) != 0 {
+        let b = rawbar::main_button(app, id);
+        if b.is_some() || Instant::now() > end {
+            return b;
+        }
+        std::thread::sleep(Duration::from_millis(15))
+    }
+    None
+}
+/// Presses Edit or Reply.
+fn answer(app: &App, t: &Tree, e: &IUIAutomationElement, id: &str, s: &crate::settings::Settings) {
+    let (known, mine) = (app.knows(id), app.is_mine(id));
+    // Vencord's reply doesn't look at Shift when it's what a double click needs.
+    let plain = |m| {
+        if s.click_needs_modifier {
+            app.reply.lock().unwrap_or_else(|e| e.into_inner()).plain(m)
+        }
+    };
+    let end = Instant::now() + BAR;
+    while Instant::now() < end {
+        // Usually there's Forward (or a button for threads) and the menu after it. What has no such button has nothing to press.
+        let b = if app.raw_button.load(Ordering::Relaxed) == 0 { Some((if mine { Main::Edit } else { Main::Reply }, 2)) } else { bar(app, id) };
+        let Some((main, after)) = b else { return };
+        let on = match main {
+            Main::Edit => s.click_to_edit,
+            Main::Reply => s.click_to_reply,
+            Main::None => false,
+        };
+        // Vencord never replies to your own.
+        if !on || known && (main == Main::Edit) != mine {
+            return;
+        }
+        plain(id.parse().unwrap_or(0));
+        if t.press_main_action(e, after).is_some() {
+            return;
+        }
+        plain(0);
+        std::thread::sleep(Duration::from_millis(15))
+    }
+    eprintln!("MessageClickActions: no button to press")
 }
 
 /// Whether something starts under a channel's header, which ends 80 below the window's top, and is large enough for a chat.
@@ -839,7 +983,7 @@ impl Locked {
     }
 }
 
-fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()> {
+fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>, covered: &AtomicBool) -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
@@ -847,7 +991,8 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
         let tree = || uia.ElementFromHandle(hwnd).ok().map(|root| Tree { hwnd, uia: uia.clone(), root });
         let sandbox = std::env::var_os("CUTECORD_SANDBOX").is_some();
         let (mut shown, mut until) = (None::<(usize, RECT)>, Instant::now());
-        let (mut last, mut down, mut context) = (None::<Click>, POINT::default(), false);
+        // The last left press.
+        let mut last = None::<(Instant, POINT)>;
         let mut menus = Menus::default();
         // Discord's settings are open, on whichever page, and when to look at them next.
         let (mut settings, mut next) = (false, Instant::now());
@@ -867,6 +1012,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                     Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 }
             }
+            covered.store(shown.is_some() || menus.shown.is_some() || menus.soon(), Ordering::Relaxed);
             let busy = shown.is_some() || menus.shown.is_some() || Instant::now() < until;
             let front = sandbox || GetForegroundWindow() == hwnd;
             let mut checked = false;
@@ -880,7 +1026,6 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
             match held.take().map_or_else(|| rx.recv_timeout(wait), Ok) {
                 Ok(Click { menu: Some(id), at, .. }) => {
                     until = Instant::now() + Duration::from_millis(900);
-                    context = true;
                     if menus.knows(at, id) {
                         continue;
                     }
@@ -890,9 +1035,13 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                     menus.open(app, at, id);
                     continue;
                 }
+                Ok(Click { keys: true, .. }) => until = Instant::now() + Duration::from_millis(900),
                 Ok(c) if c.down => {
                     until = Instant::now() + Duration::from_millis(900);
-                    (down, context) = (c.at, c.right || menus.shown.is_some());
+                    let again = !c.right
+                        && last
+                            .is_some_and(|(t, p)| t.elapsed() < Duration::from_millis(GetDoubleClickTime() as u64) && close((p.x, p.y), (c.at.x, c.at.y), 5));
+                    last = (!c.right).then(|| (Instant::now(), c.at));
                     let was = menus.sent;
                     if menus.press(c.at, c.right) {
                         if was {
@@ -904,6 +1053,10 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                             if held.as_ref().is_some_and(|h| h.menu.is_some()) {
                                 continue;
                             }
+                        }
+                        // Nor for the second press in the same place, which MessageClickActions wants Discord to be quick for.
+                        if again && !was {
+                            continue;
                         }
                         if let Some(nodes) = tree().and_then(|t| t.nodes()) {
                             // Sometimes the first tree after the press is already the menu.
@@ -925,61 +1078,12 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 Ok(c) => {
                     until = Instant::now() + Duration::from_millis(900);
                     let Some(t) = tree() else { continue };
-                    // Give the context menu priority over edited marks, double clicks and settings.
+                    // Give the context menu priority over settings.
                     menus.check(app, &t, true);
-                    if context || c.right || menus.shown.is_some() {
-                        last = None;
+                    if c.right || menus.shown.is_some() {
                         continue;
                     }
                     checked = true;
-                    // As in Vencord, a click on "(edited)" shows what a message said before. With a menu open there's nothing but that in the tree.
-                    if app.s().plugins.message_logger
-                        && shown.is_none()
-                        && menus.shown.is_none()
-                        && !c.backspace
-                        && (c.at.x - down.x).abs() < 5
-                        && (c.at.y - down.y).abs() < 5
-                    {
-                        if let Some(id) = t.edited(c.at) {
-                            tools::start(app, tools::Do::History, tools::Target::Message { channel: String::new(), id });
-                            last = None;
-                            continue;
-                        }
-                    }
-                    if app.s().plugins.message_click_actions && shown.is_none() && menus.shown.is_none() {
-                        let double = last.as_ref().is_some_and(|l| {
-                            c.when - l.when < Duration::from_millis(GetDoubleClickTime() as u64) && (c.at.x - l.at.x).abs() < 5 && (c.at.y - l.at.y).abs() < 5
-                        });
-                        if double || c.backspace {
-                            if let Some((e, ch, id)) = t.message(c.at) {
-                                let s = app.s();
-                                if c.backspace {
-                                    if s.click_to_delete {
-                                        app.delete_message(&ch, &id)
-                                    }
-                                } else if (c.modifier || !s.click_needs_modifier)
-                                    && app.can_answer(&ch, &id)
-                                    && if app.is_mine(&id) { s.click_to_edit } else { s.click_to_reply }
-                                {
-                                    // Usually there's Forward (or a button for threads) and the menu after it. What has no such button has nothing to press.
-                                    let (main, after) = rawbar::main_button(app, &id).unwrap_or((if app.is_mine(&id) { Main::Edit } else { Main::Reply }, 2));
-                                    if (main == Main::Edit) != app.is_mine(&id) || main == Main::None {
-                                        last = None;
-                                        continue;
-                                    }
-                                    // Vencord's reply doesn't look at Shift when it's what a double click needs.
-                                    let plain = |m| app.reply.lock().unwrap_or_else(|e| e.into_inner()).plain(m);
-                                    if s.click_needs_modifier {
-                                        plain(id.parse().unwrap_or(0))
-                                    }
-                                    if t.press_main_action(&e, after).is_none() && s.click_needs_modifier {
-                                        plain(0)
-                                    }
-                                }
-                            }
-                        }
-                        last = (!double).then_some(c);
-                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     // Discord's menu replaces everything else in the tree, so what's under the mouse is noted when it comes to rest.
@@ -1001,8 +1105,8 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>) -> Result<()>
                 if menus.shown.is_none() {
                     app.check_tooltip()
                 }
-                // Ctrl+, opens the settings too.
-                if GetAsyncKeyState(VK_OEM_COMMA.0 as i32) < 0 && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 {
+                // Ctrl+, opens the settings too. Discord's loop says so, if it's asked.
+                if app.input.load(Ordering::Relaxed) == 0 && GetAsyncKeyState(VK_OEM_COMMA.0 as i32) < 0 && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 {
                     until = Instant::now() + Duration::from_millis(900)
                 }
             }
@@ -1149,6 +1253,13 @@ mod tests {
             assert!(got.starts_with(&[WM_KEYDOWN, WM_CHAR]), "{got:?}");
             DestroyWindow(h).unwrap();
         }
+    }
+    #[test]
+    fn the_edited_mark_has_its_message() {
+        assert_eq!(
+            ["message-edited-7", "edited-8", "edited-x", "chat-messages-5-7", ""].map(edited_mark),
+            [Some("7".into()), Some("8".into()), None, None, None]
+        );
     }
     #[test]
     fn a_header_says_which_channel_is_open() {

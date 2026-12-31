@@ -18,6 +18,7 @@ mod folded;
 mod gif;
 mod gradient;
 mod grey;
+mod input;
 #[allow(dead_code)]
 mod inside;
 mod install;
@@ -375,6 +376,7 @@ struct Found {
     fakes: Option<sidebar::Extension>,
     clicks: Option<sidebar::Extension>,
     raw: Option<sidebar::Extension>,
+    input: Option<sidebar::Extension>,
     chat: Option<sidebar::Extension>,
     /// Makes a Nitro that's only pretended count for nothing in streams.
     stream: Vec<scan::Patch>,
@@ -417,7 +419,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
         },
     );
     let new = |find: Find| if safe::allowed() { find } else { |_: &scan::Pe| bail!(safe::WHY) };
-    let hooks: [(bool, &str, Find); 21] = [
+    let hooks: [(bool, &str, Find); 22] = [
         (s.plugins.favorite_emoji_first, "FavoriteEmojiFirst", favorites::find),
         (s.plugins.voice_download, "VoiceDownload", voice::find),
         // Not seen working for long yet: off after a crash.
@@ -456,6 +458,11 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
         (s.plugins.fix_images_quality, "FixImagesQuality", new(sized::find)),
         (s.plugins.fake_nitro, "FakeNitro", new(fakes::find)),
         (s.plugins.translate || s.plugins.silent_message_toggle, "SilentMessageToggle, Translate (chat bar)", new(chatbar::find)),
+        (
+            s.plugins.message_click_actions || s.plugins.message_logger,
+            if s.plugins.message_click_actions { "MessageClickActions" } else { "MessageLogger" },
+            new(input::find),
+        ),
     ];
     let (first, got, media) = std::thread::scope(|sc| {
         let got = sc.spawn(|| together(&pe, &hooks.map(|h| h.0.then_some(h.2))));
@@ -475,7 +482,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
             })
         })
         .collect();
-    let [favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, embeds, colors, author, clicks, mut copy, whole, mut raw, reply, since, sized, fakes, chat] =
+    let [favorites, voice, reacted, logged, kept, dimmed, shown, folded, grey, embeds, colors, author, clicks, mut copy, whole, mut raw, reply, since, sized, fakes, chat, input] =
         std::array::from_fn(|i| got[i].take());
     if clicks.is_none() {
         (copy, raw) = (None, None)
@@ -515,6 +522,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
         clicks,
         raw,
         chat,
+        input,
         stream,
         media,
     };
@@ -552,15 +560,15 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
     let (a, prefs) = (Arc::clone(&app), root.join("phoenix").join("device_prefs.json"));
     std::thread::spawn(move || {
         let mut last = None;
-        loop {
+        win::follow(prefs.parent().unwrap_or(&prefs), || {
             let now = std::fs::metadata(&prefs).and_then(|m| m.modified()).ok();
             if now != last {
                 last = now;
                 let (on, s) = (author::streaming(&prefs), a.s());
                 a.author.lock().unwrap().streamer(on, &s)
             }
-            std::thread::sleep(Duration::from_secs(1));
-        }
+            true
+        })
     });
     *app.root.write().unwrap() = root.clone();
 
@@ -615,6 +623,7 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             *app.copied.lock().unwrap() = copyfile::Copied::new(hook(f.copy.take(), copyfile::ROOM)?.unwrap_or(0));
             let clicks = hook(f.clicks.take(), clicks::ROOM)?.unwrap_or(0);
             app.clicks.store(clicks, Ordering::Relaxed);
+            app.input.store(hook(f.input.take(), input::ROOM)?.unwrap_or(0), Ordering::Relaxed);
             app.whole.store(hook(f.whole.take(), wholefile::ROOM)?.unwrap_or(0), Ordering::Relaxed);
             app.raw_button.store(if clicks == 0 { 0 } else { hook(f.raw.take(), rawbar::ROOM)?.unwrap_or(0) }, Ordering::Relaxed);
             let mut marks = logged::Marks::new(hook(f.logged.take(), logged::ROOM)?.unwrap_or(0), p.pid);
@@ -721,24 +730,21 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             std::thread::spawn(move || l.serve(&a, &a.rt));
         }
         ui::start(app.clone(), p.pid);
-        let (mut again, mut looked) = (false, std::time::Instant::now());
+        let mut again = false;
         let code = loop {
-            if let Some(c) = p.ended() {
+            // Ends right away when Discord does, or when it should start again.
+            if let Some(c) = p.wait(&app.restart, 5000) {
                 break c;
             }
             if servers::lock(&app.servers).due() {
                 servers::Servers::save(&app.servers, &settings::dir())
             }
-            if looked.elapsed() > Duration::from_secs(5) {
-                looked = std::time::Instant::now();
-                app.keep_icons()
-            }
-            if app.restart.swap(false, Ordering::Relaxed) {
+            app.keep_icons();
+            if app.restart.take() {
                 p.kill();
                 again = true;
                 break 0;
             }
-            std::thread::sleep(Duration::from_millis(200));
         };
         app.pid.store(0, Ordering::Relaxed);
         app.connect(None);
@@ -858,6 +864,7 @@ fn main() {
                 ("FixImagesQuality", sized::find),
                 ("FakeNitro", fakes::find),
                 ("SilentMessageToggle, Translate (chat bar)", chatbar::find),
+                ("MessageClickActions", input::find),
             ];
             for ((name, _), r) in hooks.iter().zip(together(&pe, &hooks.map(|h| Some(h.1)))) {
                 if let Some(r) = r {
@@ -967,6 +974,7 @@ mod tests {
             ("sized", sized::find),
             ("fakes", fakes::find),
             ("chatbar", chatbar::find),
+            ("input", input::find),
         ] {
             let mut x = find(&pe).unwrap();
             // To try one with Discord's own functions in an emulator: its bytes for `to`, with the shared memory a megabyte later.

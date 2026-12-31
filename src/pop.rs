@@ -1801,7 +1801,7 @@ impl Pop {
                         Press::Reset => After::Write(self.target.clone()?, None),
                         Press::Restart if confirmation != Some(Act::Press(n)) => After::Handled,
                         Press::Restart => {
-                            self.app.restart.store(true, Ordering::Relaxed);
+                            self.app.restart.set();
                             After::Close
                         }
                         Press::Close => After::Close,
