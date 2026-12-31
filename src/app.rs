@@ -1930,7 +1930,8 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                         })
                     }
                     if let Some(l) = here("roles") {
-                        x.roles.retain(|i, _| l.contains(&**i))
+                        x.roles.retain(|i, _| l.contains(&**i));
+                        x.my_roles.retain(|i| l.contains(&**i))
                     }
                 }
             }
@@ -1963,7 +1964,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             "GUILD_ROLE_DELETE" => {
                 if let Some(g) = &gid {
                     if let (Some(x), Some(id)) = (st.guilds.get_mut(g), d.s("role_id")) {
-                        x.roles.remove(id);
+                        x.drop_role(id);
                     }
                     st.recolor.insert((g.clone(), String::new()));
                     after = channels::refresh(g, s, st)
@@ -3224,6 +3225,7 @@ mod tests {
         assert_eq!((&r[0]["d"]["data_mode"], r[0]["d"]["channels"].as_array().unwrap().len(), app.st().guilds["50"].channels.len()), (&json!("full"), 2, 2));
         // One the client has a newer version of stays as it came, and it's told what the plugins do with its hidden channels.
         login(json!({ "50": 9 }));
+        app.st().guilds.get_mut("50").unwrap().knows_me = true;
         let secret = json!({ "id": "53", "name": "c", "type": 0, "permission_overwrites": [{ "id": "50", "type": 0, "allow": "0", "deny": "1024" }] });
         let part = json!({ "id": "50", "version": 10, "data_mode": "partial", "threads": [], "partial_updates": { "channels": [secret] } });
         let r = dispatch(&app, &s, json!({ "op": 0, "t": "GUILD_CREATE", "d": part }));

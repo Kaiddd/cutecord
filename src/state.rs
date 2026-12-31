@@ -135,7 +135,13 @@ impl Guild {
     }
     /// Whether everything `permissions` goes by is there.
     pub fn known(&self, guild_id: &str, me: &str) -> bool {
-        self.owner_id == me || self.roles.contains_key(guild_id) && (self.knows_me || !self.my_roles.is_empty())
+        self.owner_id == me
+            || self.roles.contains_key(guild_id) && (self.knows_me || !self.my_roles.is_empty()) && self.my_roles.iter().all(|r| self.roles.contains_key(r))
+    }
+    /// A role that's gone. Nobody has it any more.
+    pub fn drop_role(&mut self, id: &str) {
+        self.roles.remove(id);
+        self.my_roles.retain(|r| r != id)
     }
     pub fn permissions(&self, guild_id: &str, me: &str, ch: &Value) -> u64 {
         if self.owner_id == me {

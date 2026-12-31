@@ -18,6 +18,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const FORMAT: u64 = 3;
 /// Copies of an account that isn't used any more are removed after this.
 const DAYS: u64 = 90;
+/// Discord's cache isn't emptied for copies that are out of date more often than this, in seconds.
+const AGAIN: u64 = 86400;
 /// This can be many megabytes.
 const EVERY: Duration = Duration::from_secs(600);
 const LISTS: [(&str, &str); 4] =
@@ -47,6 +49,8 @@ pub struct Servers {
     last: HashMap<String, (Option<String>, Option<String>)>,
     /// The versions Discord named in its login.
     said: HashMap<String, u64>,
+    /// When Discord's cache was emptied for this account.
+    emptied: u64,
     dirty: bool,
     saved: Option<Instant>,
 }
@@ -486,7 +490,7 @@ impl Servers {
             return;
         }
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out = json!({ "format": FORMAT, "when": now(), "last": self.last }).to_string();
+        let mut out = json!({ "format": FORMAT, "when": now(), "emptied": self.emptied, "last": self.last }).to_string();
         for (id, k) in self.all.iter() {
             out += &format!("\n{}\n{}", json!({ "id": id, "version": k.version, "parts": k.parts, "size": k.base.len() }), k.base)
         }
@@ -507,7 +511,7 @@ impl Servers {
         if h["format"] != FORMAT {
             return None;
         }
-        let mut s = Self { last: serde_json::from_value(h["last"].clone()).ok()?, ..Default::default() };
+        let mut s = Self { last: serde_json::from_value(h["last"].clone()).ok()?, emptied: h["emptied"].as_u64().unwrap_or(0), ..Default::default() };
         while let (Some(a), Some(b)) = (l.next(), l.next()) {
             let a: Value = serde_json::from_str(a).ok()?;
             if a["size"] != b.len() {
@@ -561,11 +565,30 @@ fn caches(store: &Path) -> Vec<(String, PathBuf)> {
         .filter(|(n, p)| n.bytes().all(|b| b.is_ascii_digit()) && p.is_dir())
         .collect()
 }
-/// Before Discord starts: empties the cache of every account that cutecord has no copies for. Once for each account, ever.
+/// Whether some copies aren't what Discord has. When it logged in without cutecord that's so for all of them, and what changed then
+/// is never sent again: a channel that can be seen since would stay hidden.
+fn behind(dir: &Path, me: &str) -> bool {
+    Servers::load(dir, me).is_some_and(|s| s.all.values().any(|k| k.version == 0) && now().saturating_sub(s.emptied) > AGAIN)
+}
+/// Before Discord starts: empties the cache of every account that cutecord has no copies for, or only old ones, so that Discord sends whole servers.
 pub fn fresh(store: &Path, dir: &Path) {
-    for (me, cache) in caches(store).into_iter().filter(|c| !kept(dir, &c.0)) {
+    for (me, cache) in caches(store) {
+        let new = Servers { me: me.clone(), emptied: now(), ..Default::default() };
+        if kept(dir, &me) {
+            if behind(dir, &me) {
+                // The old copies are better than none if this doesn't work.
+                match empty(&cache) {
+                    Ok(()) => {
+                        eprintln!("Discord was open without cutecord, so its cache starts anew");
+                        new.write(dir)
+                    }
+                    Err(e) => eprintln!("Discord's cache stays as it is: {e}"),
+                }
+            }
+            continue;
+        }
         // First the note that it was done. Without one it isn't.
-        (Servers { me: me.clone(), ..Default::default() }).write(dir);
+        new.write(dir);
         if !kept(dir, &me) {
             continue;
         }
@@ -821,6 +844,51 @@ mod tests {
         fill();
         fresh(&store, &dir);
         assert!(cache.exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn copies_that_are_behind_are_made_anew() {
+        let d = std::env::temp_dir().join(format!("cutecord-behind-{}", std::process::id()));
+        let (store, dir, me) = (d.join("store"), d.join("dir"), "175928847299117063");
+        let cache = store.join(me).join("cache.sqlite");
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let start = |old: bool| {
+            std::fs::write(&cache, "x").unwrap();
+            if old {
+                let mut s = Servers::load(&dir, me).unwrap();
+                (s.me, s.emptied) = (me.into(), s.emptied - AGAIN - 1);
+                s.write(&dir);
+            }
+            fresh(&store, &dir);
+            !cache.exists()
+        };
+        // One session: Discord names a version, and gets the server whole or only what changed.
+        let session = |v: Value, mut g: Value| {
+            let mut s = Servers::default();
+            login(&mut s, v, Some(&dir));
+            s.arrived(&mut g);
+            s.fold();
+            s.write(&dir);
+            s.copy(&s.all["3"]).unwrap().0
+        };
+        assert!(start(false));
+        session(json!({}), full());
+        // Good copies stay, however old.
+        assert!(!start(true));
+        // Discord was open without cutecord and has a newer version. What changed until then isn't in the copy.
+        let hears = json!({ "id": "3", "version": 160, "data_mode": "partial", "threads": [] });
+        session(json!({ "3": 150 }), hears);
+        assert_eq!(Servers::load(&dir, me).unwrap().all["3"].version, 0);
+        assert!(start(false));
+        // Then everything comes whole, and it's good again.
+        let mut g = full();
+        g["channels"][1]["name"] = json!("seen now");
+        assert_eq!(session(json!({}), g)["channels"][1]["name"], "seen now");
+        assert!(!start(true));
+        // Not again and again.
+        session(json!({ "3": 150 }), json!({ "id": "3", "version": 160, "data_mode": "partial", "threads": [] }));
+        Servers { me: me.into(), emptied: now(), ..Servers::load(&dir, me).unwrap() }.write(&dir);
+        assert!(!start(false) && start(true));
         std::fs::remove_dir_all(d).unwrap();
     }
     #[test]

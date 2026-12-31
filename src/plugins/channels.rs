@@ -106,8 +106,9 @@ fn closed(channel: &str, st: &State) -> bool {
 fn obfuscated(ch: &Value) -> bool {
     ch["flags"].as_u64().unwrap_or(0) & OBFUSCATED != 0
 }
+/// No where that isn't known: a channel that can be seen must never be closed.
 fn is_hidden(ch: &Value, guild_id: &str, g: &Guild, me: &str) -> bool {
-    obfuscated(ch) || g.permissions(guild_id, me, ch) & VIEW_CHANNEL == 0
+    obfuscated(ch) || g.known(guild_id, me) && g.permissions(guild_id, me, ch) & VIEW_CHANNEL == 0
 }
 
 /// Events for the categories of channels that came into the list or left it: they may have to come or go too.
@@ -671,7 +672,7 @@ mod tests {
     }
     fn setup() -> (Settings, State, Value) {
         let mut st = State { me: "5".into(), ..Default::default() };
-        let g = json!({ "id": "175928847299117063", "member_count": 12345, "properties": { "name": "S", "owner_id": "9", "icon": "a_x" },
+        let g = json!({ "id": "175928847299117063", "member_count": 12345, "properties": { "name": "S", "owner_id": "9", "icon": "a_x" }, "members": [{ "user_id": "5", "roles": [] }],
             "roles": [{ "id": "175928847299117063", "permissions": "1024" }, { "id": "2", "permissions": "0" }],
             "channels": [{ "id": "175928847299117100", "type": 0, "name": "open", "permission_overwrites": [] },
                 { "id": "175928847299117200", "type": 0, "name": "staff", "topic": "t", "last_message_id": "175928847299117300", "permission_overwrites": [{ "id": "175928847299117063", "type": 0, "allow": "0", "deny": "1024" }, { "id": "2", "type": 0, "allow": "1024", "deny": "0" }] },
@@ -867,6 +868,34 @@ mod tests {
         assert!(e.len() == 2 && e.iter().all(|e| sees(&e["d"], &st)) && e[1]["d"]["id"] == cat, "{e:?}");
         s.plugins.show_hidden_channels = false;
         assert!(recheck_hidden(&s, &mut st).iter().all(|e| !sees(&e["d"], &st)));
+    }
+    /// An old copy of a server may not have a role this account got since, or nothing says which roles it has.
+    #[test]
+    fn a_channel_is_not_hidden_on_a_guess() {
+        let (s, mut st, g) = setup();
+        let c = &g["channels"][1];
+        let hidden = |st: &mut State| {
+            let same = view(c, G, &s, st) == *c;
+            assert_eq!(same, !st.hidden.contains("175928847299117200"));
+            !same
+        };
+        assert!(hidden(&mut st));
+        let set = |st: &mut State, roles: &[&str], known: bool| {
+            let x = st.guilds.get_mut(G).unwrap();
+            (x.my_roles, x.knows_me) = (roles.iter().map(|r| r.to_string()).collect(), known)
+        };
+        set(&mut st, &["77"], true);
+        assert!(!hidden(&mut st));
+        // That role is deleted: it's known again.
+        st.guilds.get_mut(G).unwrap().drop_role("77");
+        assert!(hidden(&mut st));
+        set(&mut st, &[], false);
+        assert!(!hidden(&mut st));
+        // What Discord withholds is hidden in any case.
+        let mut c = c.clone();
+        c["flags"] = OBFUSCATED.into();
+        view(&c, G, &s, &mut st);
+        assert!(st.hidden.contains("175928847299117200"));
     }
     #[test]
     fn gaining_a_role_reveals_the_channel() {
