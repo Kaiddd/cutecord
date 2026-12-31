@@ -455,7 +455,7 @@ fn found(exe: &Path, s: &settings::Settings, sandbox: bool) -> Result<Found> {
         (s.plugins.sort_friend_requests && s.request_dates, "SortFriendRequests", new(since::find)),
         (s.plugins.fix_images_quality, "FixImagesQuality", new(sized::find)),
         (s.plugins.fake_nitro, "FakeNitro", new(fakes::find)),
-        (s.plugins.translate, "Translate (chat bar)", new(chatbar::find)),
+        (s.plugins.translate || s.plugins.silent_message_toggle, "SilentMessageToggle, Translate (chat bar)", new(chatbar::find)),
     ];
     let (first, got, media) = std::thread::scope(|sc| {
         let got = sc.spawn(|| together(&pe, &hooks.map(|h| h.0.then_some(h.2))));
@@ -688,7 +688,8 @@ fn run(root: PathBuf, mut args: Vec<OsString>) -> Result<()> {
             app.first_icons(&s);
             app.raw_button(&s, p.pid);
             app.chat_bar.store(hook(f.chat.take(), chatbar::ROOM)?.unwrap_or(0), Ordering::Relaxed);
-            chatbar::tell(p.pid, app.chat_bar.load(Ordering::Relaxed), &s);
+            app.st().silent_message = false;
+            chatbar::tell(p.pid, app.chat_bar.load(Ordering::Relaxed), &s, false);
             *app.cards.lock().unwrap() =
                 launch::Live::new(f.cave.as_ref().filter(|_| app.icons.lock().unwrap().is_some()).map(|c| c.cards()).unwrap_or_default(), false);
             Ok(f)
@@ -856,7 +857,7 @@ fn main() {
                 ("SortFriendRequests", since::find),
                 ("FixImagesQuality", sized::find),
                 ("FakeNitro", fakes::find),
-                ("Translate (chat bar)", chatbar::find),
+                ("SilentMessageToggle, Translate (chat bar)", chatbar::find),
             ];
             for ((name, _), r) in hooks.iter().zip(together(&pe, &hooks.map(|h| Some(h.1)))) {
                 if let Some(r) = r {

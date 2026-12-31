@@ -545,13 +545,14 @@ impl App {
             return self.note_home();
         }
         let id = id.to_string();
-        let known = {
-            let st = self.st();
-            st.dms.contains(&id) || st.channel_guild.get(&id).and_then(|g| st.guilds.get(g)).is_some_and(|g| g.channels.contains_key(&id))
-        };
+        let known = Self::is_channel(&self.st(), &id);
         if known {
             self.note_open(&id)
         }
+    }
+    /// Whether it's a channel or conversation, and no thread.
+    fn is_channel(st: &State, id: &str) -> bool {
+        st.dms.contains(id) || st.channel_guild.get(id).and_then(|g| st.guilds.get(g)).is_some_and(|g| g.channels.contains_key(id))
     }
     /// KeepCurrentChannel: there's no channel to go back to from the list of friends.
     fn note_home(&self) {
@@ -560,6 +561,7 @@ impl App {
             return;
         }
         (st.dm, st.favorite) = (false, false);
+        self.left_chat(&mut st);
         self.on_screen(None, &mut st);
         drop(st);
         if self.s().plugins.keep_current_channel {
@@ -575,6 +577,9 @@ impl App {
         let mut st = self.st();
         if st.open.as_deref() == Some(ch) && st.favorite == favorite {
             return;
+        }
+        if st.open.as_deref().is_some_and(|old| old != ch) {
+            self.left_chat(&mut st);
         }
         (st.open, st.favorite) = (Some(ch.into()), favorite);
         st.dm = st.dms.contains(ch);
@@ -906,9 +911,58 @@ impl App {
             crate::room::tell(self.pid.load(Ordering::Relaxed), r.0, crate::pop::room(n))
         }
     }
-    /// Whether Translate's button is next to the text field, and whether it's green.
+    fn tell_chat_bar(&self, s: &Settings, silent: bool) {
+        crate::chatbar::tell(self.pid.load(Ordering::Relaxed), self.chat_bar.load(Ordering::Relaxed), s, silent)
+    }
     pub fn style_chat_bar(&self) {
-        crate::chatbar::tell(self.pid.load(Ordering::Relaxed), self.chat_bar.load(Ordering::Relaxed), &self.s())
+        let mut st = self.st();
+        let s = self.s();
+        if !s.plugins.silent_message_toggle || !s.silent_message_button {
+            st.silent_message = false;
+        }
+        self.tell_chat_bar(&s, st.silent_message)
+    }
+    fn left_chat(&self, st: &mut State) {
+        if st.silent_message {
+            let s = self.s();
+            if !s.silent_message_persist {
+                st.silent_message = false;
+                self.tell_chat_bar(&s, false)
+            }
+        }
+    }
+    pub fn toggle_silent_message(&self) {
+        self.check_open();
+        let mut st = self.st();
+        let s = self.s();
+        if s.plugins.silent_message_toggle && s.silent_message_button {
+            st.silent_message = !st.silent_message;
+            self.tell_chat_bar(&s, st.silent_message)
+        }
+    }
+    /// Sends a new message without a notification if the button says so. `seen`: whether it's known for sure which channel is open.
+    fn silence(&self, b: &mut Value, ch: &str, seen: bool, s: &Settings) {
+        let mut st = self.st();
+        let nonce = b.get("nonce").filter(|n| !n.is_null()).map(Value::to_string);
+        if nonce.as_ref().is_some_and(|n| st.silenced.contains(n)) {
+            outgoing::silent(b);
+            return;
+        }
+        // Another channel's isn't from the text field on screen, but a thread's is.
+        let elsewhere = seen && st.open.as_deref() != Some(ch) && Self::is_channel(&st, ch);
+        if !st.silent_message || elsewhere && !s.silent_message_persist || !outgoing::written(b) || !outgoing::silent(b) {
+            return;
+        }
+        if let Some(n) = nonce {
+            if st.silenced.len() >= 50 {
+                st.silenced.remove(0);
+            }
+            st.silenced.push(n)
+        }
+        if s.silent_message_auto_disable {
+            st.silent_message = false;
+            self.tell_chat_bar(s, false)
+        }
     }
     /// Turns an option on or off from a window over Discord.
     pub fn switch(&self, id: &str, on: bool) {
@@ -1274,6 +1328,10 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
                     return refused(say);
                 }
             }
+            // Consume the toggle once, before a translation or upload can yield to another send.
+            if s.plugins.silent_message_toggle && s.silent_message_button && method == "POST" && segs.len() == 3 {
+                app.silence(&mut b, ch, app.header().is_some(), &s)
+            }
             if s.plugins.translate && s.auto_translate && method == "POST" && segs.len() == 3 {
                 if let Some(text) = b.s("content").filter(|t| !t.trim().is_empty()) {
                     if let Some(t) = crate::translate::sent(app, text).await {
@@ -1584,6 +1642,10 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> 
     };
     st.forums_by = channels::forum_defaults(s);
     st.me = d["user"].s("id").unwrap_or("").into();
+    if old.silent_message {
+        st.silent_message = old.me == st.me && !st.me.is_empty() && s.plugins.silent_message_toggle && s.silent_message_button;
+        app.tell_chat_bar(s, st.silent_message);
+    }
     if old.me != st.me {
         for id in st.translations.keys() {
             st.texts.show(id, None, "");
@@ -2510,6 +2572,93 @@ mod tests {
         assert!(app.clicked_voice(3, double).is_none());
         assert!(app.clicked_voice(3, double) == Some("You cannot join the user's Voice Channel") && joining().is_none());
     }
+    #[tokio::test]
+    async fn silent_messages_only_change_a_new_send_once() {
+        use link::Side;
+        let app = App::new(Settings::default()).unwrap();
+        let ask = |m, p: &str, b| app.clone().request(req(m, p, b));
+        let msg = json!({"content":"test","flags":4,"nonce":"1"});
+        let send = || ask("POST", "/channels/9/messages", msg.clone());
+        app.note_open("9");
+        app.toggle_silent_message();
+        assert!(matches!(send().await, Reply::Pass(_)));
+        app.settings.write().unwrap().plugins.silent_message_toggle = true;
+        let s = app.s();
+        assert!(s.silent_message_auto_disable && !s.silent_message_persist && s.silent_message_button);
+        app.toggle_silent_message();
+        for (m, p) in [("PATCH", "/channels/9/messages/1"), ("POST", "/channels/9/typing"), ("POST", "/channels/9/attachments")] {
+            assert!(matches!(ask(m, p, msg.clone()).await, Reply::Pass(_)));
+        }
+        // None of these are from the text field.
+        for b in [json!({"message_reference":{"type":1,"message_id":"3"}}), json!({"poll":{"answers":[]}}), json!({"flags":8192})] {
+            assert!(matches!(ask("POST", "/channels/9/messages", b).await, Reply::Pass(_)));
+        }
+        let (a, b) = tokio::join!(send(), ask("POST", "/channels/9/messages", json!({"content":"test","flags":4,"nonce":"2"})));
+        let changed = match (a, b) {
+            (Reply::Change(b, true), Reply::Pass(_)) | (Reply::Pass(_), Reply::Change(b, true)) => b,
+            _ => panic!("expected one silent send"),
+        };
+        let changed: Value = serde_json::from_slice(&changed).unwrap();
+        assert_eq!(changed["flags"], 4100);
+        // Sent again after a failure it's still silent, and the button stays off or on.
+        for on in [false, true] {
+            assert_eq!(app.st().silent_message, on);
+            let r = ask("POST", "/channels/9/messages", json!({"content":"test","flags":4,"nonce":changed["nonce"]})).await;
+            let Reply::Change(b, true) = r else { panic!() };
+            assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), changed);
+            app.toggle_silent_message();
+        }
+        assert!(!app.st().silent_message);
+        // With another channel open, only a thread's text field can be on screen.
+        app.st().dms.insert("8".into());
+        for (ch, seen, silent) in [("8", true, false), ("8", false, true), ("7", true, true)] {
+            app.st().silent_message = true;
+            let mut b = json!({"content":"a"});
+            app.silence(&mut b, ch, seen, &s);
+            assert_eq!((b["flags"] == 4096, app.st().silent_message), (silent, !silent), "{ch}");
+        }
+        app.st().silent_message = false;
+        app.toggle_silent_message();
+        assert!(matches!(ask("POST", "/channels/9/messages", json!({"content":"a","flags":4096})).await, Reply::Pass(_)));
+        assert!(!app.st().silent_message);
+        assert!(app.told.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn silent_toggle_follows_the_channel_and_the_button() {
+        use link::Side;
+        let mut s = Settings::default();
+        s.plugins.silent_message_toggle = true;
+        let app = App::new(s).unwrap();
+        app.note_open("8");
+        app.toggle_silent_message();
+        app.note_open("8");
+        assert!(app.st().silent_message);
+        app.note_open("9");
+        assert!(!app.st().silent_message);
+        app.toggle_silent_message();
+        app.note_home();
+        assert!(!app.st().silent_message);
+        {
+            let mut s = app.settings.write().unwrap();
+            s.silent_message_persist = true;
+            s.silent_message_auto_disable = false;
+        }
+        app.note_open("8");
+        app.toggle_silent_message();
+        app.note_open("9");
+        for _ in 0..2 {
+            let r = app.clone().request(req("POST", "/channels/9/messages", json!({"attachments":[{"id":"1"}]}))).await;
+            let Reply::Change(b, true) = r else { panic!() };
+            assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), json!({"attachments":[{"id":"1"}],"flags":4096}));
+        }
+        assert!(app.st().silent_message);
+        app.settings.write().unwrap().silent_message_button = false;
+        app.style_chat_bar();
+        app.toggle_silent_message();
+        assert!(!app.st().silent_message);
+    }
+
     #[tokio::test]
     async fn only_new_messages_with_text_are_translated() {
         use link::Side;

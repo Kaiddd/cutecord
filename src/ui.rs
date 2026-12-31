@@ -172,8 +172,11 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                 wholefile::CLICK if m.hwnd.is_invalid() => wholefile::pressed(app, m.wParam.0),
                 clicks::CLEAR if m.hwnd.is_invalid() => rawbar::clear(app, m.wParam.0 as u64),
                 clicks::TRANSLATE if m.hwnd.is_invalid() && matches!(m.lParam.0, 0 | 1) => rawbar::translate(app, m.wParam.0 as u64, m.lParam.0 == 1),
+                chatbar::CLICK if m.hwnd.is_invalid() && m.wParam.0 == chatbar::SILENT_CLICK => app.toggle_silent_message(),
                 // The right button does what Shift does.
-                chatbar::CLICK if m.hwnd.is_invalid() => crate::translate::pressed(app, m.wParam.0 == 1 || GetAsyncKeyState(VK_SHIFT.0 as i32) < 0),
+                chatbar::CLICK if m.hwnd.is_invalid() && m.wParam.0 <= 1 => {
+                    crate::translate::pressed(app, m.wParam.0 == 1 || GetAsyncKeyState(VK_SHIFT.0 as i32) < 0)
+                }
                 clicks::MENU if m.hwnd.is_invalid() => CLICKS.with(|c| {
                     if let Some((tx, _)) = &*c.borrow() {
                         let (x, y, _) = crate::win::cursor();
