@@ -54,7 +54,10 @@ pub enum Svg {
     Download,
     ImageVisible,
     ImageInvisible,
+    Dismiss,
 }
+/// The cross on a notification.
+const DISMISS_PATH: &str = "M18.4 4L12 10.4L5.6 4L4 5.6L10.4 12L4 18.4L5.6 20L12 13.6L18.4 20L20 18.4L13.6 12L20 5.6L18.4 4Z";
 const COG_PATH: &str = "M10.56 1.1c-.46.05-.7.53-.64.98.18 1.16-.19 2.2-.98 2.53-.8.33-1.79-.15-2.49-1.1-.27-.36-.78-.52-1.14-.24-.77.59-1.45 1.27-2.04 2.04-.28.36-.12.87.24 1.14.96.7 1.43 1.7 1.1 2.49-.33.8-1.37 1.16-2.53.98-.45-.07-.93.18-.99.64a11.1 11.1 0 0 0 0 2.88c.06.46.54.7.99.64 1.16-.18 2.2.19 2.53.98.33.8-.14 1.79-1.1 2.49-.36.27-.52.78-.24 1.14.59.77 1.27 1.45 2.04 2.04.36.28.87.12 1.14-.24.7-.95 1.7-1.43 2.49-1.1.8.33 1.16 1.37.98 2.53-.07.45.18.93.64.99a11.1 11.1 0 0 0 2.88 0c.46-.06.7-.54.64-.99-.18-1.16.19-2.2.98-2.53.8-.33 1.79.14 2.49 1.1.27.36.78.52 1.14.24.77-.59 1.45-1.27 2.04-2.04.28-.36.12-.87-.24-1.14-.96-.7-1.43-1.7-1.1-2.49.33-.8 1.37-1.16 2.53-.98.45.07.93-.18.99-.64a11.1 11.1 0 0 0 0-2.88c-.06-.46-.54-.7-.99-.64-1.16.18-2.2-.19-2.53-.98-.33-.8.14-1.79 1.1-2.49.36-.27.52-.78.24-1.14a11.07 11.07 0 0 0-2.04-2.04c-.36-.28-.87-.12-1.14.24-.7.96-1.7 1.43-2.49 1.1-.8-.33-1.16-1.37-.98-2.53.07-.45-.18-.93-.64-.99a11.1 11.1 0 0 0-2.88 0ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z";
 const NEXT_PATH: &str = "M9.3 5.3a1 1 0 0 0 0 1.4l5.29 5.3-5.3 5.3a1 1 0 1 0 1.42 1.4l6-6a1 1 0 0 0 0-1.4l-6-6a1 1 0 0 0-1.42 0Z";
 const RAW_PATH: &str = "M12.9297 3.25007C12.7343 3.05261 12.4154 3.05226 12.2196 3.24928L11.5746 3.89824C11.3811 4.09297 11.3808 4.40733 11.5739 4.60245L16.5685 9.64824C16.7614 9.84309 16.7614 10.1569 16.5685 10.3517L11.5739 15.3975C11.3808 15.5927 11.3811 15.907 11.5746 16.1017L12.2196 16.7507C12.4154 16.9477 12.7343 16.9474 12.9297 16.7499L19.2604 10.3517C19.4532 10.1568 19.4532 9.84314 19.2604 9.64832L12.9297 3.25007Z M8.42616 4.60245C8.6193 4.40733 8.61898 4.09297 8.42545 3.89824L7.78047 3.24928C7.58466 3.05226 7.26578 3.05261 7.07041 3.25007L0.739669 9.64832C0.5469 9.84314 0.546901 10.1568 0.739669 10.3517L7.07041 16.7499C7.26578 16.9474 7.58465 16.9477 7.78047 16.7507L8.42545 16.1017C8.61898 15.907 8.6193 15.5927 8.42616 15.3975L3.43155 10.3517C3.23869 10.1569 3.23869 9.84309 3.43155 9.64824L8.42616 4.60245Z";
@@ -96,6 +99,7 @@ impl Svg {
             Svg::Download => DOWNLOAD_PATH,
             Svg::ImageVisible => IMAGE_VISIBLE,
             Svg::ImageInvisible => IMAGE_INVISIBLE,
+            Svg::Dismiss => DISMISS_PATH,
         }
     }
 }
@@ -108,6 +112,9 @@ pub enum Act {
     OpenFile,
     OpenFolder,
     CheckUpdates,
+    /// Takes a notification out of the log, and all of them.
+    Unlog(u64),
+    ClearLog,
     Source,
     Export,
     Import,
@@ -182,6 +189,8 @@ pub enum Shape {
     Raised,
     Warning,
     Chip,
+    /// The button on a bar at the top.
+    Outline,
     Line,
     Switch(bool),
     Check(bool),
@@ -989,6 +998,17 @@ impl Draw {
                             put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush(ink, 0.85)?)
                         }
                     }
+                    Shape::Outline => {
+                        let r = round(x + 0.5, y + 0.5, i.w - 1., i.h - 1., 4.);
+                        if on {
+                            rt.FillRoundedRectangle(&r, &brush(ink, 1.)?)
+                        }
+                        rt.DrawRoundedRectangle(&r, &brush(ink, 1.)?, 1., None);
+                        if let Some(t) = &i.layout {
+                            let (tw, th) = size(t);
+                            put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &if on { brush(self.bg, 1.)? } else { brush(ink, 1.)? })
+                        }
+                    }
                     Shape::New => {
                         rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush([0.929, 0.259, 0.271], 1.)?);
                         if let Some(t) = &i.layout {
@@ -998,10 +1018,10 @@ impl Draw {
                     }
                     Shape::Danger | Shape::Idle => {
                         let c = if i.shape == Shape::Danger { [0.824, 0.176, 0.224] } else { [0.792, 0.588, 0.329] };
-                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush(c.map(|c| if on { c * 0.85 } else { c }), 1.)?);
+                        rt.FillRoundedRectangle(&round(x, y, i.w, i.h, 8.), &brush(c.map(|c| if on { c * 0.85 } else { c }), if i.dim { 0.5 } else { 1. })?);
                         if let Some(t) = &i.layout {
                             let (tw, th) = size(t);
-                            put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush([1.; 3], 1.)?)
+                            put(t, x + (i.w - tw) / 2., y + (i.h - th) / 2., &brush([1.; 3], fade)?)
                         }
                     }
                     Shape::Pill(g) => {

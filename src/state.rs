@@ -424,6 +424,21 @@ impl State {
             e.push(id.into())
         }
     }
+    /// A direct message or a group.
+    pub fn note_private(&mut self, c: &Value) {
+        let Some(id) = c.s("id") else { return };
+        match c["type"].as_u64() {
+            Some(1) => {
+                let who = c.list("recipient_ids").iter().find_map(Value::as_str).or(c.list("recipients").iter().find_map(|u| u.s("id")));
+                self.with.extend(who.map(|w| (id.into(), w.into())))
+            }
+            Some(3) => {
+                self.groups.insert(id.into(), c.clone());
+            }
+            _ => return,
+        }
+        self.dms.insert(id.into());
+    }
     pub fn note_relation(&mut self, r: &Value) {
         let Some(id) = r.s("id").or(r.s("user_id")) else { return };
         let e = self.relations.entry(id.into()).or_default();

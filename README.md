@@ -31,7 +31,7 @@ target\release\cutecord.exe install
 
 ## Plugins
 
-AnonymiseFileNames, CallTimer, ClearURLs, ColorSighted, CopyFileContents, CopyUserURLs, DisableCallIdle, DisableHardwareAcceleration, EditMessages, Experiments, FakeNitro, FavoriteEmojiFirst, FixImagesQuality, ForceOwnerCrown, iLoveSpam, KeepCurrentChannel, LoadingQuotes, MemberCount, MessageClickActions, MessageLogger, NoF1, NoOnboardingDelay, NoProfileThemes, NoReplyMention, NoTrack, NoUnblockToJump, OverrideForumDefaults, PermissionFreeWill, PhoenixAccess, PlatformIndicators, RoleColorEverywhere, ServerInfo, ShowHiddenChannels, ShowHiddenThings, ShowMeYourName, SilentMessageToggle, SilentTyping, SortFriendRequests, SpotifyCrack, TextReplace, Translate, TypingIndicator, Unindent, UnsuppressEmbeds, UserVoiceShow, ValidReply, ValidUser, ViewIcons, ViewRaw, VoiceDownload, VoiceMessages, VolumeBooster, WhoReacted
+AnonymiseFileNames, CallTimer, ClearURLs, ColorSighted, CopyFileContents, CopyUserURLs, DisableCallIdle, DisableHardwareAcceleration, EditMessages, Experiments, FakeNitro, FavoriteEmojiFirst, FixImagesQuality, ForceOwnerCrown, iLoveSpam, KeepCurrentChannel, LoadingQuotes, MemberCount, MessageClickActions, MessageLogger, NoF1, NoOnboardingDelay, NoProfileThemes, NoReplyMention, NoTrack, NoUnblockToJump, OverrideForumDefaults, PermissionFreeWill, PhoenixAccess, PlatformIndicators, RelationshipNotifier, RoleColorEverywhere, ServerInfo, ShowHiddenChannels, ShowHiddenThings, ShowMeYourName, SilentMessageToggle, SilentTyping, SortFriendRequests, SpotifyCrack, TextReplace, Translate, TypingIndicator, Unindent, UnsuppressEmbeds, UserVoiceShow, ValidReply, ValidUser, ViewIcons, ViewRaw, VoiceDownload, VoiceMessages, VolumeBooster, WhoReacted
 
 It's early: some plugins don't look like Vencord's yet, and a Discord update can switch some off until cutecord catches up.
 
@@ -39,7 +39,7 @@ It's early: some plugins don't look like Vencord's yet, and a Discord update can
 
 Client mods are against Discord's Terms of Service and can get your account banned. Accounts have been locked while using cutecord, so use it at your own risk.
 
-WhoReacted, ValidUser, ValidReply, MemberCount and ServerInfo look up what your client doesn't know when you need it, like Vencord's. Discord's login isn't changed.
+WhoReacted, ValidUser, ValidReply, MemberCount, ServerInfo and RelationshipNotifier look up what your client doesn't know when you need it, like Vencord's. Discord's login isn't changed.
 
 ## License
 

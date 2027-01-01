@@ -108,6 +108,9 @@ pub struct App {
     pub phones: Mutex<launch::Live>,
     /// The servers as Discord sent them.
     pub servers: Mutex<crate::servers::Servers>,
+    pub relations: Mutex<crate::relations::Relations>,
+    /// What to show as soon as Discord has a window.
+    pub unseen: Mutex<Vec<Show>>,
     pub cards: Mutex<launch::Live>,
     /// Discord's own font files, from the installed client.
     pub fonts: RwLock<Vec<Vec<u8>>>,
@@ -144,15 +147,6 @@ type Shared = Arc<App>;
 /// What Discord is started with to open a channel.
 pub fn channel_link(g: &str, ch: &str) -> [std::ffi::OsString; 3] {
     ["--url", "--", format!("discord://-/channels/{g}/{ch}").trim_end_matches('/')].map(Into::into)
-}
-
-/// A direct message, and who it's with.
-fn other(c: &Value) -> Option<(String, String)> {
-    if c["type"] != 1 {
-        return None;
-    }
-    let who = c.list("recipient_ids").iter().find_map(Value::as_str).or(c.list("recipients").iter().find_map(|u| u.s("id")))?;
-    Some((c.s("id")?.into(), who.into()))
 }
 
 /// The favorites, where links have a server.
@@ -208,6 +202,8 @@ impl App {
             history: Default::default(),
             authors: Default::default(),
             servers: Default::default(),
+            relations: Default::default(),
+            unseen: Default::default(),
             report: Default::default(),
             recorder: Default::default(),
             started: Default::default(),
@@ -841,6 +837,22 @@ impl App {
         });
         false
     }
+    /// Loads small pictures that aren't there yet, one after the other. `done` is called for each.
+    pub fn faces_of(self: &Arc<Self>, mut urls: Vec<String>, done: impl Fn() + Send + 'static) {
+        {
+            let mut f = self.faces.lock().unwrap();
+            urls.retain(|u| !f.contains_key(u) && f.insert(u.clone(), None).is_none())
+        }
+        let app = self.clone();
+        self.rt.spawn(async move {
+            for u in urls {
+                if let Some(p) = crate::tools::picture(&app, &u, 128).await {
+                    app.faces.lock().unwrap().insert(u, Some(p));
+                    done()
+                }
+            }
+        });
+    }
     /// What an author is called on Discord, or in the sources while that isn't known.
     pub fn name_of(&self, author: &str) -> String {
         if author == crate::authors::ME {
@@ -1289,6 +1301,9 @@ async fn request(app: &Shared, r: &link::Request) -> Reply {
     let s = app.s();
     let (segs, _) = parts(&r.url);
     let (method, segs) = (r.method, &segs[..]);
+    if s.plugins.relationship_notifier {
+        crate::relations::asked(app, method, segs)
+    }
     if s.plugins.no_track && is_tracking(segs) && (s.disable_analytics || !matches!(segs, ["science"] | ["track"])) {
         if !s.allow_badge_tracking || segs != ["science"] {
             return NOTHING;
@@ -1702,9 +1717,10 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> 
         st.note_relation(r);
         App::request(r, st)
     }
-    st.with = d.list("private_channels").iter().filter_map(other).collect();
     st.dms = d.list("private_channels").iter().filter_map(|c| c.s("id").map(Into::into)).collect();
-    st.groups = d.list("private_channels").iter().filter(|c| c["type"] == 3).filter_map(|c| Some((c.s("id")?.into(), c.clone()))).collect();
+    for c in d.list("private_channels") {
+        st.note_private(c)
+    }
     // Which servers this account has an avatar in.
     for (g, m) in d.list("guilds").iter().zip(d.list("merged_members")) {
         let (id, me) = (g.s("id"), m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))));
@@ -1845,6 +1861,9 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 }
             }
             "READY_SUPPLEMENTAL" => {
+                for c in d.list("lazy_private_channels") {
+                    st.note_private(c)
+                }
                 for g in d.list("guilds") {
                     for x in g.list("voice_states") {
                         st.voice(x, false)
@@ -1900,15 +1919,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                     st.forget_emojis(id)
                 }
             }
-            "CHANNEL_CREATE" | "CHANNEL_UPDATE" if gid.is_none() => {
-                if let Some(id) = d.s("id").filter(|_| matches!(d["type"].as_u64(), Some(1 | 3))) {
-                    st.dms.insert(id.into());
-                    st.with.extend(other(d));
-                    if d["type"] == 3 {
-                        st.groups.insert(id.into(), d.clone());
-                    }
-                }
-            }
+            "CHANNEL_CREATE" | "CHANNEL_UPDATE" if gid.is_none() => st.note_private(d),
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
                 if let (Some(g), Some(id)) = (&gid, d.s("id").map(str::to_string)) {
                     st.channel_guild.insert(id.clone(), g.clone());
@@ -1932,6 +1943,8 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                         x.channels.remove(id);
                     }
                     st.hidden.remove(id);
+                } else if let Some(id) = d.s("id") {
+                    st.groups.remove(id);
                 }
             }
             "CHANNEL_SYNC" if d["integrity_check"] != true => {
@@ -2110,6 +2123,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
             _ => {}
         }
     }
+    crate::relations::heard(app, s, st, &t, &v["d"]);
     rewrite(&mut v["d"], s, st, gid.as_deref());
     app.recolor(st);
     let mut out = vec![v];

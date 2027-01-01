@@ -56,6 +56,7 @@ plugins! {
     permission_free_will "PermissionFreeWill" ["Servers", "Roles"] restart "Disables the client-side restrictions for channel permission management.";
     phoenix_access "PhoenixAccess" ["Client"] restart "Opens the native client on accounts outside its rollout. Changes nothing if yours is in it.";
     platform_indicators "PlatformIndicators" ["Appearance"] "Adds platform indicators (Desktop, Mobile, Web...) to users";
+    relationship_notifier "RelationshipNotifier" ["Friends", "Notifications"] "Notifies you when a friend, group chat, or server removes you.";
     role_color_everywhere "RoleColorEverywhere" ["Roles", "Appearance"] restart "Adds the top role color anywhere possible";
     server_info "ServerInfo" ["Servers", "Utility"] "Allows you to view info about a server";
     show_hidden_channels "ShowHiddenChannels" ["Servers", "Utility"] "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings.";
@@ -201,6 +202,12 @@ pub const OPTIONS: &[Opt] = &[
     opt("reply_ping_roles", "no_reply_mention", "Role List", Kind::Ids, "List of role ids to allow or exempt pings for (separated by commas or spaces)"),
     opt("reply_ping_listed", "no_reply_mention", "Should Ping Listed", Kind::Choice(&[("false", "Do not ping the listed users / roles"), ("true", "Only ping the listed users / roles")]), "Behaviour"),
     opt("inverse_shift_reply", "no_reply_mention", "Inverse Shift Reply", Kind::Switch, "Invert Discord's shift replying behaviour (enable to make shift reply mention user)"),
+    opt("relation_notices", "relationship_notifier", "Notices", Kind::Switch, "Also show a notice at the top of your screen when removed (use this if you don't want to miss any notifications)."),
+    opt("relation_offline", "relationship_notifier", "Offline Removals", Kind::Switch, "Notify you when starting discord if you were removed while offline."),
+    opt("relation_friends", "relationship_notifier", "Friends", Kind::Switch, "Notify when a friend removes you"),
+    opt("relation_requests", "relationship_notifier", "Friend Request Cancels", Kind::Switch, "Notify when a friend request is cancelled"),
+    opt("relation_servers", "relationship_notifier", "Servers", Kind::Switch, "Notify when removed from a server"),
+    opt("relation_groups", "relationship_notifier", "Groups", Kind::Switch, "Notify when removed from a group chat"),
     opt("role_chat_mentions", "role_color_everywhere", "Chat Mentions", Kind::Switch, "Show role colors in chat mentions (including in the message box)"),
     opt("role_member_list", "role_color_everywhere", "Member List", Kind::Switch, "Show role colors in member list role headers"),
     opt("role_voice_users", "role_color_everywhere", "Voice Users", Kind::Switch, "Show role colors in the voice chat user list"),
@@ -239,6 +246,17 @@ pub const OPTIONS: &[Opt] = &[
     opt("who_reacted_not_read_only", "who_reacted", "Disable Read Only Channels", Kind::Switch, "Disable showing for messages sent in channels that you cannot send messages, such as announcement channels"),
     opt("icon_size", "view_icons", "Image Size", Kind::Choice(&[("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024"), ("2048", "2048"), ("4096", "4096")]), "The image size to use"),
 ];
+
+/// Vencord's Notification Settings. They belong to no plugin.
+pub const NOTIFICATIONS: &[Opt] = &[
+    opt("notification_style", "", "Notification Style", Kind::Choice(&[("not-focused", "Only use Desktop notifications when Discord is not focused"), ("always", "Always use Desktop notifications"), ("never", "Always use cutecord notifications")]), "Some plugins may show you notifications. These come in two styles:\n\u{2014} cutecord Notifications: These are in-app notifications\n\u{2014} Desktop Notifications: Native Desktop notifications (like when you get a ping)"),
+    opt("notification_position", "", "Notification Position", Kind::Choice(&[("bottom-right", "Bottom Right"), ("top-right", "Top Right")]), ""),
+    opt("notification_timeout", "", "Notification Timeout", Kind::Slider(&[("0", "0s"), ("1000", "1s"), ("2500", "2.5s"), ("5000", "5s"), ("10000", "10s"), ("20000", "20s")]), "Set to 0s to never automatically time out"),
+    opt("notification_log", "", "Notification Log Limit", Kind::Slider(&[("0", "0"), ("25", "25"), ("50", "50"), ("75", "75"), ("100", "100"), ("200", "\u{221e}")]), "The amount of notifications to save in the log until old ones are removed. Set to 0 to disable Notification log and \u{221e} to never automatically remove old Notifications"),
+];
+pub fn option(id: &str) -> Option<&'static Opt> {
+    OPTIONS.iter().chain(NOTIFICATIONS).find(|o| o.id == id)
+}
 
 /// LoadingQuotes' own.
 pub const QUOTES: &[&str] = &[
@@ -311,6 +329,17 @@ pub struct Settings {
     pub count_in_tooltip: bool,
     pub count_in_list: bool,
     pub voice_activity: bool,
+    pub relation_notices: bool,
+    pub relation_offline: bool,
+    pub relation_friends: bool,
+    pub relation_requests: bool,
+    pub relation_servers: bool,
+    pub relation_groups: bool,
+    pub notification_style: String,
+    pub notification_position: String,
+    /// In milliseconds.
+    pub notification_timeout: u32,
+    pub notification_log: u32,
     pub role_chat_mentions: bool,
     pub role_member_list: bool,
     pub role_voice_users: bool,
@@ -440,6 +469,16 @@ impl Default for Settings {
             count_in_tooltip: true,
             count_in_list: true,
             voice_activity: true,
+            relation_notices: false,
+            relation_offline: true,
+            relation_friends: true,
+            relation_requests: true,
+            relation_servers: true,
+            relation_groups: true,
+            notification_style: "not-focused".into(),
+            notification_position: "bottom-right".into(),
+            notification_timeout: 5000,
+            notification_log: 50,
             role_chat_mentions: true,
             role_member_list: true,
             role_voice_users: true,
@@ -556,7 +595,7 @@ impl Settings {
         let mut s = Self::default();
         for p in PLUGINS {
             let off = ["anonymise_file_names", "clear_urls", "disable_hardware_acceleration", "fake_nitro", "i_love_spam", "no_profile_themes"];
-            let too = ["override_forum_defaults", "role_color_everywhere", "silent_typing", "unindent", "unsuppress_embeds"];
+            let too = ["override_forum_defaults", "role_color_everywhere", "silent_typing", "unindent", "unsuppress_embeds", "relationship_notifier"];
             s.plugins.set(p.id, !off.contains(&p.id) && !too.contains(&p.id))
         }
         s
@@ -801,9 +840,9 @@ mod tests {
     }
     #[test]
     fn every_option_exists_and_can_change() {
-        for o in OPTIONS {
+        for o in OPTIONS.iter().chain(NOTIFICATIONS) {
             let mut s = Settings::default();
-            assert!(s.plugins.get(o.plugin).is_some() && (o.kind == Kind::Languages || s.value(o.id).is_some()), "{}", o.id);
+            assert!((o.plugin.is_empty() || s.plugins.get(o.plugin).is_some()) && (o.kind == Kind::Languages || s.value(o.id).is_some()), "{}", o.id);
             match o.kind {
                 Kind::Switch => {
                     let was = s.option(o.id);

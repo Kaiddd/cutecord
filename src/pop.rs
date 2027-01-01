@@ -10,7 +10,9 @@ use crate::{
 };
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     sync::{atomic::Ordering, Arc, Mutex},
+    time::Instant,
 };
 use windows::{
     core::*,
@@ -44,6 +46,7 @@ pub enum Press {
     /// Turns an option off.
     Off(&'static str),
     Restart,
+    Profile(u64),
     Close,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -149,6 +152,10 @@ pub enum Show {
     /// A toast about something that didn't work.
     Sorry(String),
     Nothing,
+    /// A notification, a bar at the top, and that the log of notifications changed.
+    Note(crate::notify::Bubble),
+    Notice(String),
+    Logged,
     Fill(Fill),
     /// A picture in full size, and its address, over the dialog that's open.
     View(Picture, String),
@@ -191,9 +198,28 @@ pub struct Lock {
 
 /// Shows something from any thread.
 pub fn send(app: &App, s: Show) {
+    let _ = post(app, s);
+}
+/// Gives it back if there's no window of Discord's.
+fn post(app: &App, s: Show) -> std::result::Result<(), Box<Show>> {
     let p = Box::into_raw(Box::new(s));
-    if unsafe { PostThreadMessageW(app.ui.load(Ordering::Relaxed), SHOW, WPARAM(0), LPARAM(p as isize)) }.is_err() {
-        drop(unsafe { Box::from_raw(p) })
+    let ui = app.ui.load(Ordering::Relaxed);
+    if ui == 0 || unsafe { PostThreadMessageW(ui, SHOW, WPARAM(0), LPARAM(p as isize)) }.is_err() {
+        return Err(unsafe { Box::from_raw(p) });
+    }
+    Ok(())
+}
+/// The same, but without a window it waits for the next one.
+pub fn later(app: &App, s: Show) {
+    let mut l = app.unseen.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(s) = post(app, s) {
+        l.push(*s)
+    }
+}
+/// There's a window now.
+pub fn waiting(app: &App) {
+    for s in std::mem::take(&mut *app.unseen.lock().unwrap_or_else(|e| e.into_inner())) {
+        send(app, s)
     }
 }
 
@@ -205,6 +231,8 @@ enum Kind {
     Timer,
     Tip,
     Lock,
+    Note,
+    Notice,
 }
 struct Pop {
     app: Arc<App>,
@@ -250,6 +278,10 @@ struct Pop {
     menu: Option<(Layer, Target)>,
     /// The languages for an option, inside this window.
     list: Option<List>,
+    /// A notification: since when its time runs, how much of it is left, and whether the mouse is on it.
+    start: Instant,
+    left: f32,
+    inside: bool,
 }
 /// What's searched for stays above the five that can be seen at once, as in Vencord.
 struct List {
@@ -279,6 +311,11 @@ impl Drop for Pop {
 }
 
 thread_local! {
+    /// Notifications and bars come one after the other.
+    static NOTES: RefCell<VecDeque<crate::notify::Bubble>> = const { RefCell::new(VecDeque::new()) };
+    static NOTICES: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
+    /// What they wait for: Discord's window, which is minimised.
+    static MINIMISED: RefCell<Option<(Arc<App>, HWND)>> = const { RefCell::new(None) };
     static POPS: RefCell<Vec<Pop>> = const { RefCell::new(vec![]) };
     /// The page behind Discord's menu, for its colour.
     static MENU_BG: RefCell<[f32; 3]> = const { RefCell::new([40. / 255., 40. / 255., 45. / 255.]) };
@@ -305,6 +342,26 @@ pub fn receive(app: &Arc<App>, owner: HWND, l: LPARAM) {
         Show::Toast(t) => toast(app, owner, &t, DONE),
         Show::Sorry(t) => toast(app, owner, &t, INFO),
         Show::Nothing => Ok(()),
+        Show::Note(b) => {
+            NOTES.with(|l| l.borrow_mut().push_back(b));
+            if showing(Kind::Note) {
+                Ok(())
+            } else {
+                next(app, owner, Kind::Note)
+            }
+        }
+        Show::Notice(t) => {
+            NOTICES.with(|l| l.borrow_mut().push_back(t));
+            if showing(Kind::Notice) {
+                Ok(())
+            } else {
+                next(app, owner, Kind::Notice)
+            }
+        }
+        Show::Logged => {
+            crate::page::with(|p| p.logged());
+            Ok(())
+        }
         Show::Fill(f) => fill(app, owner, f),
         Show::View(p, url) => match now_open() {
             Some(d) => dialog(app, owner, Dialog { back: Some(Box::new(d)), ..Dialog::picture(p, url) }),
@@ -354,15 +411,32 @@ fn close(k: Kind) {
     }
 }
 pub fn close_all() {
-    for k in [Kind::Menu, Kind::Dialog, Kind::Toast, Kind::Timer, Kind::Tip, Kind::Lock] {
+    for k in [Kind::Menu, Kind::Dialog, Kind::Toast, Kind::Timer, Kind::Tip, Kind::Lock, Kind::Note, Kind::Notice] {
         close(k)
     }
+    NOTES.with(|l| l.borrow_mut().clear());
+    NOTICES.with(|l| l.borrow_mut().clear());
+    MINIMISED.with(|m| m.borrow_mut().take());
+}
+fn showing(k: Kind) -> bool {
+    POPS.with(|p| p.borrow().iter().any(|p| p.kind == k))
 }
 /// Follow the owner. Only the menu watcher knows whether Discord closed its menu.
 pub fn follow() {
+    let mut narrow = None;
     POPS.with(|p| {
         for p in p.borrow().iter() {
             unsafe {
+                // These belong to the right side, or go all the way across.
+                if matches!(p.kind, Kind::Note | Kind::Notice) {
+                    let a = area(p.owner);
+                    if p.kind == Kind::Notice && a.right - a.left != p.w {
+                        narrow = p.dialog.as_ref().map(|d| (p.app.clone(), p.owner, d.title.clone()))
+                    }
+                    let (x, y) = corner(p.kind, a, p.w, p.h, p.d.scale, p.up);
+                    let _ = SetWindowPos(p.hwnd, None, x, y, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
+                    continue;
+                }
                 let mut o = RECT::default();
                 if GetWindowRect(p.owner, &mut o).is_ok() {
                     let _ = SetWindowPos(p.hwnd, None, o.left + p.offset.0, o.top + p.offset.1, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
@@ -370,6 +444,17 @@ pub fn follow() {
             }
         }
     });
+    if let Some((app, owner, t)) = narrow.filter(|(_, o, _)| unsafe { !IsIconic(*o).as_bool() }) {
+        let _ = notice(&app, owner, t);
+    }
+    let back = MINIMISED.with(|m| m.borrow_mut().take_if(|m| unsafe { !IsIconic(m.1).as_bool() }));
+    if let Some((app, owner)) = back {
+        for k in [Kind::Note, Kind::Notice] {
+            if !showing(k) {
+                let _ = next(&app, owner, k);
+            }
+        }
+    }
 }
 
 /// Colours on the screen, where Discord's window is in front. Tests run hidden, so they ask the window itself.
@@ -486,6 +571,9 @@ fn open(app: &Arc<App>, owner: HWND, kind: Kind, r: RECT, d: Draw) -> Result<Pop
             down: None,
             menu: None,
             list: None,
+            start: Instant::now(),
+            left: 1.,
+            inside: false,
         })
     }
 }
@@ -501,6 +589,9 @@ fn present(p: Pop) -> Result<()> {
         // Discord's menu fades in; its colour is only right once that's over.
         if p.kind == Kind::Menu {
             SetTimer(Some(p.hwnd), 1, 180, None);
+        }
+        if p.kind == Kind::Note {
+            SetTimer(Some(p.hwnd), 1, 30, None);
         }
         if p.kind == Kind::Toast {
             SetTimer(Some(p.hwnd), 1, 3000, None);
@@ -849,6 +940,85 @@ fn toast(app: &Arc<App>, owner: HWND, t: &str, icon: &str) -> Result<()> {
         w: pw,
         view: ph,
     };
+    present(p)
+}
+
+/// Where a notification (`top`: in the upper corner) or the bar is on the screen, below Discord's title bar.
+fn corner(k: Kind, a: RECT, w: i32, h: i32, scale: f32, top: bool) -> (i32, i32) {
+    let by = |n: f32| (n * scale) as i32;
+    match k {
+        Kind::Notice => (a.left, a.top + by(32.)),
+        _ => (a.right - by(16.) - w, if top { a.top + by(48.) } else { a.bottom - by(16.) - h }),
+    }
+}
+/// Shows what's waiting, if anything is.
+fn next(app: &Arc<App>, owner: HWND, k: Kind) -> Result<()> {
+    if unsafe { IsIconic(owner).as_bool() } {
+        MINIMISED.with(|m| *m.borrow_mut() = Some((app.clone(), owner)));
+        return Ok(());
+    }
+    if k == Kind::Note {
+        NOTES.with(|l| l.borrow_mut().pop_front()).map_or(Ok(()), |b| note(app, owner, b))
+    } else {
+        NOTICES.with(|l| l.borrow_mut().pop_front()).map_or(Ok(()), |t| notice(app, owner, t))
+    }
+}
+/// A notification, measured like Vencord's style sheet.
+fn note(app: &Arc<App>, owner: HWND, b: crate::notify::Bubble) -> Result<()> {
+    let mut d = drawing(app, owner)?;
+    d.bg = MENU_BG.with(|b| *b.borrow());
+    d.bg = if d.light() { [0.984; 3] } else { [0.125, 0.125, 0.141] };
+    let (a, k) = (area(owner), d.scale);
+    let (aw, ah) = ((a.right - a.left) as f32 / k, (a.bottom - a.top) as f32 / k);
+    // Never so narrow that nothing fits, in a tiny window.
+    let w = (aw / 4.).clamp(200., 400.);
+    let mut items = vec![item(Shape::Blank, Some(Act::Press(0)), None, 0., 0., w, 0.)];
+    let x = if b.picture.is_some() {
+        items.push(item(Shape::Image(0, 6.), None, None, 20., 20., 64., 64.));
+        104.
+    } else {
+        20.
+    };
+    let cw = w - x - 20.;
+    let (t, _, th) = d.text(&b.note.title.to_uppercase(), 16., 600, cw - 24., 0)?;
+    items.push(item(Shape::Text(Ink::Text), None, Some(t), x, 20., cw - 24., th));
+    items.push(item(Shape::Svg(Svg::Dismiss), Some(Act::Close), None, w - 44., 20., 24., 24.));
+    let part = Part { kind: Look::Text, quote: false, depth: 0, point: String::new(), text: b.note.body, marks: vec![] };
+    let (t, _, bh) = d.rich(&part, 16., 400, 22.4, cw)?;
+    items.push(item(Shape::Text(Ink::Text), None, Some(t), x, 20. + th.max(24.) + 8., cw, bh));
+    let h = (20. + (th.max(24.) + 8. + bh).max(if x > 20. { 64. } else { 0. }) + 20. + 4.).max(ah / 10.);
+    items[0].h = h;
+    d.set_pictures(b.picture.into_iter().collect());
+    let (pw, ph, top) = ((w * k).round() as i32, (h * k).round() as i32, app.s().notification_position == "top-right");
+    let (left, y) = corner(Kind::Note, a, pw, ph, k, top);
+    let mut p = open(app, owner, Kind::Note, RECT { left, top: y, right: left + pw, bottom: y + ph }, d)?;
+    p.up = top;
+    p.press = vec![b.note.profile.map_or(Press::Close, Press::Profile)];
+    p.body = Layer { items, height: h, scroll: 0., x: 0., y: 0., w, view: h };
+    present(p)
+}
+/// Discord's yellow bar, over the top of what's under its title bar.
+fn notice(app: &Arc<App>, owner: HWND, t: String) -> Result<()> {
+    const HIGH: f32 = 36.;
+    let mut d = drawing(app, owner)?;
+    d.bg = [0.941, 0.698, 0.196];
+    let (a, k) = (area(owner), d.scale);
+    let w = (a.right - a.left) as f32 / k;
+    let (b, bw, _) = d.text("Dismiss", 14., 500, 200., 1)?;
+    let bw = bw + 20.;
+    let (l, tw, th) = d.text(&t, 14., 500, w - bw - 100., 1)?;
+    let tw = tw.min(w - bw - 100.);
+    let x = (w - tw - 10. - bw) / 2.;
+    let items = vec![
+        item(Shape::Text(Ink::Text), None, Some(l), x, (HIGH - th) / 2., tw + 1., th),
+        item(Shape::Outline, Some(Act::Close), Some(b), x + tw + 10., 6., bw, 24.),
+        item(Shape::Svg(Svg::Dismiss), Some(Act::Close), None, w - 28., 10., 16., 16.),
+    ];
+    let (pw, ph) = (a.right - a.left, (HIGH * k).round() as i32);
+    let (left, top) = corner(Kind::Notice, a, pw, ph, k, false);
+    let mut p = open(app, owner, Kind::Notice, RECT { left, top, right: left + pw, bottom: top + ph }, d)?;
+    p.dialog = Some(Dialog { title: t, ..Default::default() });
+    p.body = Layer { items, height: HIGH, scroll: 0., x: 0., y: 0., w, view: HIGH };
     present(p)
 }
 
@@ -1388,6 +1558,8 @@ impl Pop {
                     let (base, end) = if self.up { (h - ARROW - 1., h) } else { (ARROW + 1., 0.) };
                     rt.FillGeometry(&self.d.outline(&format!("M{} {base}L{m} {end}L{} {base}Z", m - ARROW, m + ARROW))?, &brush(bg, 1.)?, None);
                 }
+                Kind::Note => rt.FillRoundedRectangle(&round(0., 0., w, h, 6.), &brush(bg, 1.)?),
+                Kind::Notice => rt.FillRectangle(&rect(0., 0., w, h), &brush(bg, 1.)?),
                 // It reaches into the window's rounded corner.
                 Kind::Lock => {
                     rt.FillRoundedRectangle(&round(-20., -20., w + 20., h + 20., if IsZoomed(self.owner).as_bool() { 0. } else { 8. }), &brush(bg, 1.)?)
@@ -1414,6 +1586,11 @@ impl Pop {
             }
             self.d.layer(rt, &self.body, self.hover, self.edit.as_ref())?;
             self.d.layer(rt, &self.foot, self.hover, None)?;
+            if self.kind == Kind::Note && self.timeout() > 0. {
+                rt.PushAxisAlignedClip(&rect(0., h - 4., w * self.left, 4.), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                rt.FillRoundedRectangle(&round(0., 0., w, h, 6.), &brush([0.345, 0.396, 0.949], 1.)?);
+                rt.PopAxisAlignedClip();
+            }
             if let Some((l, _)) = &self.menu {
                 let r = round(l.x + 0.5, l.y + 0.5, l.w - 1., l.view - 1., 8.);
                 rt.FillRoundedRectangle(&r, &brush(bg, 1.)?);
@@ -1456,6 +1633,20 @@ impl Pop {
                 ULW_ALPHA,
             )
         }
+    }
+    /// How long a notification stays, in milliseconds. 0: until it's closed.
+    fn timeout(&self) -> f32 {
+        self.app.settings.read().map_or(0., |s| s.notification_timeout as f32)
+    }
+    /// Its time only runs while somebody could see it, and not while the mouse is on it. Whether it's over.
+    fn runs_out(&mut self, seen: bool) -> bool {
+        let all = self.timeout();
+        if all == 0. || self.inside || !seen {
+            (self.start, self.left) = (Instant::now(), 1.);
+            return false;
+        }
+        self.left = 1. - self.start.elapsed().as_millis() as f32 / all;
+        self.left <= 0.
     }
     /// Discord's own menu for somebody opens under this window, so this is one with what works from here.
     fn person(&self, id: u64, (x, y): (f32, f32)) -> Option<(Layer, Target)> {
@@ -1612,6 +1803,11 @@ impl Pop {
     }
     fn event(&mut self, m: u32, wp: WPARAM, lp: LPARAM) -> Option<After> {
         let (x, y) = ((lp.0 & 0xffff) as i16 as f32 / self.d.scale, (lp.0 >> 16 & 0xffff) as i16 as f32 / self.d.scale);
+        match m {
+            WM_MOUSEMOVE => self.inside = true,
+            WM_MOUSELEAVE => self.inside = false,
+            _ => {}
+        }
         // A confirmation can appear under the pointer in the middle of another click.
         if m == WM_LBUTTONDOWN && self.kind == Kind::Dialog {
             self.confirm = self.hit(x, y)
@@ -1663,6 +1859,7 @@ impl Pop {
                 self.down = None;
                 self.point_at(None)
             }
+            WM_RBUTTONUP if self.kind == Kind::Note => return Some(After::Close),
             WM_RBUTTONUP if self.kind == Kind::Dialog => {
                 self.menu = None;
                 self.menu = match self.hit(x, y) {
@@ -1805,6 +2002,10 @@ impl Pop {
                             After::Close
                         }
                         Press::Close => After::Close,
+                        Press::Profile(id) => {
+                            self.app.open_profile(*id);
+                            After::Close
+                        }
                         Press::Off(id) => {
                             self.app.switch(id, false);
                             After::Close
@@ -1887,6 +2088,15 @@ impl Pop {
                 }
                 self.d.bg = menu_colour(self.owner, self.probe)
             }
+            WM_TIMER if self.kind == Kind::Note => {
+                let was = self.left;
+                if self.runs_out(crate::notify::focused(&self.app)) {
+                    return Some(After::Close);
+                }
+                if was == self.left {
+                    return Some(After::Handled);
+                }
+            }
             WM_TIMER => return Some(After::Close),
             _ => return None,
         }
@@ -1927,7 +2137,14 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                     close(k)
                 }
             }
-            None => close(k),
+            None => {
+                close(k);
+                if matches!(k, Kind::Note | Kind::Notice) {
+                    if let Err(e) = next(&app, owner, k) {
+                        eprintln!("showing something failed: {e}")
+                    }
+                }
+            }
         },
         Some((_, _, app, After::View(url))) => {
             let to = app.clone();
@@ -2025,6 +2242,101 @@ mod tests {
                 unsafe { label.layout.as_ref().unwrap().GetLineMetrics(Some(&mut lines), &mut count).unwrap() }
                 assert!(count > 0 && lines[..count as usize].iter().all(|l| !l.isTrimmed.as_bool()));
             }
+        }
+    }
+    /// Notifications and bars, off-screen: one after the other, and they go when they're clicked or their time is over.
+    #[test]
+    fn notifications() {
+        let shots = std::env::var_os("CUTECORD_TEST_SHOTS");
+        unsafe { std::env::set_var("CUTECORD_SANDBOX", "1") };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let app = crate::app::App::new(crate::settings::Settings::busy()).unwrap();
+        if let Some(p) = std::env::var_os("CUTECORD_TEST_EXE").and_then(|e| crate::scan::Pe::open(std::path::Path::new(&e)).ok()) {
+            *app.fonts.write().unwrap() = p.fonts("gg sans").iter().map(|(a, n)| p.bytes(*a, *n).unwrap().to_vec()).collect()
+        }
+        unsafe {
+            let owner = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), w!("test"), WS_POPUP, -9000, 100, 1400, 800, None, None, None, None)
+                .unwrap();
+            let with = |k: Kind, f: &mut dyn FnMut(&mut Pop)| POPS.with(|p| f(p.borrow_mut().iter_mut().find(|p| p.kind == k).expect("not there")));
+            let shot = |k: Kind, name: &str| {
+                with(k, &mut |p| {
+                    let _ = p.draw();
+                    let mut bi = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: p.w, biHeight: -p.h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+                        ..Default::default()
+                    };
+                    let mut px = vec![0u8; (p.w * p.h * 4) as usize];
+                    GetDIBits(p.dc, p.bmp, 0, p.h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+                    if let Some(out) = &shots {
+                        std::fs::write(std::path::Path::new(out).join(format!("{name}_{}x{}.bgra", p.w, p.h)), px).unwrap()
+                    }
+                })
+            };
+            let say = |body: &str, profile, picture| {
+                let note = crate::notify::Note { title: "Relationship Notifier".into(), body: body.into(), icon: None, profile };
+                NOTES.with(|l| l.borrow_mut().push_back(crate::notify::Bubble { note, picture }))
+            };
+            say("ann.example removed you as a friend.", Some(5), Some(Picture::blank()));
+            say("You were removed from the server A server with a name that takes more than one line.", None, None);
+            next(&app, owner, Kind::Note).unwrap();
+            let a = area(owner);
+            with(Kind::Note, &mut |p| {
+                let mut r = RECT::default();
+                GetWindowRect(p.hwnd, &mut r).unwrap();
+                let by = |n: f32| (n * p.d.scale) as i32;
+                assert_eq!((a.right - r.right, a.bottom - r.bottom), (by(16.), by(16.)));
+                assert!(matches!(p.press[0], Press::Profile(5)));
+                // Its time only runs while it can be seen and isn't pointed at.
+                p.start -= std::time::Duration::from_secs(2);
+                assert!(!p.runs_out(true) && p.left < 0.61 && p.left > 0.4);
+            });
+            shot(Kind::Note, "note");
+            with(Kind::Note, &mut |p| {
+                p.start -= std::time::Duration::from_secs(9);
+                assert!(!p.runs_out(false) && p.left == 1.);
+                p.start -= std::time::Duration::from_secs(9);
+                p.event(WM_MOUSEMOVE, WPARAM(0), LPARAM(0));
+                assert!(!p.runs_out(true) && p.left == 1.);
+                p.event(WM_MOUSELEAVE, WPARAM(0), LPARAM(0));
+                p.start -= std::time::Duration::from_secs(9);
+                assert!(p.runs_out(true));
+                p.app.settings.write().unwrap().notification_timeout = 0;
+                assert!(!p.runs_out(true));
+                p.app.settings.write().unwrap().notification_timeout = 5000;
+            });
+            // A right click closes it, and the next one comes.
+            let w = POPS.with(|p| p.borrow().iter().find(|p| p.kind == Kind::Note).unwrap().hwnd);
+            SendMessageW(w, WM_RBUTTONUP, None, None);
+            with(Kind::Note, &mut |p| assert!(matches!(p.press[0], Press::Close)));
+            shot(Kind::Note, "note_long");
+            let w = POPS.with(|p| p.borrow().iter().find(|p| p.kind == Kind::Note).unwrap().hwnd);
+            SendMessageW(w, WM_RBUTTONUP, None, None);
+            assert!(!showing(Kind::Note));
+
+            NOTICES.with(|l| l.borrow_mut().extend(["ann.example removed you as a friend.".to_string(), "x".repeat(900)]));
+            next(&app, owner, Kind::Notice).unwrap();
+            shot(Kind::Notice, "notice");
+            // As wide as Discord, also when that changes.
+            SetWindowPos(owner, None, -9000, 100, 700, 800, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();
+            follow();
+            with(Kind::Notice, &mut |p| assert_eq!(p.w, 700));
+            let (w, at) = POPS.with(|p| {
+                let p = p.borrow();
+                let p = p.iter().find(|p| p.kind == Kind::Notice).unwrap();
+                let (b, k) = (p.body.items.iter().find(|i| i.shape == Shape::Outline).unwrap(), p.d.scale);
+                (p.hwnd, LPARAM((((b.y + b.h / 2.) * k) as isize) << 16 | ((b.x + b.w / 2.) * k) as isize))
+            });
+            SendMessageW(w, WM_LBUTTONDOWN, None, Some(at));
+            SendMessageW(w, WM_LBUTTONUP, None, Some(at));
+            with(Kind::Notice, &mut |p| {
+                let (t, b) = (&p.body.items[0], &p.body.items[1]);
+                assert!(t.x >= 0. && t.x + t.w <= b.x && b.x + b.w < 672.);
+            });
+            shot(Kind::Notice, "notice_long");
+            close_all();
+            assert!(!showing(Kind::Notice));
+            let _ = DestroyWindow(owner);
         }
     }
     /// The commits of an update, off-screen: every row opens its own, and the button stays below however many there are.

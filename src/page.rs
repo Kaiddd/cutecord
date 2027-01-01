@@ -6,8 +6,9 @@
 use crate::{
     app::App,
     draw::*,
+    notify,
     pop::{self, Block, Dialog, Press},
-    settings::{info, Info, Kind, Rule, Settings, OPTIONS, PLUGINS, REQUIRED},
+    settings::{info, option, Info, Kind, Opt, Rule, Settings, NOTIFICATIONS, OPTIONS, PLUGINS, REQUIRED},
 };
 use std::{
     cell::RefCell,
@@ -363,12 +364,21 @@ impl Page {
         self.base.scroll = self.base.scroll.clamp(0., self.base.end());
         let (aw, ah) = self.room();
         if let Some((id, old)) = self.dialog.take() {
-            // Vencord's sizes `lg` and `md`.
-            let w = if info(id).is_some() { 800f32 } else { 600. }.min(aw - 48.);
+            // Vencord's sizes `xl`, `lg` and `md`.
+            let w = if id == LOG {
+                1000f32
+            } else if info(id).is_some() || id == NOTES {
+                800.
+            } else {
+                600.
+            }
+            .min(aw - 48.);
             let mut b = Build { page: self, s: &s, x: 24., y: 24., w: w - 48., items: vec![] };
             match info(id) {
                 Some(p) => b.dialog(p)?,
                 None if id == ELEMENTS => b.elements()?,
+                None if id == NOTES => b.notifications()?,
+                None if id == LOG => b.log()?,
                 None => b.author(id)?,
             }
             let (items, h) = (b.items, b.y + 24.);
@@ -440,7 +450,7 @@ impl Page {
         let (names, now): (Vec<&str>, usize) = match a {
             Act::FilterMenu => (FILTERS.into(), self.filter),
             Act::TagMenu => (TAGS.into(), usize::MAX),
-            Act::Choose(id) => match OPTIONS.iter().find(|o| o.id == id).map(|o| o.kind) {
+            Act::Choose(id) => match option(id).map(|o| o.kind) {
                 Some(Kind::Choice(c)) => (c.iter().map(|c| c.1).collect(), {
                     let v = s.text(id);
                     c.iter().position(|c| c.0 == v).unwrap_or(usize::MAX)
@@ -698,6 +708,7 @@ impl Page {
             f(&mut s);
             s.save();
         }
+        crate::relations::switched(&self.app);
         crate::reacted::refresh(&self.app);
         for marks in [&self.app.logged, &self.app.grey, &self.app.embeds] {
             marks.lock().unwrap().style(&self.app.s())
@@ -720,7 +731,7 @@ impl Page {
     }
     /// The nearest step of a slider.
     fn slid(&mut self, id: &'static str, x: f32) {
-        let Some(Kind::Slider(c)) = OPTIONS.iter().find(|o| o.id == id).map(|o| o.kind) else { return };
+        let Some(Kind::Slider(c)) = option(id).map(|o| o.kind) else { return };
         let l = self.top();
         let Some((left, w)) = l.items.iter().find(|i| i.act == Some(Act::Slide(id))).map(|i| (l.x + i.x, i.w)) else { return };
         let n = ((x - left) / w * (c.len() - 1) as f32).round().clamp(0., (c.len() - 1) as f32) as usize;
@@ -782,6 +793,8 @@ impl Page {
                 }
             }
             Act::CheckUpdates => crate::update::check(&self.app, false),
+            Act::Unlog(id) => notify::forget(id),
+            Act::ClearLog => return notify::clear(&self.app),
             Act::OpenFile => crate::win::open(&crate::settings::dir().join("settings.toml").display().to_string()),
             Act::OpenFolder => crate::win::open(&crate::settings::dir().display().to_string()),
             Act::Source => crate::win::open(env!("CARGO_PKG_REPOSITORY")),
@@ -840,7 +853,7 @@ impl Page {
                     self.menu = Some((Act::TagMenu, l))
                 }
                 Some((Act::Choose(id), _)) => {
-                    if let Some(Kind::Choice(c)) = OPTIONS.iter().find(|o| o.id == id).map(|o| o.kind) {
+                    if let Some(Kind::Choice(c)) = option(id).map(|o| o.kind) {
                         self.change(|s| s.set_text(id, c[n].0))
                     }
                 }
@@ -866,8 +879,20 @@ impl Page {
         };
         match info(id) {
             Some(p) => self.app.meet(crate::authors::of(p.id), false, done),
-            None if id == ELEMENTS => {}
+            None if id == ELEMENTS || id == NOTES => {}
+            None if id == LOG => self.app.faces_of(log_icons(), done),
             None => self.app.meet(crate::authors::only(id), true, done),
+        }
+    }
+    /// The log of notifications changed.
+    pub fn logged(&mut self) {
+        if self.dialog.as_ref().is_some_and(|d| d.0 == LOG) {
+            let (page, icons) = (self.hwnd.0 as isize, log_icons());
+            self.app.faces_of(icons, move || unsafe {
+                let _ = PostMessageW(Some(HWND(page as _)), REFRESH, WPARAM(0), LPARAM(0));
+            });
+            let _ = self.build();
+            let _ = self.draw();
         }
     }
     fn leave(&mut self) {
@@ -1274,6 +1299,13 @@ impl Page {
 
 /// Lays out one page or dialog from top to bottom.
 const ELEMENTS: &str = "UI elements";
+const NOTES: &str = "Notification Settings";
+const LOG: &str = "Notification Log";
+/// How many of them the log shows.
+const LOGGED: usize = 300;
+fn log_icons() -> Vec<String> {
+    notify::log().into_iter().take(LOGGED).filter_map(|n| n.icon).collect()
+}
 struct Build<'a> {
     page: &'a Page,
     s: &'a Settings,
@@ -1378,6 +1410,7 @@ impl Build<'_> {
                     let n = if (pop::area(b.page.owner).right - pop::area(b.page.owner).left) as f32 / b.page.scale > 1040. { 3 } else { 2 };
                     let w = (b.w - 8. * (n - 1) as f32) / n as f32;
                     let all = [
+                        ("Notification Log", Svg::Log, Act::Details(LOG)),
                         ("Open Settings File", Svg::Log, Act::OpenFile),
                         ("Relaunch Discord", Svg::Restart, Act::Restart),
                         ("Open Settings Folder", Svg::Folder, Act::OpenFolder),
@@ -1413,6 +1446,9 @@ impl Build<'_> {
                 for p in PLUGINS.iter().filter(|p| p.tags.contains(&CLIENT)) {
                     self.toggle(Some(Act::Plugin(p.id)), self.s.plugins.get(p.id) == Some(true), p.name, p.about, 8.)?
                 }
+                self.title("Notifications")?;
+                self.text("Settings for Notifications sent by cutecord. This does NOT include Discord notifications (messages, etc)", 16., 400, Ink::Text, 8.)?;
+                self.buttons(&[("Notification Settings", Act::Details(NOTES)), ("View Notification Log", Act::Details(LOG))])?;
                 self.line();
                 self.y += 16.;
                 let commit = crate::update::revision().map_or_else(String::new, |id| format!(" ({})", &id[..8]));
@@ -1659,8 +1695,18 @@ impl Build<'_> {
                 self.rules()?;
                 continue;
             }
+            self.option(o)?;
+        }
+        self.y -= 20.;
+        Ok(())
+    }
+    /// One that isn't just on or off.
+    fn option(&mut self, o: &Opt) -> Result<()> {
+        {
             self.text(o.name, 16., 500, Ink::Text, 4.)?;
-            self.text(o.about, 14., 400, Ink::Muted, 8.)?;
+            if !o.about.is_empty() {
+                self.text(o.about, 14., 400, Ink::Muted, 8.)?
+            }
             let v = self.s.text(o.id);
             match o.kind {
                 Kind::Choice(c) => {
@@ -1697,7 +1743,68 @@ impl Build<'_> {
             }
             self.y += 20.;
         }
+        Ok(())
+    }
+    fn notifications(&mut self) -> Result<()> {
+        self.icon(CLOSE, Act::Close, self.x + self.w - 24., self.y + 4.)?;
+        self.y += 4.;
+        self.text(NOTES, 20., 600, Ink::Text, 24.)?;
+        for o in NOTIFICATIONS {
+            let n = self.items.len();
+            self.option(o)?;
+            // Windows decides those itself.
+            if self.s.notification_style == "always" && matches!(o.id, "notification_position" | "notification_timeout") {
+                for i in &mut self.items[n..] {
+                    (i.act, i.dim) = (None, true)
+                }
+            }
+        }
         self.y -= 20.;
+        Ok(())
+    }
+    /// Every notification there was, the newest first.
+    fn log(&mut self) -> Result<()> {
+        self.icon(CLOSE, Act::Close, self.x + self.w - 24., self.y + 4.)?;
+        self.y += 4.;
+        self.text(LOG, 20., 600, Ink::Text, 16.)?;
+        let all = notify::log();
+        let w = self.button("Notification Settings", Act::Details(NOTES), Shape::Button(true), self.x, self.y)?;
+        self.button("Clear Notification Log", Act::ClearLog, Shape::Danger, self.x + w + 8., self.y)?;
+        self.y += 38. + 24.;
+        if all.is_empty() {
+            if let Some(i) = self.items.last_mut() {
+                (i.act, i.dim) = (None, true)
+            }
+            return self.text("No notifications yet", 16., 400, Ink::Text, 8.);
+        }
+        // Without an end to them, the last few hundred are enough to look at.
+        for n in all.iter().take(LOGGED) {
+            let (x, y, w) = (self.x, self.y, self.w);
+            self.add(Shape::Card, None, None, x, y, w, 104.);
+            let left = if let Some(u) = &n.icon {
+                let p = self.page.app.faces.lock().unwrap().get(u).cloned().flatten();
+                let at = p.map_or(usize::MAX, |p| {
+                    let mut l = self.page.pictures.borrow_mut();
+                    l.push(p);
+                    l.len() - 1
+                });
+                self.add(Shape::Image(at, 6.), None, None, x + 20., y + 20., 64., 64.);
+                104.
+            } else {
+                20.
+            };
+            let cw = w - left - 20.;
+            let (l, _, h) = self.page.text(&n.title.to_uppercase(), 16., 600, cw - 32., 1)?;
+            self.add(Shape::Text(Ink::Text), None, Some(l), x + left, y + 20., cw - 32., h);
+            self.add(Shape::Svg(Svg::Dismiss), Some(Act::Unlog(n.id)), None, x + w - 44., y + 20., 24., 24.);
+            let (l, _, h) = self.page.text(&n.body, 16., 400, cw, 1)?;
+            self.add(Shape::Text(Ink::Text), None, Some(l), x + left, y + 44., cw, h);
+            let when = crate::server::moment(n.id / 1000, "f").unwrap_or_default();
+            let (l, tw, h) = self.page.text(&when, 12.8, 300, cw, 1)?;
+            self.add(Shape::Text(Ink::Text), None, Some(l), x + w - 20. - tw, y + 66., tw + 1., h);
+            self.y += 120.
+        }
+        self.y -= 16.;
         Ok(())
     }
 
@@ -1982,6 +2089,7 @@ fn transfer(app: Arc<App>, owner: HWND, page: HWND, export: bool) {
                 s.save();
                 drop(s);
                 let current = app.s();
+                crate::relations::switched(&app);
                 app.raw_button(&current, app.pid.load(Ordering::Relaxed));
                 app.style_chat_bar();
                 if !current.plugins.translate {
@@ -2048,7 +2156,52 @@ mod tests {
             type Step = fn(&mut Page);
             let steps: &[(&str, usize, Step)] = &[
                 ("main", 0, |_| {}),
-                ("plugins", 1, |_| {}),
+                ("main_end", 0, |p| p.base.scroll = p.base.end()),
+                ("notifications", 0, |p| {
+                    p.act(Act::Details(NOTES), 0., 0.);
+                    let l = &p.dialog.as_ref().unwrap().1;
+                    let x = l.items.iter().find(|i| i.act == Some(Act::Slide("notification_timeout"))).map(|i| l.x + i.x + i.w * 0.99).unwrap();
+                    p.slid("notification_timeout", x);
+                    assert_eq!(p.app.s().notification_timeout, 20000);
+                }),
+                ("notifications_always", 0, |p| {
+                    p.change(|s| s.notification_style = "always".into());
+                    p.build().unwrap();
+                    let has = |p: &Page, a| p.dialog.as_ref().unwrap().1.items.iter().any(|i| i.act == Some(a));
+                    assert!(!has(p, Act::Slide("notification_timeout")) && !has(p, Act::Choose("notification_position")));
+                    assert!(has(p, Act::Slide("notification_log")) && has(p, Act::Choose("notification_style")));
+                    let l = &mut p.dialog.as_mut().unwrap().1;
+                    l.scroll = l.end();
+                }),
+                ("log_empty", 0, |p| {
+                    p.change(|s| s.notification_style = "not-focused".into());
+                    p.act(Act::Close, 0., 0.);
+                    let _ = std::fs::remove_file(crate::settings::dir().join("notifications.json"));
+                    p.act(Act::Details(LOG), 0., 0.);
+                }),
+                ("log", 0, |p| {
+                    let face = "https://cdn.discordapp.com/embed/avatars/0.png";
+                    p.app.faces.lock().unwrap().insert(face.into(), Some(crate::draw::Picture::blank()));
+                    for (n, body) in ["ann.example removed you as a friend.", "You were removed from the group Us.", "x"].iter().enumerate() {
+                        let note = notify::Note {
+                            title: "Relationship Notifier".into(),
+                            body: body.repeat(1 + 40 * (n / 2)),
+                            icon: (n == 0).then(|| face.into()),
+                            profile: None,
+                        };
+                        notify::keep(&note, 3)
+                    }
+                    notify::keep(&notify::Note::default(), 0);
+                    let all = notify::log();
+                    assert!(all.len() == 3 && all[0].id > all[1].id && all[0].body.starts_with('x'));
+                    notify::keep(&notify::Note { title: "gone".into(), ..Default::default() }, notify::ALL);
+                    p.logged();
+                    p.act(Act::Unlog(notify::log()[0].id), 0., 0.);
+                    assert_eq!(notify::log(), all);
+                    p.logged();
+                    assert_eq!(p.dialog.as_ref().unwrap().1.items.iter().filter(|i| matches!(i.act, Some(Act::Unlog(_)))).count(), 3);
+                }),
+                ("plugins", 1, |p| p.act(Act::Close, 0., 0.)),
                 ("plugins_end", 1, |p| p.base.scroll = p.base.end()),
                 ("backup", 2, |_| NOTE.lock().unwrap().clear()),
                 ("patches", 3, |_| {}),
