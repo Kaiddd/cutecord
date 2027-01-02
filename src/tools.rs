@@ -249,6 +249,13 @@ pub fn pointed(nodes: &[Node], (x, y): (i32, i32)) -> Option<(&str, &str, On)> {
     own().find(|c| c.kind == Role::Row).filter(|c| c.has(x, y) && !within(c)).map(|_| (ch, id, On::Quote))
 }
 
+/// Somebody's menu on a message is its author's if nobody else is in it.
+pub fn only_author(t: &Target, st: &State) -> Option<Target> {
+    let Target::Message { id, .. } = t else { return None };
+    let m = &st.messages.get(id)?.msg;
+    let alone = m.list("mentions").is_empty() && m.get("message_reference").is_none_or(Value::is_null);
+    Some(Target::User(m["author"].s("id").filter(|_| alone)?.into()))
+}
 /// What was right-clicked, from the tree as it was before the menu opened.
 pub fn target(of: Of, nodes: &[Node], (x, y): (i32, i32), st: &State) -> Option<Target> {
     let msg = message(nodes, (x, y));

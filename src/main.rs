@@ -49,6 +49,7 @@ mod since;
 mod sized;
 mod spotify;
 mod state;
+mod stored;
 mod tools;
 mod translate;
 mod ui;

@@ -544,6 +544,9 @@ impl App {
         self.author.lock().unwrap_or_else(|e| e.into_inner()).update(st, &self.s());
     }
 
+    pub fn tell_translatable(&self, st: &mut State) {
+        self.tell_history(st, self.pid.load(Ordering::Relaxed))
+    }
     fn tell_history(&self, st: &mut State, pid: u32) {
         let at = self.raw_button.load(Ordering::Relaxed);
         if at == 0 {
@@ -1843,6 +1846,7 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                 let marked: Vec<String> =
                     std::mem::take(&mut st.marked).into_iter().chain(std::mem::take(&mut st.listed)).chain(std::mem::take(&mut st.closed)).collect();
                 let through = ready(app, s, d, st);
+                crate::stored::load(app);
                 st.changed.extend(early.iter().cloned().chain(marked));
                 // Discord has some servers as the plugins left them the last time, not as they are now.
                 for g in through {

@@ -121,7 +121,7 @@ pub fn incoming(m: &mut Value, s: &Settings, st: &mut State) {
             st.lost.entry(id.clone()).or_default().extend(gone)
         }
     }
-    let old = st.messages.get(&id).and_then(|c| Some(Old { text: c.msg.s("content")?.into(), at: written(&c.msg).into() }));
+    let old = st.messages.get(&id).filter(|c| !c.stored).and_then(|c| Some(Old { text: c.msg.s("content")?.into(), at: written(&c.msg).into() }));
     if let Some(old) = old {
         let changed = Some(old.text.as_str()) != m.s("content") && m.get("edited_timestamp").is_some_and(|t| !t.is_null());
         if changed && s.log_edits && logged(m, s, st) && ours {

@@ -45,6 +45,8 @@ struct Click {
     menu: Option<u64>,
     /// Not a click: the keys that open Discord's settings.
     keys: bool,
+    /// When that was, as Windows counts.
+    time: u32,
 }
 
 /// Who's told about clicks: `watch` and `act`.
@@ -74,7 +76,7 @@ extern "system" fn on_event(_: HWINEVENTHOOK, e: u32, h: HWND, obj: i32, _: i32,
                 if !c.told && !right {
                     c.press(Press { at: (at.0, at.1), time, down, backspace: at.2, modifier: held(VK_SHIFT) || held(VK_CONTROL) })
                 }
-                let _ = c.watch.send(Click { at: POINT { x: at.0, y: at.1 }, right, down, menu: None, keys: false });
+                let _ = c.watch.send(Click { at: POINT { x: at.0, y: at.1 }, right, down, menu: None, keys: false, time });
             }
         });
     } else if obj == OBJID_WINDOW.0 && CLICKS.with(|c| c.borrow().as_ref().is_some_and(|c| c.window == h.0 as isize)) {
@@ -207,7 +209,7 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                 clicks::MENU if m.hwnd.is_invalid() => CLICKS.with(|c| {
                     if let Some(c) = &*c.borrow() {
                         let (x, y, _) = crate::win::cursor();
-                        let _ = c.watch.send(Click { at: POINT { x, y }, right: true, down: true, menu: Some(m.wParam.0 as u64), keys: false });
+                        let _ = c.watch.send(Click { at: POINT { x, y }, right: true, down: true, menu: Some(m.wParam.0 as u64), keys: false, time: m.time });
                     }
                 }),
                 input::PRESS if m.hwnd.is_invalid() => CLICKS.with(|c| {
@@ -215,7 +217,7 @@ fn session(app: &Arc<App>, pid: u32, hwnd: HWND) -> Result<()> {
                         match input::told(m.wParam.0, m.lParam.0 as usize) {
                             Some(p) => c.press(p),
                             None => {
-                                let _ = c.watch.send(Click { at: POINT::default(), right: false, down: false, menu: None, keys: true });
+                                let _ = c.watch.send(Click { at: POINT::default(), right: false, down: false, menu: None, keys: true, time: m.time });
                             }
                         }
                     }
@@ -604,7 +606,13 @@ struct Menus {
     on: Option<(Target, Instant)>,
     /// Where the menu before that one is.
     old: Option<RECT>,
+    /// A press with the right button that Discord hasn't said anything about yet.
+    pressed: Option<Instant>,
+    /// When Discord last said a menu is opened, as Windows counts.
+    told: Option<u32>,
 }
+/// A menu that Discord said it opens is waited for this long, also on a slow PC.
+const PATIENCE: Duration = Duration::from_secs(5);
 impl Menus {
     /// A new click can reopen a menu at exactly the same place, without a frame in between.
     fn press(&mut self, at: POINT, right: bool) -> bool {
@@ -617,12 +625,23 @@ impl Menus {
         self.on = None;
         true
     }
+    /// Windows and Discord both tell a click, in either order. Whether this press is the one a menu was already opened by: it
+    /// mustn't count as a new one, which would close that menu's entries.
+    fn late(&self, time: u32) -> bool {
+        self.told.is_some_and(|t| t.wrapping_sub(time) as i32 >= 0)
+    }
     /// Discord said which message a menu is opened on. That's all there is to know, also if another menu hides the messages.
-    fn open(&mut self, app: &App, at: POINT, id: u64) {
-        // The click may have been seen already.
-        let old = self.shown.or(self.old);
+    /// Returns whether entries that are shown belong to another menu.
+    fn open(&mut self, app: &App, at: POINT, id: u64) -> bool {
+        let was = self.sent;
+        // If the click was seen already, what was found since is this very menu.
+        let seen = self.pressed.take().is_some_and(|p| p.elapsed() < Duration::from_secs(1)) && close(self.at, (at.x, at.y), 5);
+        let old = if seen { self.old } else { self.shown.or(self.old) };
         self.press(at, true);
         self.old = old;
+        if !app.knows(&id.to_string()) {
+            crate::stored::get(app, Some(id))
+        }
         let id = id.to_string();
         let channel = app.st().messages.get(&id).and_then(|c| Some(c.msg["channel_id"].as_str()?.to_string()));
         if let Some(channel) = channel {
@@ -630,6 +649,7 @@ impl Menus {
             app.menu_room(tools::entries(app, &t).len());
             self.on = Some((t, Instant::now()))
         }
+        was && !seen
     }
     /// The same click can be told more than once on its way through Discord.
     fn knows(&self, at: POINT, id: u64) -> bool {
@@ -647,6 +667,10 @@ impl Menus {
     /// Whether a menu is about to appear, or has appeared without entries yet.
     fn soon(&self) -> bool {
         !self.sent && self.on.as_ref().is_some_and(|o| o.1.elapsed() < Duration::from_millis(500))
+    }
+    /// Whether Discord said it opens one that has no entries yet.
+    fn waiting(&self) -> bool {
+        !self.sent && self.on.as_ref().is_some_and(|o| o.1.elapsed() < PATIENCE)
     }
     fn remember(&mut self, app: &App, n: Vec<Node>) -> bool {
         // A tree in transition may already have lost its rows.
@@ -671,7 +695,11 @@ impl Menus {
             let target = {
                 match &self.on {
                     Some((t, _)) if of == tools::Of::Message => t.clone(),
-                    _ => tools::menu_target(&open, of, &self.before, self.at, &app.st())?,
+                    on => {
+                        let st = app.st();
+                        let theirs = || on.as_ref().filter(|_| of == tools::Of::User).and_then(|o| tools::only_author(&o.0, &st));
+                        tools::menu_target(&open, of, &self.before, self.at, &st).or_else(theirs)?
+                    }
                 }
             };
             let mut entries = tools::entries(app, &target);
@@ -1014,7 +1042,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>, covered: &Ato
                 }
             }
             covered.store(shown.is_some() || menus.shown.is_some() || menus.soon(), Ordering::Relaxed);
-            let busy = shown.is_some() || menus.shown.is_some() || Instant::now() < until;
+            let busy = shown.is_some() || menus.shown.is_some() || menus.waiting() || Instant::now() < until;
             let front = sandbox || GetForegroundWindow() == hwnd;
             let mut checked = false;
             let wait = Duration::from_millis(if busy {
@@ -1025,18 +1053,19 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>, covered: &Ato
                 300
             });
             match held.take().map_or_else(|| rx.recv_timeout(wait), Ok) {
-                Ok(Click { menu: Some(id), at, .. }) => {
+                Ok(Click { menu: Some(id), at, time, .. }) => {
                     until = Instant::now() + Duration::from_millis(900);
                     if menus.knows(at, id) {
                         continue;
                     }
-                    if menus.sent {
+                    menus.told = Some(time);
+                    if menus.open(app, at, id) {
                         pop::send(app, Show::NoMenu)
                     }
-                    menus.open(app, at, id);
                     continue;
                 }
                 Ok(Click { keys: true, .. }) => until = Instant::now() + Duration::from_millis(900),
+                Ok(c) if c.down && menus.late(c.time) => until = Instant::now() + Duration::from_millis(900),
                 Ok(c) if c.down => {
                     until = Instant::now() + Duration::from_millis(900);
                     let again = !c.right
@@ -1048,6 +1077,7 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>, covered: &Ato
                         if was {
                             pop::send(app, Show::NoMenu)
                         }
+                        menus.pressed = c.right.then(Instant::now);
                         // Reading everything takes a while, and isn't needed if Discord says what was clicked.
                         if c.right {
                             held = rx.recv_timeout(Duration::from_millis(15)).ok();
@@ -1112,11 +1142,11 @@ fn watch(app: &Arc<App>, hwnd: HWND, ui: u32, rx: Receiver<Click>, covered: &Ato
                 }
             }
             // The arrow keys and a slow PC open a page long after the last click.
-            let busy = shown.is_some() || menus.shown.is_some() || Instant::now() < until || settings && Instant::now() > next;
+            let busy = shown.is_some() || menus.shown.is_some() || menus.waiting() || Instant::now() < until || settings && Instant::now() > next;
             let t = (busy && !IsIconic(hwnd).as_bool()).then(tree).flatten();
             if !checked {
                 if let Some(t) = &t {
-                    menus.check(app, t, Instant::now() < until)
+                    menus.check(app, t, menus.waiting() || Instant::now() < until)
                 }
             }
             join.check(app, hwnd, tree);
@@ -1202,6 +1232,50 @@ mod tests {
         menus.before = vec![Node { kind: Role::Other, id: "chat-messages-5-7".into(), name: String::new(), r: [0, 0, 600, 50] }];
         menus.rest(&app, (5, 5));
         assert!(app.menu_room.lock().unwrap().1 > 0);
+    }
+    /// Windows' event for a click can come before or after what Discord says about it, and its menu may already be there by then.
+    #[tokio::test]
+    async fn entries_survive_whatever_order_a_click_is_told_in() {
+        let mut s = crate::settings::Settings::busy();
+        s.plugins.edit_messages = true;
+        let app = App::new(s).unwrap();
+        for id in ["7", "8"] {
+            app.st().cache_message(&serde_json::json!({ "id": id, "channel_id": "5", "content": "a", "author": { "id": "2" } }));
+        }
+        let (p, at) = (POINT { x: 100, y: 20 }, Some(RECT { left: 100, top: 20, right: 300, bottom: 260 }));
+        let open = || Some(vec!["cm3-root-copy-text".into()]);
+        // The press is told last: it's older than the menu, so nothing is forgotten. The next one is new.
+        let mut m = Menus { told: Some(1000), ..Default::default() };
+        assert!(!m.open(&app, p, 7) && m.update(&app, at, true, open).is_some() && m.sent);
+        assert!(m.late(990) && m.late(1000) && !m.late(1001));
+        m.told = Some(5);
+        assert!(m.late(u32::MAX - 5) && !m.late(20));
+        assert!(!Menus::default().late(0));
+        // The press is told first, and the menu found before Discord said whose it is: it isn't taken for the one before, and its entries stay.
+        let mut m = Menus::default();
+        m.press(p, true);
+        m.pressed = Some(Instant::now());
+        m.before = vec![Node { kind: Role::Other, id: "chat-messages-5-7".into(), name: String::new(), r: [0, 0, 600, 50] }];
+        assert!(m.update(&app, at, true, open).is_some());
+        assert!(!m.open(&app, p, 7) && m.old.is_none());
+        assert!(matches!(m.update(&app, at, true, open), Some(Show::Menu(_))));
+        // Without that press it's another menu, whose entries go.
+        assert!(m.open(&app, POINT { x: 100, y: 200 }, 8) && m.old == at);
+        // However long it takes until the menu can be read.
+        m.on.as_mut().unwrap().1 -= Duration::from_secs(3);
+        assert!(!m.soon() && m.waiting());
+        assert!(m.update(&app, at, m.waiting(), || Some(vec![])).is_none());
+        assert!(m.update(&app, at, m.waiting(), open).is_some() && !m.waiting());
+        // The author's menu, if it can only be theirs.
+        let who = || Some(vec!["cm3-root-user-profile".into()]);
+        app.st().note_user(&serde_json::json!({ "id": "2", "username": "bob", "avatar": "aa" }));
+        m.before.clear();
+        m.open(&app, p, 8);
+        let Some(Show::Menu(x)) = m.update(&app, at, true, who) else { panic!() };
+        assert_eq!(x.target, Target::User("2".into()));
+        app.st().messages.get_mut("8").unwrap().msg["mentions"] = serde_json::json!([{ "id": "3" }]);
+        m.open(&app, p, 8);
+        assert!(m.update(&app, at, true, who).is_none());
     }
     #[tokio::test]
     async fn reopening_a_deleted_message_menu_does_not_need_a_new_rectangle() {

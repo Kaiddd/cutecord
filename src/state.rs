@@ -186,6 +186,8 @@ pub struct Cached {
     pub msg: Value,
     /// No menu actions after a deletion, even with logging off.
     pub removed: bool,
+    /// Only from what Discord has on this PC, which may be as a plugin changed it.
+    pub stored: bool,
 }
 
 #[derive(Default)]
@@ -525,6 +527,15 @@ impl State {
             self.new_fakes.push(id.into())
         }
     }
+    /// One that Discord has on this PC, if it isn't known.
+    pub fn note_stored(&mut self, m: Value) {
+        let Some(id) = m.s("id").map(str::to_string) else { return };
+        if !self.messages.contains_key(&id) && !self.cleared.contains(&id) && !self.gone.contains(&id) {
+            self.order.push_front(id.clone());
+            self.messages.insert(id, Cached { msg: m, removed: false, stored: true });
+            self.translation_dirty = true
+        }
+    }
     pub fn cache_message(&mut self, m: &Value) {
         let Some(id) = m.s("id") else { return };
         if self.deleted.contains_key(id) || self.cleared.contains(id) {
@@ -539,6 +550,7 @@ impl State {
                 self.translations.remove(id);
                 self.translation_dirty = true;
             }
+            c.stored = false;
             // An update with text and an author can still leave out the flags or previews.
             let mut old = std::mem::replace(&mut c.msg, m.clone());
             for k in ["flags", "embeds", "message_snapshots"] {
@@ -549,7 +561,7 @@ impl State {
                 }
             }
         } else {
-            self.messages.insert(id.into(), Cached { msg: m.clone(), removed: false });
+            self.messages.insert(id.into(), Cached { msg: m.clone(), removed: false, stored: false });
             self.order.push_back(id.into());
             self.translation_dirty = true;
             // What's logged stays for as long as Discord shows it, or there would be no way to clear it.
@@ -558,7 +570,9 @@ impl State {
                     break;
                 }
                 let Some(old) = self.order.pop_front() else { break };
-                if self.has_history(&old) {
+                // So does what can be seen, unless it's that much.
+                let seen = self.open.is_some() && self.messages.get(&old).is_some_and(|m| m.msg.s("channel_id") == self.open.as_deref());
+                if self.has_history(&old) || seen && self.order.len() < 2 * MAX_MESSAGES {
                     self.order.push_back(old);
                 } else {
                     self.messages.remove(&old);
