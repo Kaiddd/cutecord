@@ -3217,6 +3217,43 @@ mod tests {
         }
     }
 
+    /// What an edit replaced can be cleared as long as Discord shows it: from the menu, the bar over the message and the whole channel,
+    /// also when thousands of other messages came since.
+    #[tokio::test]
+    async fn edits_can_always_be_cleared() {
+        use crate::tools::{self, Do, Target};
+        let texts = crate::shown::tests::here;
+        for (hook, others, whole) in [(false, 0, false), (true, 0, false), (true, 20_100, false), (true, 20_100, true)] {
+            let s = crate::settings::Settings::busy();
+            let app = App::new(s.clone()).unwrap();
+            if hook {
+                app.st().texts = texts();
+            }
+            let m = |id: &str, text: &str, at: Value| json!({ "id": id, "channel_id": "3", "type": 0, "content": text, "edited_timestamp": at, "timestamp": "2026-12-01T00:00:00+00:00", "author": { "id": "2", "username": "bob" }, "mentions": [], "mention_roles": [] });
+            dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_CREATE", "d": m("9", "before", Value::Null) }));
+            dispatch(&app, &s, json!({ "op": 0, "t": "MESSAGE_UPDATE", "d": m("9", "after", "2026-12-01T00:01:00+00:00".into()) }));
+            for i in 0..others {
+                app.st().cache_message(&json!({ "id": (100 + i).to_string(), "channel_id": "4", "content": "x", "author": { "id": "2" } }))
+            }
+            let what = (hook, others, whole);
+            let list = tools::entries(&app, &Target::Message { channel: "3".into(), id: "9".into() });
+            assert!(list.contains(&Do::Forget) && list.contains(&Do::History), "{what:?}: {list:?}");
+            assert_eq!(rawbar::history(&app.st()), [9], "{what:?}");
+            assert!(app.st().messages.len() <= 20_001);
+            app.told.lock().unwrap().clear();
+            if whole {
+                app.forget_channel("3")
+            } else {
+                app.forget_message("3", "9")
+            }
+            let told = app.told.lock().unwrap().clone();
+            assert!(told.len() == 1 && told[0]["t"] == "MESSAGE_UPDATE" && told[0]["d"]["content"] == "after", "{what:?}: {told:?}");
+            // Discord only draws it again if something is different.
+            assert_eq!(told[0]["d"]["mention_roles"].as_array().unwrap().len(), hook as usize);
+            assert!(!app.st().has_history("9") && rawbar::history(&app.st()).is_empty());
+        }
+    }
+
     #[tokio::test]
     async fn ready_and_delete_flow() {
         use link::Side;

@@ -552,18 +552,17 @@ impl State {
             self.messages.insert(id.into(), Cached { msg: m.clone(), removed: false });
             self.order.push_back(id.into());
             self.translation_dirty = true;
-            while self.order.len() > MAX_MESSAGES {
+            // What's logged stays for as long as Discord shows it, or there would be no way to clear it.
+            for _ in 0..self.order.len() {
+                if self.order.len() <= MAX_MESSAGES {
+                    break;
+                }
                 let Some(old) = self.order.pop_front() else { break };
-                if self.deleted.contains_key(&old) {
+                if self.has_history(&old) {
                     self.order.push_back(old);
-                    if self.deleted.len() >= MAX_MESSAGES {
-                        break;
-                    }
                 } else {
                     self.messages.remove(&old);
                     self.cleared.remove(&old);
-                    self.edits.remove(&old);
-                    self.lost.remove(&old);
                     self.translations.remove(&old);
                 }
             }
