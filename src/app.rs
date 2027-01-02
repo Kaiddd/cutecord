@@ -1621,6 +1621,7 @@ fn client_frame(app: &App, text: &str) -> Option<String> {
             if let Some(l) = app.link() {
                 l.logs_in()
             }
+            app.st().first = None;
             crate::servers::lock(&app.servers).login(&v["d"], Some(&crate::settings::dir()));
             None
         }
@@ -1737,6 +1738,21 @@ fn ready(app: &App, s: &Settings, d: &mut Value, st: &mut State) -> Vec<String> 
         .iter()
         .map(|m| m.as_array().and_then(|m| m.iter().find(|m| m.s("user_id") == Some(&st.me))).filter(|m| m["roles"].is_array()).map(role_ids))
         .collect();
+    if let Some((mut g, told)) = old.first {
+        if let Some(id) = g.s("id").map(str::to_string) {
+            st.partly |= g["data_mode"] == "partial";
+            st.note_guild(&g);
+            colors::merged(&json!({ "guilds": [{ "id": id }], "merged_members": [g["members"]] }), st);
+            // The client has it already.
+            channels::guild(&mut g, s, st);
+            if g["data_mode"] == "partial" || g["unavailable"] == true {
+                channels::forum_changes(&mut g, s, st)
+            }
+            if told {
+                through.push(id)
+            }
+        }
+    }
     if let Some(gs) = d.get_mut("guilds").and_then(Value::as_array_mut) {
         for (i, payload) in gs.iter_mut().enumerate() {
             let mut old = crate::servers::lock(&app.servers).arrived(payload);
@@ -1885,6 +1901,25 @@ fn dispatch(app: &Shared, s: &Settings, mut v: Value) -> Vec<Value> {
                     let all = d["partial"] != true;
                     gradient::incoming(&mut d["settings"]["proto"], s.gradient, all)
                 }
+            }
+            "INITIAL_GUILD" => {
+                let Some(id) = d.s("id").map(str::to_string) else { return vec![v] };
+                let (me, mut old) = {
+                    let mut all = crate::servers::lock(&app.servers);
+                    (all.first(&id), all.arrived(d))
+                };
+                let told = old.is_some() || me.is_empty();
+                let g = old.as_mut().unwrap_or(d);
+                let whole = g.clone();
+                // What's known is still from before this login, maybe another account's.
+                let was = std::mem::replace(&mut st.me, me);
+                st.note_guild(g);
+                channels::guild(g, s, st);
+                if d["data_mode"] == "partial" || d["unavailable"] == true {
+                    channels::forum_changes(d, s, st)
+                }
+                st.me = was;
+                st.first = Some((whole, told))
             }
             "GUILD_CREATE" => {
                 let mut old = crate::servers::lock(&app.servers).arrived(d);

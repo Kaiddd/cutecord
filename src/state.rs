@@ -231,6 +231,9 @@ pub struct State {
     pub recount: HashSet<String>,
     /// Channels this account couldn't see or join the last time, until the login says what's so now.
     pub early: HashSet<String>,
+    /// The server Discord opened with. It comes before the login's answer, which doesn't mention it then. Also whether the client still
+    /// has to hear about its hidden channels.
+    pub first: Option<(Value, bool)>,
     /// All channels that have something in their row from the last time.
     pub marked: HashSet<String>,
     /// The voice channels where somebody came or went.

@@ -416,6 +416,49 @@ mod tests {
         assert_eq!(login(&later, &s), [place("You are no longer in the server Cats.", Some("https://cdn.discordapp.com/icons/10/aa.png"))]);
     }
 
+    /// Discord gets the server it opens with before the login's answer, which leaves that one out.
+    #[tokio::test]
+    async fn the_server_discord_opens_with_is_still_there() {
+        use crate::link::Side;
+        let _one = FILE.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = std::fs::remove_file(file());
+        let mut s = Settings::default();
+        (s.plugins.relationship_notifier, s.plugins.show_hidden_channels) = (true, true);
+        let app = App::new(s).unwrap();
+        let server = |id: &str, name: &str| {
+            let secret = json!({ "id": format!("{id}1"), "type": 0, "name": "secret", "permission_overwrites": [{ "id": id, "type": 0, "allow": "0", "deny": "1024" }] });
+            json!({ "id": id, "version": 1, "data_mode": "full", "joined_at": "2024-01-01T00:00:00+00:00", "properties": { "name": name, "owner_id": "9" }, "member_count": 3, "threads": [],
+                "roles": [{ "id": id, "permissions": "1024" }, { "id": "7", "permissions": "0" }], "channels": [secret], "members": [{ "user_id": "1", "roles": ["7"] }] })
+        };
+        let hear = |t: &str, d: Value| app.incoming(json!({ "op": 0, "t": t, "d": d }).to_string().as_bytes());
+        let login = |first: Option<Value>, rest: Value| {
+            app.outgoing(json!({ "op": 2, "d": { "token": "t" } }).to_string().as_bytes());
+            app.told.lock().unwrap().clear();
+            if let Some(g) = first {
+                hear("INITIAL_GUILD", g);
+            }
+            hear("READY", json!({ "user": { "id": "1", "username": "me" }, "guilds": rest }));
+            hear("READY_SUPPLEMENTAL", json!({}));
+            lock(&app).known.guilds.keys().cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(login(None, json!([server("10", "Cats"), server("11", "Dogs")])), ["10", "11"]);
+        assert_eq!(login(Some(server("10", "Cats")), json!([server("11", "Dogs")])), ["10", "11"]);
+        {
+            // The plugins know as much about it as about the others.
+            let st = app.st();
+            let g = |id: &str| (st.guilds[id].knows_me, st.guilds[id].my_roles.clone(), st.guilds[id].channels.len(), st.hidden.contains(&format!("{id}1")));
+            assert_eq!(g("10"), (true, vec!["7".to_string()], 1, true));
+            assert_eq!(g("10"), g("11"));
+            assert_eq!(st.channel_guild["101"], "10");
+        }
+        assert!(app.told.lock().unwrap().iter().any(|e| e["t"] == "CHANNEL_UPDATE" && e["d"]["id"] == "101"));
+        // It's only for the login it came with: one that's really gone is.
+        assert_eq!(login(None, json!([server("11", "Dogs")])), ["11"]);
+        // A login that didn't get an answer doesn't count.
+        hear("INITIAL_GUILD", server("10", "Cats"));
+        assert_eq!(login(None, json!([server("11", "Dogs")])), ["11"]);
+    }
+
     #[test]
     fn names_are_the_unique_ones() {
         let mut st = state();

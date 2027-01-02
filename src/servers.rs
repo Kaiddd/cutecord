@@ -49,6 +49,8 @@ pub struct Servers {
     last: HashMap<String, (Option<String>, Option<String>)>,
     /// The versions Discord named in its login.
     said: HashMap<String, u64>,
+    /// The server that came before the login's answer.
+    first: Option<String>,
     /// When Discord's cache was emptied for this account.
     emptied: u64,
     /// Discord only sent what changed in a server that there's no copy of.
@@ -346,7 +348,7 @@ impl Servers {
                 self.write(d)
             }
         }
-        self.waiting = true;
+        (self.waiting, self.first) = (true, None);
         self.fold();
         self.said = d["client_state"]["guild_versions"].as_object().into_iter().flatten().filter_map(|(id, v)| Some((id.clone(), num(v)?))).collect();
     }
@@ -393,6 +395,12 @@ impl Servers {
         }
         *g = new;
         None
+    }
+
+    /// The login's answer won't mention this server. Gives back whose login it is.
+    pub fn first(&mut self, id: &str) -> String {
+        self.first = Some(id.into());
+        self.me.clone()
     }
 
     /// Something else happened in a server.
@@ -454,7 +462,8 @@ impl Servers {
     pub fn ready(&mut self, d: &Value) {
         // Written down right away: what comes with a login only comes once.
         (self.waiting, self.dirty, self.saved) = (false, true, None);
-        let here: HashSet<&str> = d.list("guilds").iter().filter_map(|g| g.s("id")).collect();
+        let first = self.first.take();
+        let here: HashSet<&str> = d.list("guilds").iter().filter_map(|g| g.s("id")).chain(first.as_deref()).collect();
         self.all.retain(|id, _| here.contains(&**id));
         // With every server just renewed, what's left is about threads and servers left behind.
         if !d.list("guilds").iter().any(|g| g["unavailable"] == true) {
@@ -1017,6 +1026,25 @@ mod tests {
         s.ready(&json!({ "guilds": [g] }));
         assert!(s.last.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn the_first_server_keeps_its_copy() {
+        let mut s = Servers::default();
+        login(&mut s, json!({}), None);
+        assert_eq!(s.first("3"), "175928847299117063");
+        s.arrived(&mut full());
+        s.ready(&json!({ "guilds": [] }));
+        assert!(s.all.contains_key("3"));
+        // So what changed in it can be made whole the next time.
+        login(&mut s, json!({ "3": 100 }), None);
+        s.first("3");
+        let mut g = some();
+        assert!(s.arrived(&mut g).is_none() && ids(&g, "channels") == ["10", "12"] && !s.lost);
+        s.ready(&json!({ "guilds": [] }));
+        // Without it, the account isn't in that server anymore.
+        login(&mut s, json!({ "3": 120 }), None);
+        s.ready(&json!({ "guilds": [] }));
+        assert!(s.all.is_empty());
     }
     #[test]
     fn copies_survive_a_restart() {
